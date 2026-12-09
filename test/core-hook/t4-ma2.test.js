@@ -20,9 +20,15 @@ const { resolveExecutionAdapter } = await import(new URL('../../src/global/runti
 const { readRunState } = await import(new URL('../../src/global/runtime/run-store.js', import.meta.url).href);
 const { admitRunLaunch } = await import(new URL('../../src/global/team/launch-gate.js', import.meta.url).href);
 const { runTeamExecCli } = await import(new URL('../../src/global/team/team-exec.js', import.meta.url).href);
+const { verifyClaudeReadOnlySandbox } = await import(new URL('../../src/global/runtime/readonly-containment.js', import.meta.url).href);
 
 const ENABLED = { schema: 'kairo.admission-contract/v1', contract: 1, enabled: true, activatedAt: '2026-11-06T00:00:00.000Z', coreCommit: 'fixture', pluginVersion: 'fixture' };
 const CORRUPT = '{not json';
+// A Reviewer is read-only, so team exec asks the transport canary for verified write containment before it launches. The canary has its own tests
+// (readonly-containment.test.js); the subject of these tests must not depend on the host platform, so the existing B2 seam supplies a verified canary.
+const VERIFIED_CONTAINMENT = async () => ({ verified: true });
+// The same seam wired to the REAL canary on a platform without a verified write sandbox: the fail-closed refusal, on every host.
+const UNSUPPORTED_PLATFORM = options => verifyClaudeReadOnlySandbox({ ...options, platform: 'linux' });
 async function world(label, { corrupt = false, activate = true } = {}) {
   const w = await matrixWorld(label);
   await w.setContract(ENABLED);
@@ -56,12 +62,12 @@ async function launch(w, { preflight, ...extra } = {}) {
   });
   return { ...out, spawns: s.spawns };
 }
-function exec(w, extra) {
+function exec(w, extra, depsExtra = {}) {
   const spawns = [], err = [];
-  const deps = { homeDir: w.dirs.harness, env: { PATH: process.env.PATH }, isModelExecutable: async () => true, stdin: [Buffer.from('work')],
+  const deps = { homeDir: w.dirs.harness, env: { PATH: process.env.PATH }, isModelExecutable: async () => true, stdin: [Buffer.from('work')], verifyClaudeReadOnlySandbox: VERIFIED_CONTAINMENT,
     stderr: { write: c => { err.push(String(c)); } }, stdout: { write: () => {} },
     spawn: (command, args) => { spawns.push({ command, args }); const child = new EventEmitter(); child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
-      setImmediate(() => { child.stdout.emit('data', Buffer.from('ok')); child.emit('close', 0, null); }); return child; } };
+      setImmediate(() => { child.stdout.emit('data', Buffer.from('ok')); child.emit('close', 0, null); }); return child; }, ...depsExtra };
   const saved = process.exitCode;
   return runTeamExecCli({ noRecord: true, cwd: w.dirs.project, ...extra }, deps).then(code => { const exitCode = typeof code === 'number' ? code : (process.exitCode ?? 0); process.exitCode = saved; return { code: exitCode, spawns, err }; });
 }
@@ -110,6 +116,18 @@ test('4. previous behaviour: a project with NO contract file at all still runs l
   const e = await exec(w, { provider: 'claude', model: 'sonnet', role: 'Reviewer', taskId: 'task-1' });
   assert.equal(e.code, 0);
   assert.equal(e.spawns.length, 1);
+});
+
+test('4b. no contract file, no verified write containment: the Reviewer exec is refused fail-closed, nothing is spawned and no launch is recorded', async () => {
+  const w = await world('ma2-4b', { activate: false });
+  await rm(w.contractPath, { force: true });
+  const e = await exec(w, { provider: 'claude', model: 'sonnet', role: 'Reviewer', taskId: 'task-1' }, { verifyClaudeReadOnlySandbox: UNSUPPORTED_PLATFORM });
+  assert.notEqual(e.code, 0);
+  assert.equal(e.spawns.length, 0, 'zero spawns');
+  const text = e.err.join('');
+  assert.match(text, /read-only isolation cannot be guaranteed/);
+  assert.match(text, /no verified write containment/);
+  assert.match(text, /Nothing was launched/);
 });
 
 test('5. previous behaviour: a valid effective contract still admits a Builder launch with a directive and one spawn', async () => {

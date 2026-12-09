@@ -21,6 +21,7 @@ const { resolveExecutionAdapter } = await import(new URL('../../src/global/runti
 const { createRunInvokeAdapter } = await import(new URL('../../src/global/intelligence/role-aptitude-invoke.js', import.meta.url).href);
 const { runKairoBenchTask } = await import(new URL('../../src/global/intelligence/kairobench-runner.js', import.meta.url).href);
 const core = await import(new URL('../../src/global/team/launch-decision.js', import.meta.url).href);
+const { verifyClaudeReadOnlySandbox } = await import(new URL('../../src/global/runtime/readonly-containment.js', import.meta.url).href);
 const hook = await import(pathToFileURL(join(WORKTREE, 'integrations', 'claude-code', 'kairo-router', 'hooks', 'launch-protocol.ts')).href);
 
 const ENABLED = { schema: 'kairo.admission-contract/v1', contract: 1, enabled: true, activatedAt: '2026-11-06T00:00:00.000Z', coreCommit: 'fixture', pluginVersion: 'fixture' };
@@ -135,9 +136,19 @@ async function measuringWorld(label, builder) {
 }
 const incompatible = message => /MEASUREMENT_INCOMPATIBLE|Measurement incompatible/.test(message ?? '');
 
+// A read-only probe runs the Claude read-only containment canary before the provider's own auth preflight. That canary has its own tests
+// (readonly-containment.test.js); the subject of 5a is which provider is attempted, so it must not depend on the host platform. The existing preflight
+// context seam (verifyReadOnlySandbox) supplies a verified canary, or the REAL canary on a platform without a verified write sandbox.
+const VERIFIED_CONTAINMENT = async () => ({ verified: true });
+const UNSUPPORTED_PLATFORM = options => verifyClaudeReadOnlySandbox({ ...options, platform: 'linux' });
+const withContainment = verifyReadOnlySandbox => options => startRun({ ...options, resolveAdapterImpl: id => {
+  const adapter = resolveExecutionAdapter(id);
+  return { ...adapter, preflight: context => adapter.preflight({ ...context, verifyReadOnlySandbox }) };
+} });
+
 test('5a. role-aptitude-invoke: a directive that would change the measured provider or model stops the measurement with an explicit incompatibility', async () => {
   const w = await measuringWorld('s123-5a', SOL);
-  const adapter = createRunInvokeAdapter({ homeDir: w.dirs.harness, startRun, teamProviders: ['codex', 'claude'] });
+  const adapter = createRunInvokeAdapter({ homeDir: w.dirs.harness, startRun: withContainment(VERIFIED_CONTAINMENT), teamProviders: ['codex', 'claude'] });
   const invoke = typeof adapter === 'function' ? adapter : adapter.invoke;
   const result = await NO_CLI(() => invoke({ probe: { probeId: 'p5a', role: 'Builder', prompt: 'x', editablePaths: [] }, identity: { adapterId: 'claude', modelId: 'sonnet' },
     limits: { absoluteTimeoutMs: 5000 }, workspaceRoot: w.dirs.project, signal: new AbortController().signal }));
@@ -150,6 +161,16 @@ test('5a. role-aptitude-invoke: a directive that would change the measured provi
   // The stub CLI has no login, so the run ends at Claude's own auth preflight: that is the requested provider being attempted, and no other.
   assert.doesNotMatch(ok.error ?? '', /Launch (denied|refused)|incompatib/i);
   assert.match(ok.error ?? '', /Claude auth status/, 'the requested provider (claude) was the one attempted');
+});
+
+test('5a-fail-closed. role-aptitude-invoke: a read-only probe without verified write containment is refused before auth, with nothing launched', async () => {
+  const same = await measuringWorld('s123-5a-nocontain', SONNET);
+  const adapter = createRunInvokeAdapter({ homeDir: same.dirs.harness, startRun: withContainment(UNSUPPORTED_PLATFORM), teamProviders: ['codex', 'claude'] });
+  const invoke = typeof adapter === 'function' ? adapter : adapter.invoke;
+  const result = await NO_CLI(() => invoke({ probe: { probeId: 'p5a3', role: 'Builder', prompt: 'x', editablePaths: [] }, identity: { adapterId: 'claude', modelId: 'sonnet' },
+    limits: { absoluteTimeoutMs: 5000 }, workspaceRoot: same.dirs.project, signal: new AbortController().signal }));
+  assert.match(result.error ?? '', /no verified write containment/, JSON.stringify(result).slice(0, 300));
+  assert.doesNotMatch(result.error ?? '', /Claude auth status/, 'the refusal comes before the provider auth preflight');
 });
 
 test('5b. kairobench-runner: the default run attempts exactly the requested provider, or stops with an explicit refusal', async () => {

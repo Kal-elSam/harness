@@ -12,10 +12,16 @@ import { routingTracePath } from '../src/global/team/routing-trace.js';
 import { computeTaskState, TASK_STATES } from '../src/global/team/task-governance.js';
 import { runTeamExecCli } from '../src/global/team/team-exec.js';
 import { readTeamRoute } from '../src/global/team/routing-input-cache.js';
+import { verifyClaudeReadOnlySandbox } from '../src/global/runtime/readonly-containment.js';
 
 // G2/G3: an enabled file whose caller never declared the hook capability, and what the task state says about it.
 const CONTRACT = { schema: 'kairo.admission-contract/v1', contract: 1, enabled: true, activatedAt: '2026-11-06T00:00:00.000Z', coreCommit: 'abc', pluginVersion: '0.8.0' };
 const TASK = 'task-1';
+// A Reviewer is read-only, so team exec asks the transport canary for verified write containment before it launches. The canary has its own tests
+// (readonly-containment.test.js); the admission subject here must not depend on the host platform, so the existing B2 seam supplies a verified canary.
+const VERIFIED_CONTAINMENT = async () => ({ verified: true });
+// The same seam wired to the REAL canary on a platform without a verified write sandbox: the fail-closed refusal, on every host.
+const UNSUPPORTED_PLATFORM = options => verifyClaudeReadOnlySandbox({ ...options, platform: 'linux' });
 
 async function world(t, { contract = CONTRACT } = {}) {
   const base = await realpath(await mkdtemp(join(tmpdir(), 'kairo-d-credit-')));
@@ -34,12 +40,12 @@ async function world(t, { contract = CONTRACT } = {}) {
   const writer = { role: 'Builder', agent: 'Builder', adapterId: 'codex', modelId: 'm', taskId: TASK, executionId: 'exec-0000-0001' };
   await appendLaunchRecord(home, root, writer, { now: () => at });
   await appendOutcomeRecord(home, root, { ...writer, status: 'completed' }, { now: () => at + 500 });
-  const exec = async (options = {}) => {
+  const exec = async (options = {}, containment = VERIFIED_CONTAINMENT) => {
     const errors = [];
     const launch = { provider: 'claude', model: 'sonnet', cwd: root, role: 'Reviewer', taskId: TASK, ...options };
     const code = await runTeamExecCli(launch,
       { homeDir: home, resolveRoot: async () => root, stdin: Readable.from(['review it\n']), stdout: { write() {} }, stderr: { write: x => errors.push(String(x)) },
-        isModelExecutable: async () => true, readCatalogs: async () => [],
+        isModelExecutable: async () => true, readCatalogs: async () => [], verifyClaudeReadOnlySandbox: containment,
         // Governed first run, step 1: a legacy role launch needs a ROUTED seat; the launched provider and model are the role's routed seat here.
         // A negotiated read (launchProtocol set) still reaches the real core.
         readTeamRoute: async (args, deps) => args.launchProtocol !== undefined ? readTeamRoute(args, deps)
@@ -73,6 +79,21 @@ test('G2 enabled file, no hook declaration, reaching team exec: the credit is th
   assert.notEqual(state.state, 'ACCEPTED');
   const verdictRow = (await w.ledger()).findLast(row => row.source === 'verdict');
   assert.deepEqual([verdictRow.admission.state, verdictRow.admission.decision], ['active', 'ADMITTED']);
+});
+
+test('G2 no verified write containment: the Reviewer launch is refused fail-closed, spawns nothing and writes no launch row, trace row or credit', async t => {
+  const w = await world(t);
+  const before = (await w.ledger()).length;
+  const ran = await w.exec({}, UNSUPPORTED_PLATFORM);
+  assert.notEqual(ran.code, 0);
+  const text = ran.errors.join('');
+  assert.match(text, /read-only isolation cannot be guaranteed/);
+  assert.match(text, /no verified write containment/);
+  assert.match(text, /Nothing was launched/);
+  assert.equal((await w.ledger()).length, before, 'no ledger row was written');
+  assert.equal((await w.ledger()).filter(row => row.source === 'launch' && row.adapterId === 'claude').length, 0);
+  assert.equal((await w.trace()).filter(row => row.source === 'exec').length, 0, 'no routing trace row');
+  assert.equal((await w.state()).state, 'WAIT_FOR_INDEPENDENT_REVIEW', 'a refused launch earns no credit');
 });
 
 test('G2 a refused exec spawns nothing and earns nothing: the provider that wrote the task cannot review it', async t => {

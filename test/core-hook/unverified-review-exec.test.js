@@ -24,6 +24,7 @@ process.on("exit", () => hermeticRm(hermeticCodexHome, { recursive: true, force:
 guardActiveCheckouts();
 
 const { runTeamExecCli } = await import(new URL('../../src/global/team/team-exec.js', import.meta.url).href);
+const { verifyClaudeReadOnlySandbox } = await import(new URL('../../src/global/runtime/readonly-containment.js', import.meta.url).href);
 
 const QL = { adapterId: 'codex', modelId: 'ql-unscored', displayName: 'ql-unscored', accessMode: 'automatic', evidenceStatus: 'unscored', utility: 1 };
 const ROLE = 'Quality Lead';
@@ -39,10 +40,16 @@ async function seatWorld(label, { seat = {}, cache = {} } = {}) {
 }
 const rowsOf = async path => (await readFile(path, 'utf8').catch(() => '')).split('\n').filter(Boolean).map(line => JSON.parse(line));
 
+// A Reviewer is read-only, so team exec asks the transport canary for verified write containment before it launches. The canary has its own tests
+// (readonly-containment.test.js); the subject of these tests must not depend on the host platform, so the existing B2 seam supplies a verified canary.
+const VERIFIED_CONTAINMENT = async () => ({ verified: true });
+// The same seam wired to the REAL canary on a platform without a verified write sandbox: the fail-closed refusal, on every host.
+const UNSUPPORTED_PLATFORM = options => verifyClaudeReadOnlySandbox({ ...options, platform: 'linux' });
+
 /** The wrapper's invocation: provider and model from the redirect, the delegated role, the task text with its markers, no record (the hook owns the ledger). */
-function exec(w, { task = TASK, noRecord = true, role = ROLE, provider = 'codex', model = 'ql-unscored', answers = [] } = {}) {
+function exec(w, { task = TASK, noRecord = true, role = ROLE, provider = 'codex', model = 'ql-unscored', answers = [], containment = VERIFIED_CONTAINMENT } = {}) {
   const spawns = [], err = [];
-  const deps = { homeDir: w.dirs.harness, env: { PATH: process.env.PATH, CODEX_HOME: hermeticCodexHome }, isModelExecutable: async () => true, codexLoginStatus: async () => ({ state: 'chatgpt' }), /* fake status: never run the real codex */ stdin: [Buffer.from(task)],
+  const deps = { homeDir: w.dirs.harness, env: { PATH: process.env.PATH, CODEX_HOME: hermeticCodexHome }, isModelExecutable: async () => true, codexLoginStatus: async () => ({ state: 'chatgpt' }), /* fake status: never run the real codex */ verifyClaudeReadOnlySandbox: containment, stdin: [Buffer.from(task)],
     stderr: { write: chunk => { err.push(String(chunk)); } }, stdout: { write() {} },
     readTeamRoute: async args => { const answer = await readTeamRoute(args); answers.push({ args, answer }); return answer; },
     spawn: (command, args) => {
@@ -172,6 +179,20 @@ for (const [name, evidence] of [['another role', ack({ role: 'Technical Lead' })
     assert.notEqual(r.answers[0].answer.row, 'P12u');
   });
 }
+
+// ---- fail-closed on a platform without verified write containment ---------------------------------------------------------------------
+test('a Reviewer exec on claude with no verified write containment is refused: nothing spawned, no launch row, no trace row', async () => {
+  const w = await matrixWorld('ex-reg-nocontain'); await w.writer('codex', 'sol');
+  const answers = [];
+  const r = await exec(w, { role: 'Reviewer', provider: 'claude', model: 'sonnet', task: TASK, noRecord: false, answers, containment: UNSUPPORTED_PLATFORM });
+  assert.notEqual(r.code, 0);
+  assert.equal(r.spawns.length, 0, 'nothing was spawned');
+  assert.match(r.err, /read-only isolation cannot be guaranteed/);
+  assert.match(r.err, /no verified write containment/);
+  assert.match(r.err, /Nothing was launched/);
+  assert.equal((await launchesOf(w)).filter(l => l.agent === 'kairo-claude').length, 0, 'no launch row');
+  assert.equal((await tracesOf(w)).filter(t => t.source === 'exec').length, 0, 'no routing trace row');
+});
 
 // ---- M2 regression: the exec rows of every other directive keep their shape ------------------------------------------------------------
 test('M2 regression: exec rows for P12, P14 and P15 carry no class, no directive block and no override, as before', async () => {
