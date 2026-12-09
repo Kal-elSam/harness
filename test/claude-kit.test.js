@@ -13,7 +13,7 @@ import {
 } from '../src/global/hosts/claude-kit.js';
 import { renderWrapperAgent } from '../src/global/hosts/claude-code.js';
 import { ROLE_REGISTRY } from '../src/global/intelligence/role-registry.js';
-import { loadProjectRoleCatalog, agentNameToRole, isGentleOwnedActor, kairoAgentName } from '../src/global/intelligence/role-catalog.js';
+import { loadProjectRoleCatalog, agentNameToRole, isGentleOwnedActor, roleAgentName } from '../src/global/intelligence/role-catalog.js';
 
 const packageRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
 const kairoBin = join(packageRoot, 'bin/kairo.js');
@@ -35,7 +35,7 @@ const CORE_NAMES = ['kairo-architect', 'kairo-builder', 'kairo-deliverer', 'kair
 const NAMES = KIT_AGENTS.map(a => a.name).sort();
 
 test('kit lists the six core agents plus one per catalog role and never a gentle-ai actor', () => {
-  assert.deepEqual(KIT_AGENTS.map(a => a.name).sort(), [...new Set([...CORE_NAMES, ...Object.keys(ROLE_REGISTRY).map(kairoAgentName)])].sort());
+  assert.deepEqual(KIT_AGENTS.map(a => a.name).sort(), [...new Set([...CORE_NAMES, ...Object.keys(ROLE_REGISTRY).map(roleAgentName)])].sort());
   for (const agent of KIT_AGENTS) {
     assert.equal(isGentleOwnedActor(agent.name), false);
     assert.equal(isGentleOwnedActor(agent.role), false);
@@ -49,14 +49,14 @@ test('kit lists the six core agents plus one per catalog role and never a gentle
 
 test('every catalog role renders its own agent named kairo- plus the kebab-case role', () => {
   for (const [role, entry] of Object.entries(ROLE_REGISTRY)) {
-    const name = kairoAgentName(role);
+    const name = roleAgentName(role);
     const { content } = renderKitAgent(name);
     assert.match(content, new RegExp(`^---\\nname: ${name}\\n`), name);
     assert.doesNotMatch(content, /\nmodel:/, name); // S17: model comes from the route, never hardcoded
     assert.match(content, /Do NOT launch sub-agents/, name);
     assert.match(content, /## Context tools/, name);
   }
-  assert.equal(kairoAgentName('Backend Builder'), 'kairo-backend-builder');
+  assert.equal(roleAgentName('Backend Builder'), 'kairo-backend-builder');
   const tools = name => renderKitAgent(name).content.split('\n').find(l => l.startsWith('tools:'));
   assert.match(tools('kairo-debugger-fix'), /Edit, Write/);
   assert.doesNotMatch(tools('kairo-security-reviewer'), /Edit|Write/);

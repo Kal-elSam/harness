@@ -22,7 +22,7 @@
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { parseFrontmatterModel } from '../observability/fleet-platforms.js';
-import { generatedAgentName } from '../intelligence/role-catalog.js';
+import { roleAgentName } from '../intelligence/role-catalog.js';
 import { DEFAULT_CATALOG_ROLES, roleIdsOnRead } from '../intelligence/role-registry.js';
 import { evaluateAgentLaunch } from './claude-hooks.js';
 
@@ -102,7 +102,7 @@ const seatText = (seat) => `${seat.provider}/${seat.modelId}`;
 
 /**
  * The launch verdict of one seat: `{ agent, source, launchable, modelPinned, pinnedModel, reasonCode, reason }`.
- * `strictAgent` is the `kairo-<slug>` name of the role. Neither the seat nor the agent is ever changed.
+ * `strictAgent` is the canonical agent name of the role (roleAgentName). Neither the seat nor the agent is ever changed.
  */
 export function resolveSeatLaunch({ seat, strictAgent, installedAgents = new Map(), userAgents = new Set(), roleCatalog }) {
   const known = new Set([...userAgents, ...installedAgents.keys()]);
@@ -156,5 +156,5 @@ export function nativeAgentCoverage({ roles = OFFICIAL_SEAT_ROLES, providers = C
 /** The launch verdict of each seat `{ role, provider, modelId }`, pure and injectable. Opt-in building block; the preset calls it per seat. */
 export function mapSeatsToNativeAgents({ seats, installedAgents = new Map(), userAgents = new Set(), roleCatalog }) {
   return seats.map((seat) => ({ role: seat.role, provider: seat.provider,
-    ...resolveSeatLaunch({ seat, strictAgent: `kairo-${generatedAgentName(seat.role)}`, installedAgents, userAgents, roleCatalog }) }));
+    ...resolveSeatLaunch({ seat, strictAgent: roleAgentName(seat.role), installedAgents, userAgents, roleCatalog }) }));
 }

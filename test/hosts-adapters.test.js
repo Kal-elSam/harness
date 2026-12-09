@@ -16,41 +16,41 @@ test('registry lists the seven hosts', () => {
   assert.throws(() => getHost('gentle-shell'), /Unknown host/);
 });
 
-test('claude-code renders .claude/agents/<id>.md', () => {
+test('claude-code renders .claude/agents/kairo-<id>.md', () => {
   const out = getHost('claude-code').renderRoleFile(role, claudePick());
-  assert.equal(out.path, '.claude/agents/odd-worker.md');
-  assert.match(out.content, /^---\nname: odd-worker\ndescription: .*\nmodel: claude-sonnet-5-5\n---\n/);
-  assert.match(out.content, /<!-- kairo-role: v1 host=claude-code role=odd-worker -->/);
+  assert.equal(out.path, '.claude/agents/kairo-odd-worker.md');
+  assert.match(out.content, /^---\nname: kairo-odd-worker\ndescription: .*\nmodel: claude-sonnet-5-5\n---\n/);
+  assert.match(out.content, /<!-- kairo-role: v1 host=claude-code role=kairo-odd-worker -->/);
 });
 
-test('codex renders .codex/agents/<id>.toml', () => {
+test('codex renders .codex/agents/kairo-<id>.toml', () => {
   const out = getHost('codex').renderRoleFile(role, pickFor('codex'));
-  assert.equal(out.path, '.codex/agents/odd-worker.toml');
-  assert.match(out.content, /^name = "odd-worker"$/m);
+  assert.equal(out.path, '.codex/agents/kairo-odd-worker.toml');
+  assert.match(out.content, /^name = "kairo-odd-worker"$/m);
   assert.match(out.content, /^description = ".*"$/m);
   assert.match(out.content, /^developer_instructions = ".*"$/m);
   assert.match(out.content, /^model = "m-1"$/m);
-  assert.match(out.content, /# kairo-role: v1 host=codex role=odd-worker/);
+  assert.match(out.content, /# kairo-role: v1 host=codex role=kairo-odd-worker/);
 });
 
-test('opencode renders .opencode/agents/<id>.md with provider/model', () => {
+test('opencode renders .opencode/agents/kairo-<id>.md with provider/model', () => {
   const out = getHost('opencode').renderRoleFile(role, pickFor('claude'));
-  assert.equal(out.path, '.opencode/agents/odd-worker.md');
+  assert.equal(out.path, '.opencode/agents/kairo-odd-worker.md');
   assert.match(out.content, /^---\ndescription: .*\nmode: subagent\nmodel: anthropic\/m-1\n---\n/);
   assert.match(getHost('opencode').renderRoleFile(role, { adapterId: 'codex', model: 'gpt-x' }).content, /model: openai\/gpt-x/);
   assert.match(getHost('opencode').renderRoleFile(role, { adapterId: 'opencode', model: 'groq/llama' }).content, /model: groq\/llama/);
 });
 
-test('cursor renders .cursor/agents/<id>.md', () => {
+test('cursor renders .cursor/agents/kairo-<id>.md', () => {
   const out = getHost('cursor').renderRoleFile(role, pickFor('cursor'));
-  assert.equal(out.path, '.cursor/agents/odd-worker.md');
-  assert.match(out.content, /^---\nname: odd-worker\ndescription: .*\nmodel: m-1\n---\n/);
+  assert.equal(out.path, '.cursor/agents/kairo-odd-worker.md');
+  assert.match(out.content, /^---\nname: kairo-odd-worker\ndescription: .*\nmodel: m-1\n---\n/);
 });
 
-test('gemini renders .gemini/agents/<id>.md with kind: local', () => {
+test('gemini renders .gemini/agents/kairo-<id>.md with kind: local', () => {
   const out = getHost('gemini').renderRoleFile(role, pickFor('gemini'));
-  assert.equal(out.path, '.gemini/agents/odd-worker.md');
-  assert.match(out.content, /^---\nname: odd-worker\ndescription: .*\nkind: local\nmodel: m-1\n---\n/);
+  assert.equal(out.path, '.gemini/agents/kairo-odd-worker.md');
+  assert.match(out.content, /^---\nname: kairo-odd-worker\ndescription: .*\nkind: local\nmodel: m-1\n---\n/);
 });
 
 test('kimi and pi cannot hold a role file', () => {
@@ -72,7 +72,7 @@ test('non-native pick needs a wrapper', () => {
 
 test('role ids become safe file names', () => {
   const out = getHost('claude-code').renderRoleFile({ id: '../Data Wrangler', description: 'x' }, claudePick());
-  assert.equal(out.path, '.claude/agents/data-wrangler.md');
+  assert.equal(out.path, '.claude/agents/kairo-data-wrangler.md');
 });
 
 test('capabilities follow the host matrix; unverified is never true', () => {

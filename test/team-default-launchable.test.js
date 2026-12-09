@@ -13,7 +13,7 @@ import { appendUsageSamples } from '../src/global/observability/usage-samples.js
 import { writeClaudeEntitlementCache } from '../src/global/observability/claude-entitlement-store.js';
 import { buildDefaultPreset, formatDefaultPreset } from '../src/global/team/default-preset.js';
 import { NATIVE_AGENT_FOR_SEAT, mapSeatsToNativeAgents, parseAgentFile, readInstalledAgents, resolveSeatLaunch } from '../src/global/team/native-agent-map.js';
-import { loadProjectRoleCatalog } from '../src/global/intelligence/role-catalog.js';
+import { loadProjectRoleCatalog, roleAgentName } from '../src/global/intelligence/role-catalog.js';
 
 const NOW = Date.parse('2026-11-23T12:00:00.000Z');
 const HOUR = 3_600_000;
@@ -258,14 +258,24 @@ test('--json keeps every previous field and adds launch, authorized and launchSu
   for (const key of ['launchSummary']) assert.ok(key in result, key);
 });
 
-test('previous behavior: the strict launchability rows keep their meaning (kairo-<slug> only); the native verdict is additive on the same row', async (t) => {
+test('launchability rows keep the canonical kairo-<slug> agent field; a role is launchable through any accepted-name agent that is installed, and a transport wrapper launches no role', async (t) => {
   const result = await preset(t);
+  const through = { Builder: 'team-builder', 'Test Repro Runner': 'team-test-runner' };
   for (const row of result.launchability) {
+    assert.equal(row.agent, roleAgentName(row.role), 'the agent field stays the canonical name of the role');
     assert.ok(row.agent.startsWith('kairo-'), row.agent);
-    assert.equal(row.launchable, false, 'no kairo-<slug> agent is installed: the strict row stays unlaunchable');
-    assert.match(row.reason, /no native agent is registered/);
     assert.ok('launch' in row, 'the effective verdict rides on the row');
+    if (through[row.role]) {
+      assert.equal(row.launchable, true, `${row.role} launches through ${through[row.role]}`);
+      assert.equal(row.launchAgent, through[row.role]);
+      assert.equal(row.reason, null);
+    } else {
+      assert.equal(row.launchable, false, `${row.role}: no agent under any accepted name is installed (kairo-codex is a transport, not a role agent)`);
+      assert.equal(row.launchAgent, null);
+      assert.match(row.reason, /no native agent is registered/);
+    }
   }
+  assert.match(formatDefaultPreset(result), /Builder: kairo-builder: launchable \(through team-builder\)/);
   assert.ok(result.launchability.some((row) => row.launch.launchable), 'the native kit launches at least one seat');
 });
 

@@ -1,10 +1,10 @@
-import { isGentleOwnedActor, agentNameToRole, generatedAgentName } from "../intelligence/role-catalog.js";
+import { isGentleOwnedActor, agentNameToRole, roleAgentName } from "../intelligence/role-catalog.js";
 import { mkdir, readdir, rmdir, unlink } from "node:fs/promises";
 import { basename, dirname, extname, join } from "node:path";
 import { writeAtomicText } from "../runtime/write-atomic-json.js";
 import { readIfExists, backupExclusive } from "../file-safety.js";
 import { getHost } from "./registry.js";
-import { MARKER_RE, slugRole } from "./render.js";
+import { MARKER_RE } from "./render.js";
 import { registerRoleAgents, unregisterRoleAgents } from "../team/roles-init.js";
 
 /** A file is ours only when its marker names this host and the file's own role. */
@@ -45,7 +45,7 @@ export async function planRoleFiles({ host, projectRoot, catalog, picks = {}, en
       continue;
     }
     // A name the router already attributes to another role must not become a file for this one.
-    const agentName = generatedAgentName(id);
+    const agentName = roleAgentName(id);
     const ownerRole = byAgent.get(agentName);
     if (ownerRole !== undefined && ownerRole !== id) {
       roles.push({ ...base, ...meta, action: "name-conflict", agentName, ownerRole,
@@ -58,7 +58,7 @@ export async function planRoleFiles({ host, projectRoot, catalog, picks = {}, en
     const existing = await readIfExists(path);
     let action = "create";
     if (existing !== null) {
-      if (!isOurs(existing, adapter.id, slugRole(id))) action = "skip-foreign";
+      if (!isOurs(existing, adapter.id, agentName)) action = "skip-foreign";
       else action = existing === rendered.content ? "unchanged" : "update";
     }
     // Only a file sync generated (or finds unchanged with its own marker) earns the router's recognition of its name.

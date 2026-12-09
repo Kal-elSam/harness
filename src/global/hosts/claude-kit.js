@@ -7,7 +7,7 @@ import { contextTools, markerText, quote } from "./render.js";
 import { isOurs } from "./plan.js";
 import claudeCode from "./claude-code.js";
 import { ROLE_REGISTRY } from "../intelligence/role-registry.js";
-import { kairoAgentName } from "../intelligence/role-catalog.js";
+import { roleAgentName } from "../intelligence/role-catalog.js";
 
 /**
  * Claude Code kit: the generic, user-scope version of the hand-built team-*
@@ -136,7 +136,7 @@ function agentForCatalogRole(role, entry) {
   const objective = entry.profile?.objective ?? `Work as the ${role}.`;
   const readOnly = writes ? [] : ["Read-only. Do NOT edit files."];
   return {
-    name: kairoAgentName(role), role, tools,
+    name: roleAgentName(role), role, tools,
     description: `${objective} Kairo chooses the model per launch.`,
     body: [
       `You are the Kairo **${role}**. ${objective} ${readOnly.join(" ")} Do NOT launch sub-agents.`.replace("  ", " "),
@@ -163,7 +163,7 @@ function agentForCatalogRole(role, entry) {
 export const KIT_AGENTS = Object.freeze([
   ...CORE_AGENTS,
   ...Object.entries(ROLE_REGISTRY)
-    .filter(([role]) => !CORE_AGENTS.some(agent => agent.name === kairoAgentName(role)))
+    .filter(([role]) => !CORE_AGENTS.some(agent => agent.name === roleAgentName(role)))
     .map(([role, entry]) => agentForCatalogRole(role, entry))
 ]);
 

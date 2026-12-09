@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ROLE_REGISTRY } from '../intelligence/role-registry.js';
-import { GENTLE_WORKFLOW_ROLES, WORK_ROLE_ALIASES, kairoAgentName } from '../intelligence/role-catalog.js';
+import { GENTLE_WORKFLOW_ROLES, WORK_ROLE_ALIASES, roleAgentName } from '../intelligence/role-catalog.js';
 import { hookTarget, planCodexPacing } from './codex-pacing-config.js';
 import { resolveHomeDir } from '../paths.js';
 
@@ -44,7 +44,7 @@ export function planCodexGuard(context, remove = false, { activate = false } = {
 // Resolve host-owned agent names, never role claims supplied inside tool arguments.
 export function guardRole(agent) {
   if (!agent || ['default', 'orchestrator', 'Master Orchestrator'].includes(agent)) return undefined;
-  return Object.keys(ROLE_REGISTRY).find(role => role === agent || kairoAgentName(role) === agent || kairoAgentName(role) === `kairo-${agent}`)
+  return Object.keys(ROLE_REGISTRY).find(role => role === agent || roleAgentName(role) === agent || roleAgentName(role) === `kairo-${agent}`)
     ?? WORK_ROLE_ALIASES[agent] ?? GENTLE_WORKFLOW_ROLES[agent]?.sourceRole ?? agent;
 }
 

@@ -1,13 +1,13 @@
-// Contract between `kairo team roles sync` (generation) and the router (recognition): a generated agent name is
-// recognized only once sync registered it in `.kairo/roles.json`, never because a file or an agent merely has that name.
+// Contract between `kairo team roles sync` (generation) and the router (recognition): the canonical agent name is kairo-<role> (L2 U2, one derivation).
+// A built-in role's canonical name is always recognized (it is the kit agent); a user role's name, and the legacy no-prefix name sync generated before,
+// are recognized only once sync registered them in `.kairo/roles.json`, never because a file or an agent merely has that name.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, writeFile, readFile, readdir, rm, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fixture } from './team-route-fixture.test.js';
-import { agentNameToRole, generatedAgentName, loadProjectRoleCatalog } from '../src/global/intelligence/role-catalog.js';
-import { slugRole } from '../src/global/hosts/render.js';
+import { agentNameToRole, roleAgentName, legacyGeneratedAgentName, loadProjectRoleCatalog } from '../src/global/intelligence/role-catalog.js';
 import { getHost } from '../src/global/hosts/registry.js';
 import { planRoleFiles, applyRoleFiles, retireRoleFiles } from '../src/global/hosts/index.js';
 import { readTeamRoute } from '../src/global/team/routing-input-cache.js';
@@ -25,19 +25,19 @@ const without = (text, ...names) => JSON.parse(names.reduce((out, name) => out.r
 const agentFile = (cwd, name) => join(cwd, '.claude', 'agents', `${name}.md`);
 
 test('R1 one derivation names the generated file and the registered name', () => {
-  assert.equal(generatedAgentName('Explorer'), 'explorer');
-  assert.equal(generatedAgentName('ODD Verify'), 'odd-verify');
-  assert.equal(generatedAgentName(''), null);
-  assert.equal(slugRole('Data Wrangler'), generatedAgentName('Data Wrangler'));
+  assert.equal(roleAgentName('Explorer'), 'kairo-explorer');
+  assert.equal(roleAgentName('ODD Verify'), 'kairo-odd-verify');
+  assert.equal(roleAgentName(''), null);
+  assert.equal(legacyGeneratedAgentName('Explorer'), 'explorer');
   const file = getHost('claude-code').renderRoleFile({ id: 'Data Wrangler', description: 'x' }, PICK);
-  assert.equal(file.path, `.claude/agents/${generatedAgentName('Data Wrangler')}.md`);
+  assert.equal(file.path, `.claude/agents/${roleAgentName('Data Wrangler')}.md`);
 });
 
-test('R1 recognition accepts what it accepted before: no unconditional generated names', async t => {
+test('R1 recognition accepts what it accepted before: no unconditional generated names for user roles or the legacy no-prefix names', async t => {
   const f = await fixture(t);
   await rolesFile(f.cwd, [{ id: 'Data Wrangler', description: 'Cleans data.', capabilities: ['coding'] }]);
   const { byAgent } = agentNameToRole(loadProjectRoleCatalog({ projectRoot: f.cwd }));
-  for (const name of ['explorer', 'reviewer', 'data-wrangler']) assert.equal(byAgent.has(name), false, name);
+  for (const name of ['explorer', 'reviewer', 'data-wrangler', 'kairo-data-wrangler']) assert.equal(byAgent.has(name), false, name);
   for (const [name, role] of [['kairo-explorer', 'Explorer'], ['team-explorer', 'Explorer'], ['Explorer', 'Explorer'], ['Data Wrangler', 'Data Wrangler'], ['kairo-reviewer', 'Reviewer']]) assert.equal(byAgent.get(name), role, name);
 });
 
@@ -48,57 +48,56 @@ test('R2 apply registers each generated file, unchanged marked files too; the pr
   assert.equal(preview.roles.find(r => r.role === 'Explorer').action, 'create');
   assert.deepEqual(await readdir(f.cwd, { recursive: true }).then(list => list.filter(name => !name.startsWith('.git'))), []);
   await sync(f.cwd, { Explorer: PICK });
-  assert.deepEqual(await agentsOf(f.cwd, 'Explorer'), [{ name: 'explorer', adapterId: 'claude' }]);
+  assert.deepEqual(await agentsOf(f.cwd, 'Explorer'), [{ name: 'kairo-explorer', adapterId: 'claude' }]);
   await rm(rolesPath(f.cwd));
   const again = await sync(f.cwd, { Explorer: PICK });
   assert.equal(again.roles.find(r => r.role === 'Explorer').action, 'unchanged');
-  assert.deepEqual(await agentsOf(f.cwd, 'Explorer'), [{ name: 'explorer', adapterId: 'claude' }], 'an unchanged file carrying our marker is registered');
+  assert.deepEqual(await agentsOf(f.cwd, 'Explorer'), [{ name: 'kairo-explorer', adapterId: 'claude' }], 'an unchanged file carrying our marker is registered');
 });
 
-test('R3 a same-named file sync did not generate is kept, not registered, and the name stays unknown', async t => {
+test('R3 a same-named file sync did not generate is kept, not registered, and a user role name stays unknown', async t => {
   const f = await fixture(t);
+  await rolesFile(f.cwd, [{ id: 'Data Wrangler', description: 'Cleans data.', capabilities: ['coding'] }]);
   await mkdir(join(f.cwd, '.claude', 'agents'), { recursive: true });
-  await writeFile(agentFile(f.cwd, 'explorer'), '---\nname: explorer\n---\nuser agent\n');
-  await writeFile(agentFile(f.cwd, 'reviewer'), '---\nname: reviewer\n---\n<!-- kairo-role: v1 host=claude-code role=other -->\n');
-  const result = await sync(f.cwd, { Explorer: PICK, Reviewer: PICK });
-  for (const role of ['Explorer', 'Reviewer']) {
+  await writeFile(agentFile(f.cwd, 'kairo-explorer'), '---\nname: kairo-explorer\n---\nuser agent\n');
+  await writeFile(agentFile(f.cwd, 'kairo-data-wrangler'), '---\nname: kairo-data-wrangler\n---\n<!-- kairo-role: v1 host=claude-code role=other -->\n');
+  const result = await sync(f.cwd, { Explorer: PICK, 'Data Wrangler': PICK });
+  for (const role of ['Explorer', 'Data Wrangler']) {
     const entry = result.roles.find(r => r.role === role);
     assert.equal(entry.action, 'skip-foreign', role);
-    assert.equal(entry.agentName, generatedAgentName(role));
+    assert.equal(entry.agentName, roleAgentName(role));
     assert.match(entry.reason, /foreign file/);
   }
-  assert.match(await readFile(agentFile(f.cwd, 'explorer'), 'utf8'), /user agent/);
-  await assert.rejects(readFile(rolesPath(f.cwd)), { code: 'ENOENT' });
-  for (const name of ['explorer', 'reviewer']) {
-    const out = f.cli('--agent', name);
-    assert.notEqual(out.status, 0);
-    assert.equal(JSON.parse(out.stdout).code, 'unknown_agent', name);
-  }
+  assert.match(await readFile(agentFile(f.cwd, 'kairo-explorer'), 'utf8'), /user agent/);
+  assert.equal((await readRoles(f.cwd)).roles.find(r => r.id === 'Data Wrangler').agents, undefined, 'nothing registered for the foreign file');
+  const unknown = f.cli('--agent', 'kairo-data-wrangler');
+  assert.notEqual(unknown.status, 0);
+  assert.equal(JSON.parse(unknown.stdout).code, 'unknown_agent');
 });
 
 test('R3 a generated name another role already owns is reported as name-conflict, no file, no registration', async t => {
   const f = await fixture(t);
-  await rolesFile(f.cwd, [{ id: 'Kairo Builder', description: 'Clashes with a kit alias.', capabilities: ['coding'] }]);
-  const picks = { 'Kairo Builder': PICK, Explorer: PICK };
+  await rolesFile(f.cwd, [{ id: 'builder', description: 'Clashes with the kit agent of Builder.', capabilities: ['coding'] }]);
+  const picks = { builder: PICK, Explorer: PICK };
   const catalog = loadProjectRoleCatalog({ projectRoot: f.cwd });
   const plan = await planRoleFiles({ host: 'claude-code', projectRoot: f.cwd, catalog, picks, env: {} });
-  const clash = plan.roles.find(r => r.role === 'Kairo Builder');
+  const clash = plan.roles.find(r => r.role === 'builder');
   assert.equal(clash.action, 'name-conflict');
   assert.equal(clash.agentName, 'kairo-builder');
   assert.equal(clash.ownerRole, 'Builder');
-  assert.match(clash.reason, /kairo-builder.*Kairo Builder.*Builder/);
+  assert.match(clash.reason, /kairo-builder.*builder.*Builder/);
   const applied = await sync(f.cwd, picks);
-  assert.equal(applied.roles.find(r => r.role === 'Kairo Builder').action, 'name-conflict');
-  assert.deepEqual(await readdir(join(f.cwd, '.claude', 'agents')), ['explorer.md']);
-  assert.equal((await readRoles(f.cwd)).roles.find(r => r.id === 'Kairo Builder').agents, undefined);
+  assert.equal(applied.roles.find(r => r.role === 'builder').action, 'name-conflict');
+  assert.deepEqual(await readdir(join(f.cwd, '.claude', 'agents')), ['kairo-explorer.md']);
+  assert.equal((await readRoles(f.cwd)).roles.find(r => r.id === 'builder').agents, undefined);
 });
 
-test('R4 after a sync apply the generated name routes like the kit name, the trace is governed, the snapshot lists reviewer only when registered', async t => {
+test('R4 a legacy registered no-prefix name keeps routing like the kit name, the trace is governed, the snapshot lists reviewer only when registered', async t => {
   const f = await fixture(t);
   await f.cache();
   const before = f.cli('--agent', 'explorer', '--host', 'claude-code');
   assert.equal(JSON.parse(before.stdout).code, 'unknown_agent');
-  await sync(f.cwd, { Explorer: PICK });
+  await rolesFile(f.cwd, [{ id: 'Explorer', agents: [{ name: 'explorer', adapterId: 'claude' }] }]);
   const generated = f.cli('--agent', 'explorer', '--host', 'claude-code');
   const kit = f.cli('--agent', 'kairo-explorer', '--host', 'claude-code');
   assert.equal(generated.status, kit.status, generated.stdout);
@@ -107,11 +106,13 @@ test('R4 after a sync apply the generated name routes like the kit name, the tra
   const catalog = loadProjectRoleCatalog({ projectRoot: f.cwd });
   const trace = name => buildRoutingTrace({ agent: name, source: 'hook', routingDecision: { kind: 'valid' }, effectiveLaunch: { provider: 'claude', model: 'm' } }, Date.now(), undefined, catalog);
   assert.equal(trace('explorer').governance, 'governed');
+  assert.equal(trace('kairo-explorer').governance, 'governed');
   assert.equal(trace('reviewer').governance, 'observable');
   const team = { projectTeam: [{ role: 'Reviewer', model: { adapterId: 'claude', modelId: 'claude-haiku-1-1' } }] };
   assert.equal(reviewerAgentNames(team, f.cwd).includes('reviewer'), false);
-  await sync(f.cwd, { Reviewer: PICK });
+  await rolesFile(f.cwd, [{ id: 'Explorer', agents: [{ name: 'explorer', adapterId: 'claude' }] }, { id: 'Reviewer', agents: [{ name: 'reviewer', adapterId: 'claude' }] }]);
   assert.equal(reviewerAgentNames(team, f.cwd).includes('reviewer'), true);
+  assert.equal(reviewerAgentNames(team, f.cwd).includes('kairo-reviewer'), true, 'the canonical kit name is a reviewer agent too');
 });
 
 test('R5 registration is idempotent, keeps every existing entry and creates the file in a valid shape', async t => {
@@ -129,11 +130,11 @@ test('R5 registration is idempotent, keeps every existing entry and creates the 
   await sync(f.cwd, { Explorer: PICK, Builder: PICK, 'Data Wrangler': PICK });
   const doc = await readRoles(f.cwd);
   // The claude slot of Builder is taken by team-builder, so the generated name joins as a provider-less alias.
-  assert.deepEqual(doc.roles.find(r => r.id === 'Builder').agents, [{ name: 'team-builder', adapterId: 'claude' }, 'builder']);
+  assert.deepEqual(doc.roles.find(r => r.id === 'Builder').agents, [{ name: 'team-builder', adapterId: 'claude' }, 'kairo-builder']);
   const wrangler = doc.roles.find(r => r.id === 'Data Wrangler');
   assert.equal(wrangler.qualityFloor, 0.5);
   assert.deepEqual(wrangler.capabilities, ['coding']);
-  assert.deepEqual(wrangler.agents, ['wrangler', { name: 'data-wrangler', adapterId: 'claude' }]);
+  assert.deepEqual(wrangler.agents, ['wrangler', { name: 'kairo-data-wrangler', adapterId: 'claude' }]);
   assert.deepEqual(loadProjectRoleCatalog({ projectRoot: f.cwd }).warnings, []);
 });
 
@@ -147,19 +148,20 @@ test('R5 an invalid registry is not rewritten; sync says the names could not be 
   assert.equal(result.registration.applied, false);
   assert.match(result.registration.reason, /roles\.json/);
   assert.deepEqual(result.registration.names, []);
-  assert.match(await readFile(agentFile(f.cwd, 'explorer'), 'utf8'), /role=explorer/);
+  assert.match(await readFile(agentFile(f.cwd, 'kairo-explorer'), 'utf8'), /role=kairo-explorer/);
 });
 
 test('R6 retire removes the files it owns and the registrations of those names; foreign files keep theirs', async t => {
   const f = await fixture(t);
-  await sync(f.cwd, { Explorer: PICK });
-  assert.equal(agentNameToRole(loadProjectRoleCatalog({ projectRoot: f.cwd })).byAgent.get('explorer'), 'Explorer');
+  await rolesFile(f.cwd, [{ id: 'Data Wrangler', description: 'Cleans data.', capabilities: ['coding'] }]);
+  await sync(f.cwd, { 'Data Wrangler': PICK });
+  assert.equal(agentNameToRole(loadProjectRoleCatalog({ projectRoot: f.cwd })).byAgent.get('kairo-data-wrangler'), 'Data Wrangler');
   // Losing the pick leaves the marked file, so the registration stays valid: the file still exists and still is ours.
   await sync(f.cwd, {});
-  assert.equal(agentNameToRole(loadProjectRoleCatalog({ projectRoot: f.cwd })).byAgent.get('explorer'), 'Explorer');
+  assert.equal(agentNameToRole(loadProjectRoleCatalog({ projectRoot: f.cwd })).byAgent.get('kairo-data-wrangler'), 'Data Wrangler');
   await retireRoleFiles({ host: 'claude-code', projectRoot: f.cwd, yes: true });
   assert.deepEqual(await readdir(join(f.cwd, '.claude')).catch(() => []), []);
-  assert.equal(agentNameToRole(loadProjectRoleCatalog({ projectRoot: f.cwd })).byAgent.has('explorer'), false);
+  assert.equal(agentNameToRole(loadProjectRoleCatalog({ projectRoot: f.cwd })).byAgent.has('kairo-data-wrangler'), false);
   assert.deepEqual(loadProjectRoleCatalog({ projectRoot: f.cwd }).warnings, []);
 });
 
@@ -186,7 +188,7 @@ test('R6 existing names answer as before', async t => {
   assert.equal(JSON.parse(f.cli('--agent', 'kairo-codex').stdout).code, 'unknown_agent');
 });
 
-async function authorshipWorld(t, explorerFile) {
+async function authorshipWorld(t, explorerFile, agent = 'explorer') {
   const base = await realpath(await mkdtemp(join(tmpdir(), 'role-contract-authorship-')));
   t.after(() => rm(base, { recursive: true, force: true }));
   const root = join(base, 'project'), home = join(base, 'home');
@@ -198,7 +200,7 @@ async function authorshipWorld(t, explorerFile) {
   await writeFile(join(dir, 'status.json'), JSON.stringify({ schema: 'kairo.architect-task/v1', taskId, projectRoot: root, baseHead: 'a'.repeat(40), state: 'draft',
     createdAt: new Date(Date.now() - 60000).toISOString(), artifacts: { task: `.ai/tasks/${taskId}/task.md`, plan: `.ai/tasks/${taskId}/plan.md` } }));
   if (explorerFile) { await mkdir(join(root, '.claude', 'agents'), { recursive: true }); await writeFile(agentFile(root, 'explorer'), explorerFile); }
-  await appendRoutingTrace(home, root, { role: 'task', agent: 'explorer', source: 'hook', routingDecision: { kind: 'valid' }, effectiveLaunch: { provider: 'claude', model: 'm' }, taskId, executionId: 'exec-0000-0001' });
+  await appendRoutingTrace(home, root, { role: 'task', agent, source: 'hook', routingDecision: { kind: 'valid' }, effectiveLaunch: { provider: 'claude', model: 'm' }, taskId, executionId: 'exec-0000-0001' });
   return { root, home, taskId, read: () => readTaskAuthorship(home, root, taskId) };
 }
 
@@ -211,7 +213,7 @@ test('R7 a user-authored explorer.md keeps counting as a writer, with and withou
   assert.deepEqual(after.excludedProviders, ['claude'], 'after a sync that kept the foreign file');
   assert.equal(after.writers.length, 1);
 
-  const generated = await authorshipWorld(t, null);
+  const generated = await authorshipWorld(t, null, 'kairo-explorer');
   await sync(generated.root, { Explorer: PICK });
   const result = await generated.read();
   assert.deepEqual(result.excludedProviders, [], 'the marked and registered explorer is the non-writing Explorer role');

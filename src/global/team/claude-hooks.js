@@ -10,9 +10,8 @@ import { dirname, join } from 'node:path';
 import { harnessHomePaths, resolveHomeDir } from '../paths.js';
 import { projectKeyForPath } from '../next/project-key.js';
 import { resolveProjectRoot } from '../architect/architect-store.js';
-import { loadProjectRoleCatalog, agentNameToRole, WORK_ROLE_ALIASES } from '../intelligence/role-catalog.js';
-import { WRAPPER_PROVIDERS } from '../hosts/claude-code.js';
-import { slugRole } from '../hosts/render.js';
+import { loadProjectRoleCatalog, agentNameToRole, resolveAgentRole, roleAgentName, WORK_ROLE_ALIASES } from '../intelligence/role-catalog.js';
+import { isTransportAgentName } from '../hosts/transport-agents.js';
 import { agentLaunchBilling } from '../intelligence/effective-model.js';
 import { validExecutionId } from './task-identity.js';
 
@@ -39,7 +38,7 @@ export function evaluateAgentLaunch(subagentType, catalog, userAgents = new Set(
   const { byAgent } = agentNameToRole(catalog);
   const registered = Object.values(catalog.registry).some(entry => (entry.agents ?? [])
     .some(agent => (typeof agent === 'string' ? agent : agent.name) === name));
-  const wrapper = name.startsWith('kairo-') && WRAPPER_PROVIDERS.includes(name.slice('kairo-'.length));
+  const wrapper = isTransportAgentName(name);
   if (name.startsWith('kairo-') && !registered && !wrapper && !name.includes(':') && !userAgents.has(name)) {
     const role = byAgent.get(name) ?? name;
     const targets = [
@@ -70,8 +69,21 @@ export function evaluateAgentLaunch(subagentType, catalog, userAgents = new Set(
   };
 }
 
-// A role without agents is launched by the file roles sync installs for it: the slugged role id.
-const agentFor = (catalog, id) => namesForRole(catalog, id)[0] ?? slugRole(id) ?? id;
+/**
+ * The agent that launches `role` on this machine, or null: the first installed agent (`known` = every agent file present) that resolves to the
+ * role under any accepted name (canonical, legacy derived, registered, team-* alias) and that the launch evaluation allows. The canonical name wins;
+ * a transport wrapper never launches a role. This is what the team tree reports as launchable, so a role stays launchable while only its legacy
+ * agent is installed.
+ */
+export function resolveRoleLaunch({ role, catalog, known = new Set() }) {
+  const canonical = roleAgentName(role);
+  const accepted = [...new Set([canonical, ...[...known].filter(name => resolveAgentRole(catalog, name) === role)])]
+    .filter(name => name && known.has(name) && !isTransportAgentName(name));
+  return accepted.find(name => evaluateAgentLaunch(name, catalog, known).allowed === true) ?? null;
+}
+
+// A role without agents is launched by the file roles sync installs for it: the role's canonical agent name.
+const agentFor = (catalog, id) => namesForRole(catalog, id)[0] ?? roleAgentName(id) ?? id;
 const CONSTRAINED = new Set(['CONSERVE', 'CRITICAL']);
 
 /** Instructions injected once, right after a plan is approved. Generic: agent names come from the catalog. */
@@ -228,7 +240,7 @@ export async function runTeamCheckAgentCli(options, deps = {}) {
   return verdict;
 }
 
-const isBridge = name => name.startsWith('kairo-') && WRAPPER_PROVIDERS.includes(name.slice('kairo-'.length));
+const isBridge = name => isTransportAgentName(name);
 
 /**
  * kairo team grant-agent --agent NAME --adapter PROVIDER --model MODEL --execution-id ID [--task-id ID] [--cwd PATH] [--json]: the launch

@@ -6,6 +6,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { ROLE_REGISTRY, normalizeRoleDocument } from "./role-registry.js";
 import { ROLE_DEMAND_FLOORS } from "./role-demand.js";
+import { isTransportAgentName } from "../hosts/transport-agents.js";
 
 export const USER_ROLES_FILE = join(".kairo", "roles.json");
 
@@ -30,17 +31,22 @@ export const GENTLE_OWNED_ACTORS = Object.freeze([
   "review-refuter", "jd-judge-a", "jd-judge-b", "jd-fix-agent"
 ]);
 export const isGentleOwnedActor = name => GENTLE_OWNED_ACTORS.includes(name);
+const kebab = value => String(value ?? "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+
 /**
- * The one derivation of the agent name `kairo team roles sync` generates for a role id
- * (lowercase kebab, no prefix), or null when nothing usable is left. Generation uses it, and so does the registration
- * that makes the router recognize a generated file: a name is recognized only once sync registered it in `.kairo/roles.json`.
+ * The ONE derivation of a role's agent name, shared by the Claude kit, `kairo team roles sync` (file name, marker and registration),
+ * the hook launch evaluation, discovery and the team tree. Canonical form: `kairo-` plus the kebab-case role id, or null when nothing usable
+ * is left or the result would be a transport wrapper name (kairo-claude, kairo-codex, ...): a transport is never a role (L2 spec S4).
+ * Resolving a name back to its role is `resolveAgentRole`, which also accepts the legacy names.
  */
-export function generatedAgentName(id) {
-  const slug = String(id ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
-  return slug || null;
+export function roleAgentName(role) {
+  const slug = kebab(role);
+  return slug && !isTransportAgentName(`kairo-${slug}`) ? `kairo-${slug}` : null;
 }
-/** Claude kit agent name of a catalog role: kairo- plus the role id in kebab case. */
-export const kairoAgentName = role => `kairo-${String(role).trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "")}`;
+
+/** The no-prefix name `roles sync` generated before the single derivation (lowercase kebab), or null. Never written again; retire still needs it to undo old registrations. */
+export const legacyGeneratedAgentName = role => kebab(role) || null;
+
 export const WORK_ROLE_ALIASES = Object.freeze({
   "team-builder": "Builder", "team-builder-codex": "Builder",
   "team-test-runner": "Test Repro Runner", "team-test-designer": "Quality Lead", "kairo-debugger": "Builder", "team-explorer": "Explorer",
@@ -159,6 +165,9 @@ export function catalogRoleCapabilities(catalog, roleIds = null) {
   return Object.fromEntries(ids.filter(id => catalog.registry[id]).map(id => [id, catalog.registry[id].capabilities]));
 }
 
+/** The role an agent name resolves to, through the canonical, legacy and alias names, or null. A transport wrapper resolves to no role. */
+export const resolveAgentRole = (catalog, name) => agentNameToRole(catalog).byAgent.get(String(name ?? "").trim()) ?? null;
+
 /**
  * Agent name -> role id. A role's own id and its `agents` all map to it.
  * Catalog order decides: the first role to claim a name wins and the clash is reported.
@@ -170,6 +179,8 @@ export function agentNameToRole(catalog) {
   const warnings = [];
   for (const [id, entry] of Object.entries(catalog.registry)) {
     for (const name of new Set([id, ...(entry.agents ?? []).map(agent => typeof agent === "string" ? agent : agent.name)])) {
+      // A transport wrapper executes a task for any role and belongs to none (L2 spec S4): it is never registered as a role's agent.
+      if (isTransportAgentName(name)) { warnings.push(`agent name ${JSON.stringify(name)} of role ${JSON.stringify(id)} is a transport wrapper, not a role agent; ignoring it`); continue; }
       if (byAgent.has(name) && byAgent.get(name) !== id) warnings.push(`agent name ${JSON.stringify(name)} is claimed by roles ${JSON.stringify(byAgent.get(name))} and ${JSON.stringify(id)}; keeping ${JSON.stringify(byAgent.get(name))}`);
       else byAgent.set(name, id);
     }
@@ -177,10 +188,10 @@ export function agentNameToRole(catalog) {
   for (const [name, id] of Object.entries(WORK_ROLE_ALIASES)) {
     if (!byAgent.has(name) && catalog.registry[id]) byAgent.set(name, id);
   }
-  // Every built-in role has its own Claude kit agent (kairo-<role>).
+  // Every built-in role has its own Claude kit agent under its canonical name.
   for (const id of Object.keys(ROLE_REGISTRY)) {
-    const name = kairoAgentName(id);
-    if (!byAgent.has(name) && catalog.registry[id]) byAgent.set(name, id);
+    const name = roleAgentName(id);
+    if (name && !byAgent.has(name) && catalog.registry[id]) byAgent.set(name, id);
   }
   for (const [id, entry] of Object.entries(catalog.registry)) {
     const adapters = new Map();

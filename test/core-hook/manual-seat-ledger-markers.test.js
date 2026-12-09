@@ -20,7 +20,7 @@ const rows = async path => (await readFile(path, 'utf8').catch(() => '')).split(
 const markers = row => ({ override: row.override ?? null, capabilityUsed: row.capabilityUsed ?? null });
 const MARKED = { override: true, capabilityUsed: 'unverified' };
 
-/** An approved team whose only seat is Explorer on `model`, with `seat` fields over it; the generated agent `explorer` registered by the real `roles sync`. */
+/** An approved team whose only seat is Explorer on `model`, with `seat` fields over it; the generated agent `kairo-explorer` registered by the real `roles sync`. */
 async function explorerWorld(label, { model = HAIKU, seat = {}, contract = false } = {}) {
   const w = await matrixWorld(label, { team: [['Explorer', model]], pools: { Explorer: [model] } });
   const strategy = await readProjectStrategy(w.dirs.harness, w.dirs.project);
@@ -35,9 +35,9 @@ const acknowledged = (model = HAIKU) => ({ assignmentSource: 'override', overrid
 const ledgerOf = async w => (await rows(w.ledgerPath)).filter(row => row.source === 'launch' || row.source === 'outcome');
 const hookTraces = async w => (await rows(routingTracePath(w.dirs.harness, w.dirs.project))).filter(row => row.source === 'hook' || row.source === 'outcome');
 
-test('R3 pilot: no contract, agent explorer through the plugin on an acknowledged unverified seat: trace and ledger rows agree on the markers', async () => {
+test('R3 pilot: no contract, agent kairo-explorer through the plugin on an acknowledged unverified seat: trace and ledger rows agree on the markers', async () => {
   const w = await explorerWorld('msl-pilot', { seat: acknowledged() });
-  const out = drive(w, { events: [agentEvent('explorer', { prompt: 'Map the code.' })] });
+  const out = drive(w, { events: [agentEvent('kairo-explorer', { prompt: 'Map the code.' })] });
   assert.equal(out.outcomes.filter(o => !o.op)[0].launchedOnHost, 1);
   assert.equal(directivesOf(out).filter(d => d?.schema === 'kairo.launch-directive/v1').length, 0, 'contract inactive: the legacy route path, no directive');
   assert.ok(ran(out, 'record-launch').length >= 1);
@@ -52,7 +52,7 @@ test('R3 pilot: no contract, agent explorer through the plugin on an acknowledge
 
 test('R1: the outcome row inherits the launch row\'s markers even after the seat is reassigned (the two records of one execution agree)', async () => {
   const w = await explorerWorld('msl-inherit', { seat: acknowledged() });
-  const out = drive(w, { events: [agentEvent('explorer', { prompt: 'Map the code.' })] });
+  const out = drive(w, { events: [agentEvent('kairo-explorer', { prompt: 'Map the code.' })] });
   assert.equal(out.outcomes.filter(o => !o.op)[0].launchedOnHost, 1);
   const launch = (await ledgerOf(w)).find(row => row.source === 'launch');
   assert.deepEqual(markers(launch), MARKED);
@@ -88,7 +88,7 @@ for (const [name, options] of [
 ]) {
   test(`R2: ${name}: neither the trace nor the ledger rows carry the markers`, async () => {
     const w = await explorerWorld('msl-plain', options);
-    const out = drive(w, { events: [agentEvent('explorer', { prompt: 'Map the code.' })] });
+    const out = drive(w, { events: [agentEvent('kairo-explorer', { prompt: 'Map the code.' })] });
     const launched = out.outcomes.filter(o => !o.op)[0].launchedOnHost;
     if (options.model) assert.equal(launched, 1, 'the launch went ahead on the legacy path');
     if (!launched) return; // a seat that cannot route launches nothing here; it must not be marked either, and nothing is written

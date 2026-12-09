@@ -3,18 +3,20 @@ import { dirname, join } from 'node:path';
 import { resolveHomeDir } from '../paths.js';
 import { resolveProjectRoot } from '../architect/architect-store.js';
 import { readProjectStrategy } from './project-strategy-store.js';
-import { loadProjectRoleCatalog, isGentleOwnedActor, generatedAgentName, WORK_ROLE_ALIASES } from '../intelligence/role-catalog.js';
+import { loadProjectRoleCatalog, isGentleOwnedActor, roleAgentName, legacyGeneratedAgentName, WORK_ROLE_ALIASES } from '../intelligence/role-catalog.js';
+import { isTransportAgentName } from '../hosts/transport-agents.js';
 import { discoverInstalledAgents } from '../hosts/installed-agents.js';
 import { readIfExists, backupExclusive } from '../file-safety.js';
 import { writeAtomicJson } from '../runtime/write-atomic-json.js';
 
 const TOKENS = { builder: 'Builder', explorer: 'Explorer', researcher: 'Researcher', reviewer: 'Reviewer', tester: 'Test Repro Runner', verifier: 'Quality Lead', planner: 'Technical Lead', architect: 'Technical Lead', debugger: 'Builder', documenter: 'Documenter', deliverer: 'Deliverer' };
 function matchRole(agent, registry) {
+  if (isTransportAgentName(agent.name)) return { reason: 'Transport wrapper, not a role' };
   const exact = Object.entries(registry).filter(([id, role]) => id === agent.name || (role.agents ?? []).some(a => (typeof a === 'string' ? a : a.name) === agent.name)).map(([id]) => id);
   if (exact.length === 1) return { id: exact[0] };
   if (exact.length > 1) return { reason: `Ambiguous exact role matches: ${exact.join(', ')}` };
   if (registry[WORK_ROLE_ALIASES[agent.name]]) return { id: WORK_ROLE_ALIASES[agent.name] };
-  const split = Object.keys(registry).filter(id => agent.name === `kairo-${id.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/-+$/g, '')}` || agent.name === `team-${id.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/-+$/g, '')}`);
+  const split = Object.keys(registry).filter(id => [roleAgentName(id), legacyGeneratedAgentName(id) && `team-${legacyGeneratedAgentName(id)}`].includes(agent.name));
   if (split.length === 1) return { id: split[0] };
   const tokens = agent.name.toLowerCase().replace(/-(?:claude|codex|opencode|cursor|gemini|openai|anthropic)$/, '').split(/[^a-z0-9]+/);
   const matched = [...new Set(tokens.filter(t => TOKENS[t]).map(t => TOKENS[t]))];
@@ -85,7 +87,7 @@ export async function unregisterRoleAgents({ projectRoot, names, yes = false, no
   const removed = [];
   next.roles = next.roles.flatMap(role => {
     if (!Array.isArray(role.agents)) return [role];
-    const kept = role.agents.filter(agent => !(names.includes(agentName(agent)) && generatedAgentName(role.id) === agentName(agent) && removed.push(agentName(agent))));
+    const kept = role.agents.filter(agent => !(names.includes(agentName(agent)) && [roleAgentName(role.id), legacyGeneratedAgentName(role.id)].includes(agentName(agent)) && removed.push(agentName(agent))));
     if (kept.length === role.agents.length) return [role];
     const { agents, ...rest } = role;
     // A role entry that only existed to carry the registration goes with it.

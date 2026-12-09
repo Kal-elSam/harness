@@ -2,6 +2,7 @@ import { accessSync, constants, statSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { createHost, detectDirs, markdownAgent, markerText, quote, contextTools, nullRender } from "./render.js";
 import { catalogRowBillingGate } from "../intelligence/billing-policy.js";
+import { TRANSPORT_PROVIDERS, transportAgentName } from "./transport-agents.js";
 
 export const WRAPPER_COMMANDS = Object.freeze({ codex: ["codex"], opencode: ["opencode"], "opencode-go": ["opencode"], "opencode-zen": ["opencode"], cursor: ["cursor-agent"], gemini: ["gemini"] });
 
@@ -13,12 +14,12 @@ export const WRAPPER_COMMANDS = Object.freeze({ codex: ["codex"], opencode: ["op
  */
 export const CONTAINED_WRAPPER_COMMANDS = Object.freeze({ claude: ["claude"] });
 /** Every provider that has a kairo-PROVIDER transport wrapper: the installed ones plus the contained Claude one. */
-export const WRAPPER_PROVIDERS = Object.freeze([...Object.keys(WRAPPER_COMMANDS), ...Object.keys(CONTAINED_WRAPPER_COMMANDS)]);
+export const WRAPPER_PROVIDERS = TRANSPORT_PROVIDERS;
 
 /** Render a provider bridge, never a fixed provider-model assignment. */
 export function renderWrapperAgent(provider) {
   if (!WRAPPER_PROVIDERS.includes(provider)) throw new Error(`Unsupported wrapper provider "${provider}".`);
-  const name = `kairo-${provider}`;
+  const name = transportAgentName(provider);
   const content = [
     "---", `name: ${name}`, `description: Runs the delegated task on ${provider} models through Kairo.`,
     // Haiku runs only the shell transport and polling loop. The delegated
@@ -74,11 +75,11 @@ host.renderRoleFile = (role, pick) => {
   }
   const rendered = renderRoleFile(role, pick);
   if (rendered.reason !== "needs-wrapper" || !Object.hasOwn(WRAPPER_COMMANDS, pick?.adapterId)) return rendered;
-  return { ...rendered, wrapperAgent: `kairo-${pick.adapterId}`, wrapperPath: renderWrapperAgent(pick.adapterId).path };
+  return { ...rendered, wrapperAgent: transportAgentName(pick.adapterId), wrapperPath: renderWrapperAgent(pick.adapterId).path };
 };
 host.renderWrapperAgent = renderWrapperAgent;
 host.renderWrapperAgents = ({ env = process.env } = {}) => Object.entries(WRAPPER_COMMANDS)
   .filter(([, commands]) => hasCommand(commands, env))
-  .map(([provider]) => ({ role: `kairo-${provider}`, provider, ...renderWrapperAgent(provider) }));
+  .map(([provider]) => ({ role: transportAgentName(provider), provider, ...renderWrapperAgent(provider) }));
 
 export default host;

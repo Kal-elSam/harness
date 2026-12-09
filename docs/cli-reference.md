@@ -3160,15 +3160,17 @@ kairo team roles retire [--host ID|all] --yes
 ```
 
 Writes one Kairo-marked static role file per catalog role into the project, for
-hosts whose agents carry a model field: `claude-code` (`.claude/agents/<id>.md`),
-`codex` (`.codex/agents/<id>.toml`), `opencode` (`.opencode/agents/<id>.md`,
-model as `provider/model`), `cursor` (`.cursor/agents/<id>.md`) and `gemini`
-(`.gemini/agents/<id>.md`). `kimi` (no model field) and `pi` (owned by gentle-pi)
+hosts whose agents carry a model field: `claude-code` (`.claude/agents/<name>.md`),
+`codex` (`.codex/agents/<name>.toml`), `opencode` (`.opencode/agents/<name>.md`,
+model as `provider/model`), `cursor` (`.cursor/agents/<name>.md`) and `gemini`
+(`.gemini/agents/<name>.md`). `kimi` (no model field) and `pi` (owned by gentle-pi)
 report `unsupported`. Without `--host`, only detected hosts are used; `all`
 covers every host. Nothing is written without `--yes`.
 
-Each generated agent is named from its role id in lowercase kebab case with no prefix, for example `explorer`
-for the Explorer role. With `--yes`, sync also registers the name of every file it wrote, and of every unchanged
+Each generated agent is named `kairo-<role>`, with the role id in lowercase kebab case, for example
+`kairo-explorer` for the Explorer role. Legacy unprefixed files (for example `explorer.md`) still resolve to
+the role where an earlier sync registered them, and `roles retire` still removes them. Transports
+(`kairo-claude`, `kairo-codex` and the like) are never role names. With `--yes`, sync also registers the name of every file it wrote, and of every unchanged
 file that carries its own Kairo marker, as an `agents` entry of the role in `.kairo/roles.json` (the entries
 `roles init` writes; existing entries are kept and a second run changes nothing). Only then does `kairo team
 route --agent NAME` resolve that name, and launch governance, task authorship and the reviewer snapshot treat it

@@ -108,11 +108,11 @@ test('R1 on the real state through the plugin: the linked review runs as P12u wi
   for (const row of ledger) assert.deepEqual(markers(row), MARKED, `ledger ${row.source}`);
 });
 
-test('R3 pilot on the real state: no contract, the generated agent explorer on the assigned seat: trace and ledger rows carry the markers', async t => {
+test('R3 pilot on the real state: no contract, the generated agent kairo-explorer on the assigned seat: trace and ledger rows carry the markers', async t => {
   const w = await realFlowWorld(t, { assignments: ASSIGN, contract: false });
   const synced = runCore(w.dirs, ['team', 'roles', 'sync', '--host', 'claude-code', '--yes', '--cwd', w.h.root]);
   assert.equal(synced.status, 0, synced.stdout + synced.stderr);
-  const out = drive(w, { events: [agentEvent('explorer', { prompt: 'Map the code.' })] });
+  const out = drive(w, { events: [agentEvent('kairo-explorer', { prompt: 'Map the code.' })] });
   assert.equal(out.outcomes.filter(o => !o.op)[0].launchedOnHost, 1);
   const traces = (await rowsOf(routingTracePath(w.h.home, w.h.root))).filter(r => r.source === 'hook' || r.source === 'outcome');
   assert.ok(traces.length >= 1);

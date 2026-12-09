@@ -46,7 +46,7 @@ import { aliasEquivalenceOf, buildAiTeam, explainUnseatedRoles, physicalIdentity
 import { hostRunsSessionOn } from '../hosts/active-host.js';
 import { aliasEquivalenceFromPublished } from '../intelligence/aa-identity.js';
 import { allowedEfforts, chooseEffort } from './effort-policy.js';
-import { generatedAgentName, loadProjectRoleCatalog } from '../intelligence/role-catalog.js';
+import { roleAgentName, loadProjectRoleCatalog } from '../intelligence/role-catalog.js';
 import { shippedStandardTeam } from '../intelligence/standard-team.js';
 import { AA_FIELD_MEASURES, artificialAnalysisProvenance, readArtificialAnalysisModels } from '../observability/artificial-analysis-models.js';
 import { ENTITLEMENT } from '../observability/claude-model-entitlement.js';
@@ -55,7 +55,7 @@ import {
   INSUFFICIENT_EVIDENCE, buildDefaultEvidenceRegistry, classifyRoleEvidence, countQualifyingCandidates, createEvidencePolicy, describeEvidenceRow, readOpenRouterCacheOnly, summarizeEvidence
 } from './default-evidence.js';
 import { withAptitudeEvidence } from '../intelligence/role-aptitude-evidence.js';
-import { evaluateAgentLaunch, readUserAgentNames } from './claude-hooks.js';
+import { evaluateAgentLaunch, readUserAgentNames, resolveRoleLaunch } from './claude-hooks.js';
 import { LAUNCH_REASON, NATIVE_AGENT_FOR_SEAT, mapSeatsToNativeAgents, nativeAgentCoverage, readInstalledAgents, resolveSeatLaunch } from './native-agent-map.js';
 
 export { NATIVE_AGENT_FOR_SEAT, mapSeatsToNativeAgents };
@@ -838,7 +838,7 @@ export function composeDefaultPreset({ preflight, aaModels = [], capability = nu
     source: PROVISIONAL_SOURCE[held.reason] ?? 'unmeasured_capability', reason: PROVISIONAL_REASON[held.reason] ?? held.reason, withheldCode: held.reason,
     ...(held.standard ? { standardListVersion: held.standard.version } : {}), ...(held.evidence ? { evidence: held.evidence } : {}), routable: false, rankPosition: held.rankPosition ?? null }));
   // Launch path per seat, recommended and provisional alike. It never promotes a seat and never authorizes one: operational authorization is a separate step.
-  const launchOf = (seat) => resolveSeatLaunch({ seat, strictAgent: `kairo-${generatedAgentName(seat.role)}`, installedAgents, userAgents, roleCatalog });
+  const launchOf = (seat) => resolveSeatLaunch({ seat, strictAgent: roleAgentName(seat.role), installedAgents, userAgents, roleCatalog });
   for (const seat of [...recommended, ...provisional]) Object.assign(seat, { launch: launchOf(seat), authorized: false });
   const seated = new Set([...recommended, ...provisional].map((seat) => seat.role));
   const generationCauses = (role) => built.excluded.filter((entry) => entry.gate === GENERATION_GATE && entry.roles.includes(role))
@@ -863,11 +863,13 @@ export function composeDefaultPreset({ preflight, aaModels = [], capability = nu
   });
 
   const launchability = built.roles.map((role) => {
-    const agent = `kairo-${generatedAgentName(role)}`;
+    const agent = roleAgentName(role);
     const verdict = evaluateAgentLaunch(agent, roleCatalog, userAgents);
+    // A role is launchable through any accepted name (canonical, legacy, team-* alias) whose agent is installed, not only the canonical one.
+    const launchAgent = resolveRoleLaunch({ role, catalog: roleCatalog, known: new Set([...userAgents, ...installedAgents.keys()]) }) ?? (verdict.allowed === true ? agent : null);
     const seat = [...recommended, ...provisional].find((entry) => entry.role === role);
     const launch = seat ? seat.launch : { agent, source: null, launchable: false, modelPinned: false, pinnedModel: null, reasonCode: LAUNCH_REASON.NO_SEAT, reason: `${LAUNCH_REASON.NO_SEAT}: the role has no eligible candidate` };
-    return { role, agent, launchable: verdict.allowed === true, reason: verdict.allowed === true ? null : verdict.reason, launch };
+    return { role, agent, launchable: launchAgent !== null, launchAgent, reason: launchAgent !== null ? null : verdict.reason, launch };
   });
   const launchSummary = summarizeLaunch(recommended, provisional);
   const arena = associateLmarenaRows(lmarenaRows ?? [], catalogs).matched;
@@ -1142,7 +1144,7 @@ export function formatDefaultPreset(result) {
     for (const advice of summary.advice) lines.push(`  ${advice}`);
   }
   lines.push('', 'launchability (native launch agent per seat):');
-  for (const row of result.launchability) lines.push(`  ${row.role}: ${row.agent}: ${row.launchable ? 'launchable' : `unlaunchable: ${row.reason}`}`);
+  for (const row of result.launchability) lines.push(`  ${row.role}: ${row.agent}: ${row.launchable ? `launchable${row.launchAgent && row.launchAgent !== row.agent ? ` (through ${row.launchAgent})` : ''}` : `unlaunchable: ${row.reason}`}`);
   lines.push('', `authorization: granted ${result.authorization.granted}; source ${result.authorization.source}; governed launch permitted ${result.authorization.governedLaunchPermitted}`, `  ${result.authorization.reason}`);
   for (const error of result.errors) lines.push(`${error.provider} ${error.code}: ${error.message}`);
   return lines.join('\n');
