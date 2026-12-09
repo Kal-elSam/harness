@@ -12,6 +12,11 @@ import {
   rewriteCodexArgsForOuterOsSandbox,
   wrapCodexLaunchWithOsSandbox
 } from "../src/global/runtime/codex-delegated-sandbox.js";
+import { seedCodexAccountCatalog } from "./helpers/codex-catalog.js";
+
+// Billing (slice 1, L8): a model-less Codex launch runs the account catalog default, validated against the last good catalog. This file
+// launches the Codex adapter for other reasons, so it seeds that catalog in this process's scratch HOME (Unit B classification, L11).
+seedCodexAccountCatalog();
 
 test("isDelegatedWriteOsSandboxSupported is false on non-macOS without probing", async () => {
   const supported = await isDelegatedWriteOsSandboxSupported({

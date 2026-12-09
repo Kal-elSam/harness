@@ -67,16 +67,34 @@ if npx --no-install kairo status; then
 fi
 
 echo
-echo "== kairo install --dry-run (agent-global) =="
-npx --no-install kairo install --dry-run
+echo "== kairo install --dry-run (new-install default selects the orchestrator only) =="
+DEFAULT_PLAN="$(npx --no-install kairo install --dry-run)"
+printf '%s\n' "$DEFAULT_PLAN"
+if ! printf '%s\n' "$DEFAULT_PLAN" | grep -qx 'Components: orchestrator'; then
+  echo "Expected default install plan to select only: orchestrator" >&2
+  exit 1
+fi
 
 echo
-echo "== kairo install (agent-global) =="
-npx --no-install kairo install
+echo "== kairo install --dry-run --components orchestrator,sdd-core (agent-global) =="
+npx --no-install kairo install --dry-run --components orchestrator,sdd-core
+
+echo
+echo "== kairo install --components orchestrator,sdd-core (agent-global) =="
+npx --no-install kairo install --components orchestrator,sdd-core
 
 echo
 echo "== kairo status (after install) =="
 npx --no-install kairo status
+
+echo
+echo "== kairo install --dry-run keeps the saved component selection =="
+SAVED_PLAN="$(npx --no-install kairo install --dry-run)"
+printf '%s\n' "$SAVED_PLAN"
+if ! printf '%s\n' "$SAVED_PLAN" | grep -qx 'Components: orchestrator, sdd-core'; then
+  echo "Expected reinstall without --components to keep: orchestrator, sdd-core" >&2
+  exit 1
+fi
 
 echo
 echo "== kairo components configure/verify sdd-core =="

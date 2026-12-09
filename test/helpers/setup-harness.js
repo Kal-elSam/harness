@@ -17,7 +17,7 @@ import { ENTITLEMENT } from "../../src/global/observability/claude-model-entitle
 const AA = [
   // S3: II stays under the frozen frontier cutoff (54.5) so the synthetic Codex model can hold labor roles; gpqa/hle carry its reasoning level.
   { slug: "codex-model", name: "Codex Model", intelligenceIndex: 50, codingIndex: 40, mathIndex: null, gpqa: 0.9, hle: 0.9 },
-  { slug: "claude-model", name: "Claude Model", intelligenceIndex: 40, codingIndex: 90, mathIndex: null, gpqa: 0.4, hle: 0.4 }
+  { slug: "claude-opus-3-5", name: "Claude Model", intelligenceIndex: 40, codingIndex: 90, mathIndex: null, gpqa: 0.4, hle: 0.4 }
 ];
 const ADAPTERS = [
   { id: "claude", label: "Claude Code", available: true, launchable: true, reason: null },
@@ -51,7 +51,7 @@ export async function harness({
   const store = { strategy };
   const scoredAll = scoreAvailableModels([
     { adapterId: "codex", models: [{ id: "codex-model" }] },
-    { adapterId: "claude", models: [{ id: "claude-model" }] }
+    { adapterId: "claude", models: [{ id: "claude-opus-3-5" }] }
   ], AA).map((model) => ({ ...model, accessMode: "automatic" }));
   const claudeModel = scoredAll.find((m) => m.adapterId === "claude");
   const blocked = claude === ENTITLEMENT.UNVERIFIED || claude === ENTITLEMENT.DENIED;
@@ -61,7 +61,7 @@ export async function harness({
     manualSelectionScoredPool: pool, unscoredModels: [], registry: createCapabilityRegistry(),
     providerCapacity: null,
     eligibility: { codex: { ok: codexOk, reason: codexOk ? undefined : "codex sandbox unavailable" }, claude: { ok: true } },
-    claudeEntitlement: claude === null ? {} : { "claude-model": { status: claude, reason: blocked ? "no plan evidence" : null } },
+    claudeEntitlement: claude === null ? {} : { "claude-opus-3-5": { status: claude, reason: blocked ? "no plan evidence" : null } },
     cursorAccess
   };
   const makeService = (extra = {}) => {

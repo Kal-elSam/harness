@@ -102,7 +102,7 @@ test("setup --confirm creates history event with cli consent", async () => {
 
 test("sync with ci policy records policy consent source", async () => {
   const homeDir = await createFakeHome();
-  await installGlobalHarness({ ...baseOptions, homeDir });
+  await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
   await writePolicyFile(homeDir, { profile: "ci" });
 
   const assetPath = join(harnessHomePaths(homeDir).root, "components", "sdd-core", "workflow.md");
@@ -134,7 +134,7 @@ test("sync with ci policy records policy consent source", async () => {
 
 test("sync cancelled in TTY records cancelled action", async () => {
   const homeDir = await createFakeHome();
-  await installGlobalHarness({ ...baseOptions, homeDir });
+  await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
 
   const assetPath = join(harnessHomePaths(homeDir).root, "components", "sdd-core", "workflow.md");
   await unlink(assetPath);
@@ -169,7 +169,7 @@ test("rollback --apply records snapshot and safety backup", async () => {
   const homeDir = await createFakeHome({ withCursorConfig: true });
   const paths = harnessHomePaths(homeDir);
 
-  await installGlobalHarness({ ...baseOptions, homeDir });
+  await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
   const snapshots = (await import("../src/global/backups.js")).listBackupSnapshots;
   const backupNames = await snapshots(paths.backupsDir);
   assert.ok(backupNames.length > 0);
@@ -195,7 +195,7 @@ test("rollback --apply records snapshot and safety backup", async () => {
 
 test("policy set and reset record history without touching state", async () => {
   const homeDir = await createFakeHome();
-  await installGlobalHarness({ ...baseOptions, homeDir });
+  await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
   const paths = harnessHomePaths(homeDir);
   const beforeState = await readFile(paths.statePath, "utf8");
 
@@ -308,7 +308,7 @@ test("CLI setup --dry-run does not create harness home or history", async () => 
 test("CLI sync --dry-run does not persist history events", async () => {
   const homeDir = await createFakeHome();
   const paths = harnessHomePaths(homeDir);
-  await installGlobalHarness({ ...baseOptions, homeDir });
+  await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
 
   const assetPath = join(paths.root, "components", "sdd-core", "workflow.md");
   await unlink(assetPath);
@@ -327,7 +327,7 @@ test("CLI setup --yes and sync --yes create history events", async () => {
   const homeDir = await createFakeHome({ withCursorConfig: true });
   const paths = harnessHomePaths(homeDir);
 
-  const setupCli = runHarness(["setup", "--yes"], homeDir);
+  const setupCli = runHarness(["setup", "--yes", "--components", "orchestrator,sdd-core"], homeDir);
   assert.equal(setupCli.status, 0);
   assert.ok(existsSync(paths.statePath));
 

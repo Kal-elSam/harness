@@ -8,9 +8,10 @@ import { applySddConfigure } from "../src/global/integrations/sdd-apply.js";
 import { resolveCanonicalSddSkillPath, resolveSddSkillPath } from "../src/global/integrations/sdd-destinations.js";
 import { listSddReceipts, loadSddReceipt, sddIntegrationsDir } from "../src/global/integrations/sdd-receipts.js";
 import { recordSddMaterialization } from "../src/global/integrations/sdd-state.js";
+import { tmpdir } from "node:os";
 
 const packageRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
-const home = (name) => mkdtempSync(join(process.cwd(), name));
+const home = (name) => mkdtempSync(join(tmpdir(), name));
 
 test("dry-run apply performs no writes or receipts", async () => {
   const homeDir = home(".tmp-sdd-apply-dry-");

@@ -1,4 +1,5 @@
 import { quotaPressure } from "./quota-pacing.js";
+import { classifyEffortVariant } from "./benchmark-effort-variant.js";
 
 /**
  * Selection-only AA cost per task, falling back to input + output token price.
@@ -30,6 +31,11 @@ export function hasKnownHealthyQuota(capacity) {
   const pace = capacity?.quotaPaceFactor;
   return typeof remaining === "number" && Number.isFinite(remaining) && remaining > 0 && remaining <= 100
     && (pace == null || (Number.isFinite(pace) && pace >= .5 && pace <= 4));
+}
+
+/** A reported mandatory window can hard-block selection; aggregate quota alone is a ranking signal. */
+export function hasExhaustedQuotaWindow(capacity) {
+  return (capacity?.quotaWindows ?? []).some(window => window.remainingPercent === 0 || window.paceFactor === 0);
 }
 
 /** Median AA cost-per-task / price ratio that calibrates price-only models. */
@@ -77,7 +83,36 @@ function applyMeasuredCosts(models, measured) {
   return { models: adjusted, measuredKeys };
 }
 
-/** Add internal numeric weights without mutating models or serialized snapshots. */
+const validCost = value => typeof value === "number" && Number.isFinite(value) && value >= 0;
+
+/** The effort-variant class an AA task cost was measured on (null when nothing says), see benchmark-effort-variant.js. */
+function costVariantOf(model) {
+  return classifyEffortVariant({ variant: model.costPerTaskVariant ?? null, name: model.name ?? null, slug: model.slug ?? null });
+}
+
+/**
+ * Which cost magnitude a pool may be ranked on. A per-task cost is a measurement of one task set on one effort
+ * variant of one model, so it is comparable only when EVERY model that has any cost has a measured one and they all
+ * share the variant class. Otherwise the pool is ranked on list prices alone (input + output): a measured task cost
+ * is never set against a list price scaled by the pool's ratio as if the two were the same quantity.
+ * @returns {"measured_task"|"list_price"|"price_only"}
+ */
+function comparableCostBasis(models) {
+  const hasPrice = model => validCost(model.priceInputPerMTok) && validCost(model.priceOutputPerMTok);
+  const costed = models.filter(model => validCost(model.costPerTask) || hasPrice(model));
+  const measured = costed.filter(model => validCost(model.costPerTask));
+  if (!measured.length) return "price_only";
+  return measured.length === costed.length && new Set(measured.map(costVariantOf)).size === 1 ? "measured_task" : "list_price";
+}
+
+/**
+ * Add internal numeric weights without mutating models or serialized snapshots.
+ *
+ * The weight that ranks candidates is on one comparable basis (comparableCostBasis); it carries the additive labels
+ * `costBasis` and `taskCost` ("measured" | "estimated_from_list" | "unknown"). `consumptionEstimate` is a separate
+ * labeled estimate of a task's spend (measured, or list price times the pool's measured/list ratio, labeled
+ * "estimated_from_list") for quota consumption; it never ranks anything.
+ */
 export function withQuotaCosts(entries, providerCapacity, resolvePrice = (model, key) => model[key], measured = null) {
   const priced = entries.map(entry => ({
     ...entry.model,
@@ -85,27 +120,34 @@ export function withQuotaCosts(entries, providerCapacity, resolvePrice = (model,
     priceInputPerMTok: resolvePrice(entry.model, "priceInputPerMTok"),
     priceOutputPerMTok: resolvePrice(entry.model, "priceOutputPerMTok")
   }));
-  const { models, measuredKeys } = applyMeasuredCosts(priced, measured);
-  const { costs, ratios, ratio } = calibrateCosts(models);
-  const taskPresent = costs.some(cost => cost.source === "aa-cost-per-task");
-  const unanchoredMixed = taskPresent && !ratios.length && costs.some(cost => cost.source === "aa-price");
-  // An observed median USD/task / USD/MTok ratio calibrates price-only models.
-  // With no paired positive observation, units cannot be converted honestly:
-  // use within-source relative ranks (singleton = 1), not an invented ratio.
-  // Entirely price-only pools retain their exact historical weights.
+  const basis = comparableCostBasis(priced);
+  const { ratio: poolRatio, ratios: poolRatios } = calibrateCosts(priced);
+  const comparable = basis === "list_price" ? priced.map(model => ({ ...model, costPerTask: null })) : priced;
+  const { models, measuredKeys } = applyMeasuredCosts(comparable, measured);
+  const { ratio } = calibrateCosts(models);
+  const taskPresent = models.some(model => validCost(model.costPerTask));
   return entries.map((entry, i) => {
     const cost = resolveModelCost(models[i], providerCapacity, ratio);
-    if (unanchoredMixed && cost.baseCost != null && Number.isFinite(cost.weight)) {
-      const values = [...new Set(costs.filter(c => c.source === cost.source).map(c => c.baseCost))].sort((a, b) => a - b);
-      const rank = cost.baseCost === 0 ? 0 : (values.indexOf(cost.baseCost) + 1) / values.length;
-      const factor = cost.quotaPaceFactor ?? (cost.quotaRemainingPercent == null ? 1 : cost.quotaRemainingPercent / 100);
-      cost.weight = rank / factor;
-    }
-    const isMeasured = measuredKeys.has(`${entry.model.adapterId}::${entry.model.modelId}`);
+    const key = `${entry.model.adapterId}::${entry.model.modelId}`;
+    const isMeasured = measuredKeys.has(key);
+    const capacity = providerCapacity?.[entry.model.adapterId];
+    const windows = capacity?.quotaWindows ?? [];
+    const quotaExhausted = cost.quotaRemainingPercent === 0 || cost.quotaPaceFactor === 0 || hasExhaustedQuotaWindow(capacity);
+    const readableWindows = windows.every(window => Number.isFinite(window.remainingPercent)
+      && window.remainingPercent > 0 && window.remainingPercent <= 100);
+    const ownTaskCost = validCost(priced[i].costPerTask) ? priced[i].costPerTask : null;
+    const listPrice = resolveModelCost({ ...priced[i], costPerTask: null }).baseCost;
+    const consumptionEstimate = isMeasured ? { value: models[i].costPerTask, source: "measured" }
+      : ownTaskCost != null ? { value: ownTaskCost, source: "measured" }
+        : validCost(models[i].costPerTask) ? { value: models[i].costPerTask, source: "estimated_from_list" }
+          : listPrice != null && poolRatios.length ? { value: listPrice * poolRatio, source: "estimated_from_list" } : null;
     return { ...entry, quotaPolicy: quotaPressure(providerCapacity?.[entry.model.adapterId]), quotaCostWeight: cost.weight,
-      costSource: isMeasured ? "measured-role-cost" : cost.source, costScale: unanchoredMixed ? "relative-rank" : taskPresent ? "task-equivalent" : "price",
-      knownHealthyQuota: hasKnownHealthyQuota(providerCapacity?.[entry.model.adapterId]),
-      quotaExhausted: cost.quotaRemainingPercent === 0 || cost.quotaPaceFactor === 0 };
+      costSource: isMeasured ? "measured-role-cost" : cost.source, costScale: taskPresent ? "task-equivalent" : "price",
+      costBasis: measuredKeys.size ? "measured_role" : basis,
+      taskCost: isMeasured ? "measured" : measuredKeys.size && cost.source === "aa-cost-per-task" ? "estimated_from_list" : basis === "measured_task" ? "measured" : "unknown",
+      consumptionEstimate,
+      knownHealthyQuota: !quotaExhausted && readableWindows && hasKnownHealthyQuota(capacity),
+      quotaExhausted };
   });
 }
 
@@ -140,7 +182,8 @@ export function bestTradeoffCandidates(entries, { capability: capabilityWeight, 
   // weakest candidate over the pool spread, with a floor on the span so a pool of
   // near-equals is not stretched into a full 0..1 difference. Raw gap values differ
   // by ~0.05 while normalized cost spans ~0.2-1, so unscaled they could never matter.
-  const capabilityOf = entry => entry.ownedEvidence?.verdict === "pass" ? 1 : (entry.gapValue ?? 0);
+  // S25: a pass verdict proves aptitude for one contract, not capability 1.0; capability is the measured fit.
+  const capabilityOf = entry => entry.gapValue ?? 0;
   const capabilities = pool.map(capabilityOf);
   const weakest = Math.min(...capabilities);
   const span = Math.max(CAPABILITY_REFERENCE_SPAN, Math.max(...capabilities) - weakest);

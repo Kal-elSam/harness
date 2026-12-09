@@ -1,4 +1,5 @@
 import { spawn as defaultSpawn } from "node:child_process";
+import { createProviderSpawn } from "../runtime/provider-env.js";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -65,7 +66,8 @@ export async function readOpenCodeModels({
 
   let child;
   try {
-    child = spawn("opencode", ["models"], { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+    // Launch boundary: opencode/models allowlist; OPENCODE_API_KEY is stripped unless an authorization names the tier (none here); opencode's own login store stays reachable (see provider-env.js).
+    child = createProviderSpawn({ provider: "opencode", kind: "models", spawnImpl: spawn })("opencode", ["models"], { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
   } catch (error) {
     return unknown(provider, error?.message ?? error);
   }

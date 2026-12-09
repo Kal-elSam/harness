@@ -1,14 +1,34 @@
-import { expect, mock, test } from 'claude-code/testing'
+import { expect, mock, test as baseTest } from 'claude-code/testing'
 import type { On } from 'claude-code'
-import { pacingContext, pacingBand, claudeModelAlias } from './register'
+import { planTable, pacingContext, pacingBand, claudeModelAlias, explicitModelVerdict, ADMISSION_STATE_TTL_MS, managedBinding, pendingVerdictReminder, directPolicyPermits, SessionScopes } from './register'
 
 const renderPane = async ($: any) => JSON.stringify(await $.ui.render({ component: 'Pane', requestId: 'kairo', surface: 'desktop', props: { title: 'Kairo', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 20 }, view: {} } }))
 
 const planTableContext = expect.stringContaining('Step | Role | Model (provider) | Inline or delegated')
 
+// S122: the hook always negotiates first. These worlds model a core whose contract is inactive: the negotiated read is answered with a valid,
+// attempt-bound contract_inactive envelope (the one answer that ends in the legacy route) and is not one of the processes a test counts.
+const inactiveEnvelope = (argv: string[]) => {
+  const facts = JSON.parse(argv[argv.indexOf('--launch-facts') + 1] ?? '{}')
+  return { value: { exitCode: 0, stdout: JSON.stringify({ schema: 'kairo.launch-envelope/v1', state: 'contract_inactive', protocolVersion: 'kairo.launch-directive/v1', detail: 'disabled', sessionId: facts.sessionId ?? null, attemptId: facts.attemptId ?? null }), stderr: '', timedOut: false } }
+}
+const isNegotiated = (argv: string[]) => argv[2] === 'route' && argv.includes('--launch-protocol')
+// Every world below models a core whose contract is inactive unless a test says otherwise: the hook's negotiated read (S122: the hook always
+// negotiates first) is answered with a valid, attempt-bound contract_inactive envelope before the world's own process handler sees it, so the
+// legacy route read that follows is exactly what these worlds always scripted and counted.
+const test = ((name: string, ...args: any[]) => {
+  const body = args.pop()
+  return (baseTest as any)(name, ...args, ($: any, on: any) => body($, ((event: string, ...rest: any[]) => {
+    if (event !== 'process.run') return on(event, ...rest)
+    const handler = rest[rest.length - 1]
+    return on(event, ...rest.slice(0, -1), (ctx: any, e: any) => isNegotiated(e.argv as string[]) ? inactiveEnvelope(e.argv as string[]) : handler(ctx, e))
+  }) as any))
+}) as typeof baseTest
+
 // Agent enforcement has its own tests below; the older worlds count only the processes they assert on.
-const allowAgentCheck = (e: { argv: unknown }) => (e.argv as string[])[2] === 'check-agent'
-  ? { value: { exitCode: 0, stdout: '{"allowed":true}', stderr: '', timedOut: false } } : undefined
+const allowAgentCheck = (e: { argv: unknown }) => ['check-agent', 'record-trace'].includes((e.argv as string[])[2])
+  ? { value: { exitCode: 0, stdout: '{"allowed":true}', stderr: '', timedOut: false } }
+  : isNegotiated(e.argv as string[]) ? inactiveEnvelope(e.argv as string[]) : undefined
 
 function world(on: On, response: unknown = { decision: 'ROUTED', provider: 'codex', targetAgent: 'team-builder-codex', targetModel: 'gpt-a' }, failure?: string, duringLaunch?: () => void | Promise<void>) {
   const calls: Array<Record<string, unknown>> = []
@@ -24,6 +44,7 @@ function world(on: On, response: unknown = { decision: 'ROUTED', provider: 'code
       if (failure === 'record-pending') return new Promise(() => {})
       return { value: { exitCode: failure === 'record-exit' ? 1 : 0, stdout: '', stderr: '', timedOut: false } }
     }
+    if ((e.argv as string[])[1] === 'context') return { value: { exitCode: 0, stdout: '', stderr: '', timedOut: false } }
     if (failure === 'throw') throw new Error('process unavailable')
     return { value: { exitCode: failure === 'exit' ? 1 : 0, stdout: JSON.stringify(response), stderr: '', timedOut: failure === 'timeout' } }
   })
@@ -49,7 +70,7 @@ test('routes to the Codex agent without setting a non-Claude model', async ($, o
   expect(result.deny).toBeUndefined()
   expect(w.calls).toEqual([{ ...agent(), subagent_type: 'team-builder-codex' }])
   expect(w.processes).toHaveLength(4)
-  expect(w.processes[0]).toMatchObject({ argv: ['kairo', 'team', 'route', '--agent', 'team-builder', '--cwd', '/tmp/project', '--json', '--host', 'claude-code'], init: { timeoutMs: 2000 } })
+  expect(w.processes[0]).toMatchObject({ argv: ['kairo', 'team', 'route', '--agent', 'team-builder', '--cwd', '/tmp/project', '--json', '--host', 'claude-code', '--admission-contract', '1'], init: { timeoutMs: 2000 } })
 })
 
 test('sets routed Claude model even when the agent name stays the same', async ($, on) => {
@@ -74,32 +95,79 @@ for (const [reason, response, failure] of [
   expect(w.toasts[0]).toContain('kairo-router:')
 })
 
-for (const prompt of ['retry [no-redirect]', 'retry [please no-redirect here]']) test(`bracket marker bypasses rewrites but is still ledgered: ${prompt}`, async ($, on) => {
+test('the no-route notice reaches the session once per distinct agent name, not once per session', async ($, on) => {
+  const w = world(on, { decision: 'ERROR', code: 'unknown_role', message: 'Unknown role "Builder" in the approved team.' }, 'exit')
+  const other = { ...agent(), subagent_type: 'kairo-builder' }
+  for (const input of [agent(), agent(), other, other, agent()]) expect((await $.tool.call(input)).deny).toBeUndefined()
+  expect(w.calls).toEqual([agent(), agent(), other, other, agent()])
+  expect(w.toasts).toHaveLength(2)
+  expect(w.toasts.every(text => text.includes('launching unchanged'))).toBe(true)
+  await $.session.start({ cwd: '/tmp/project', surface: null, isInteractive: false })
+  await $.tool.call(agent())
+  expect(w.toasts).toHaveLength(3)
+})
+
+const routeProcesses = (w: { processes: Array<Record<string, unknown>> }) => w.processes.filter(p => (p.argv as string[])[2] === 'route')
+
+// U1 / S91: the bracketed no-redirect text has no authority anywhere in a launch.
+for (const prompt of ['retry [no-redirect]', 'retry [please no-redirect here]']) test(`marker in the Agent prompt is ordinary text and routing runs: ${prompt}`, async ($, on) => {
   const w = world(on)
-  const input = { ...agent(prompt), model: 'opus' }
+  const input = agent(prompt)
   expect((await $.tool.call(input)).deny).toBeUndefined()
-  expect(w.calls).toEqual([input])
-  expect(w.processes.filter(p => (p.argv as string[])[2] === 'route')).toHaveLength(0)
-  expect(w.processes.find(p => (p.argv as string[])[2] === 'record-launch')).toMatchObject({ argv: ['kairo', 'team', 'record-launch', '--agent', 'team-builder', '--adapter', 'claude', '--model', 'opus'] })
+  expect(w.calls).toEqual([{ ...input, subagent_type: 'team-builder-codex' }])
+  expect(routeProcesses(w)).toHaveLength(1)
+  expect(w.processes.find(p => (p.argv as string[])[2] === 'record-launch')).toMatchObject({ argv: ['kairo', 'team', 'record-launch', '--agent', 'team-builder-codex', '--adapter', 'codex', '--model', 'gpt-a', '--track-identity', '--execution-id', expect.any(String)] })
   expect(w.processes.find(p => (p.argv as string[])[2] === 'record-outcome')).toMatchObject({ argv: expect.arrayContaining(['--status', 'completed']) })
   expect(w.toasts).toHaveLength(0)
 })
 
-test('no-redirect on a hand-built Codex agent is ledgered with the model that agent runs', async ($, on) => {
+for (const field of ['description', 'team_name', 'name']) test(`marker in the ${field} field changes no route, launched input or ledger row`, async ($, on) => {
   const w = world(on)
-  on('env.get', (_, e) => ({ value: e.name === 'HOME' ? '/home/u' : undefined }))
-  on('fs.read', (_, e) => {
-    if (e.path === '/home/u/.claude/agents/team-builder-codex.md') return { value: '---\nname: team-builder-codex\nmodel: haiku\n---\nRun `codex exec -m gpt-6.1-sol`.\n' }
-    throw new Error('not found')
-  })
-  await $.tool.call({ ...agent('go [no-redirect]'), subagent_type: 'team-builder-codex' })
-  expect(w.processes.find(p => (p.argv as string[])[2] === 'record-launch')).toMatchObject({ argv: ['kairo', 'team', 'record-launch', '--agent', 'team-builder-codex', '--adapter', 'codex', '--model', 'gpt-6.1-sol'] })
+  const input = { ...agent(), [field]: 'check [no-redirect] please' } as ReturnType<typeof agent>
+  await $.tool.call(input)
+  expect(w.calls).toEqual([{ ...input, subagent_type: 'team-builder-codex' }])
+  expect(routeProcesses(w)).toHaveLength(1)
+  expect(w.processes.find(p => (p.argv as string[])[2] === 'record-launch')).toMatchObject({ argv: expect.arrayContaining(['--adapter', 'codex', '--model', 'gpt-a']) })
+})
+
+test('a launch with the marker in the prompt gets the same route, label and ledger as one without it', async ($, on) => {
+  const w = world(on, { decision: 'ROUTED', role: 'Builder', provider: 'claude', targetAgent: 'team-builder', targetModel: 'sonnet' })
+  await $.tool.call(agent('build it'))
+  await $.tool.call(agent('build it [no-redirect]'))
+  expect(w.calls.map(c => ({ ...c, prompt: undefined }))).toEqual([{ ...agent(), prompt: undefined, model: 'sonnet', description: 'Builder · sonnet (claude) — build' }, { ...agent(), prompt: undefined, model: 'sonnet', description: 'Builder · sonnet (claude) — build' }])
+  expect(w.calls[1].prompt).toBe('build it [no-redirect]')
+  const ledger = w.processes.filter(p => (p.argv as string[])[2] === 'record-launch').map(p => (p.argv as string[]).filter((_, i, all) => all[i - 1] !== '--execution-id'))
+  expect(ledger).toHaveLength(2)
+  expect(ledger[1]).toEqual(ledger[0])
+})
+
+test('a hand-built Codex agent is ledgered with the route model even when the prompt carries the marker', async ($, on) => {
+  const w = world(on, { decision: 'ROUTED', provider: 'codex', targetAgent: null, targetModel: 'gpt-6.1-sol' })
+  defineAgent(on, 'team-builder-codex', 'gpt-6.1-sol')
+  const input = { ...agent('go [no-redirect]'), subagent_type: 'team-builder-codex' }
+  await $.tool.call(input)
+  expect(routeProcesses(w)).toHaveLength(1)
+  expect(w.calls).toEqual([input])
+  expect(w.processes.find(p => (p.argv as string[])[2] === 'record-launch')).toMatchObject({ argv: ['kairo', 'team', 'record-launch', '--agent', 'team-builder-codex', '--adapter', 'codex', '--model', 'gpt-6.1-sol', '--track-identity', '--execution-id', expect.any(String)] })
+})
+
+// Re-delegation after a wrapper reported exhaustion: the core already holds the exhaustion marker, so the route no longer names that provider.
+// A hook-level test cannot run the core: it proves the hook asks for a route and honors the one it receives.
+test('a re-delegation after exhaustion goes through routing and does not return to the exhausted provider', async ($, on) => {
+  const w = world(on, { decision: 'ROUTED', role: 'Builder', provider: 'claude', targetAgent: 'team-builder', targetModel: 'sonnet' })
+  await $.session.start({ cwd: '/tmp/project', surface: null, isInteractive: false })
+  const input = { ...agent('[no-redirect]\nPrevious codex provider stopped on quota. Continue.'), subagent_type: 'team-builder-codex' }
+  await $.tool.call(input)
+  expect(routeProcesses(w)).toHaveLength(1)
+  expect(w.calls).toHaveLength(1)
+  expect(w.calls[0]).toMatchObject({ subagent_type: 'team-builder', model: 'sonnet' })
+  expect(w.processes.filter(p => (p.argv as string[])[2] === 'record-launch').map(p => (p.argv as string[])[(p.argv as string[]).indexOf('--adapter') + 1])).toEqual(['claude'])
 })
 
 for (const provider of ['codex', 'opencode', 'opencode-go', 'gemini']) test(`routes unmapped ${provider} work through its Kairo wrapper with the concrete model`, async ($, on) => {
   const w = world(on, { decision: 'ROUTED', provider, targetAgent: null, targetModel: 'model-a' })
   expect((await $.tool.call(agent())).deny).toBeUndefined()
-  expect(w.calls).toEqual([{ ...agent(), subagent_type: `kairo-${provider}`, prompt: 'kairo-model: model-a\nbuild it' }])
+  expect(w.calls).toEqual([{ ...agent(), subagent_type: `kairo-${provider}`, prompt: expect.stringMatching(/^kairo\-model: model\-a\nKairo-Execution-Id: [A-Za-z0-9-]{8,64}\nbuild it$/) }])
   expect(w.toasts).toHaveLength(0)
 })
 
@@ -121,21 +189,26 @@ for (const failure of [undefined, 'record-exit', 'record-throw', 'record-pending
   await $.session.start({ cwd: '/tmp/project', surface: null, isInteractive: false })
   expect((await $.tool.call(agent())).deny).toBeUndefined()
   expect(w.calls).toEqual([{ ...agent(), subagent_type: 'team-builder-codex' }])
-  expect(w.processes[1]).toMatchObject({ argv: ['kairo', 'team', 'record-launch', '--agent', 'team-builder-codex', '--adapter', 'codex', '--model', 'gpt-a', '--cwd', '/tmp/project'] })
-  expect(w.toasts).toHaveLength(0)
+  expect(w.processes[1]).toMatchObject({ argv: ['kairo', 'team', 'record-launch', '--agent', 'team-builder-codex', '--adapter', 'codex', '--model', 'gpt-a', '--track-identity', '--execution-id', expect.any(String), '--cwd', '/tmp/project'] })
+  // S117 F2: a failed ledger write is communicated (once, on the existing cadence) and never denies or delays the launch.
+  await new Promise(resolve => setTimeout(resolve, 5))
+  if (failure === 'record-exit' || failure === 'record-throw') {
+    expect(w.toasts).toHaveLength(1)
+    expect(JSON.stringify(w.toasts[0])).toMatch(/ledger recording failed/)
+  } else expect(w.toasts).toHaveLength(0)
 })
 
 test('records confirmed original agent and final Claude model', async ($, on) => {
   const w = world(on, { decision: 'ROUTED', provider: 'claude', targetAgent: 'team-builder', targetModel: 'sonnet' })
   expect((await $.tool.call(agent())).deny).toBeUndefined()
-  expect(w.processes[1]).toMatchObject({ argv: ['kairo', 'team', 'record-launch', '--agent', 'team-builder', '--adapter', 'claude', '--model', 'sonnet'] })
+  expect(w.processes[1]).toMatchObject({ argv: ['kairo', 'team', 'record-launch', '--agent', 'team-builder', '--adapter', 'claude', '--model', 'sonnet', '--track-identity', '--dispatched-alias', 'sonnet', '--execution-id', expect.any(String)] })
 })
 
 test('records the original catalog agent for a built-in wrapper and routed provider model', async ($, on) => {
   const w = world(on, { decision: 'ROUTED', provider: 'codex', targetAgent: null, targetModel: 'gpt-a' })
   await $.tool.call(agent())
   expect(w.processes).toHaveLength(4)
-  expect(w.processes[1]).toMatchObject({ argv: ['kairo', 'team', 'record-launch', '--agent', 'team-builder', '--adapter', 'codex', '--model', 'gpt-a'] })
+  expect(w.processes[1]).toMatchObject({ argv: ['kairo', 'team', 'record-launch', '--agent', 'team-builder', '--adapter', 'codex', '--model', 'gpt-a', '--track-identity', '--execution-id', expect.any(String)] })
 })
 
 for (const route of [
@@ -164,6 +237,7 @@ function handoverWorld(on: On, options: {
 } = {}) {
   const calls: Array<Record<string, unknown>> = []
   const processes: Array<Record<string, unknown>> = []
+  const traces: any[] = []
   const toasts: string[] = []
   if (options.pacing) {
     on('prompt.submit', (_, e) => ({ text: e.text }))
@@ -172,6 +246,7 @@ function handoverWorld(on: On, options: {
   let routes = 0
   let exhaustedRecorded = false
   on('process.run', async (_, e) => {
+    if ((e.argv as string[])[2] === 'record-trace') { traces.push(JSON.parse((e.argv as string[])[4])); return { value: { exitCode: 0, stdout: '', stderr: '', timedOut: false } } }
     { const checked = allowAgentCheck(e); if (checked) return checked }
     processes.push({ ...e })
     const argv = e.argv as string[]
@@ -214,7 +289,7 @@ function handoverWorld(on: On, options: {
     calls.push(input)
     return { result: calls.length === 1 ? options.first ?? exhaustedResult : options.second ?? { content: [{ type: 'text', text: 'Finished remaining work.' }] } }
   })
-  return { calls, processes, toasts }
+  return { calls, processes, toasts, traces }
 }
 
 test('records completed outcomes in the background without changing the tool result', async ($, on) => {
@@ -223,7 +298,7 @@ test('records completed outcomes in the background without changing the tool res
   const result = await $.tool.call(agent())
   expect(result.result).toEqual(original)
   expect(w.calls).toHaveLength(1)
-  expect(w.processes.find(p => (p.argv as string[])[2] === 'record-outcome')).toMatchObject({ argv: ['kairo', 'team', 'record-outcome', '--agent', 'team-builder-codex', '--adapter', 'codex', '--model', 'gpt-a', '--status', 'completed'] })
+  expect(w.processes.find(p => (p.argv as string[])[2] === 'record-outcome')).toMatchObject({ argv: ['kairo', 'team', 'record-outcome', '--agent', 'team-builder-codex', '--adapter', 'codex', '--model', 'gpt-a', '--status', 'completed', '--track-identity', '--execution-id', expect.any(String)] })
   expect(w.toasts).toHaveLength(0)
 })
 
@@ -234,6 +309,7 @@ test('hands exhausted work to another provider once using the original role and 
   expect(result.deny).toBeUndefined()
   expect(result.result).toEqual({ content: [{ type: 'text', text: 'Finished remaining work.' }] })
   expect(w.calls).toHaveLength(2)
+  expect(w.traces.filter(t => t.source === 'hook')[1]).toMatchObject({ selectedProvider: 'codex', selectedModel: 'gpt-a', selectionReason: 'provider handover', routingDecision: { kind: 'valid' }, effectiveLaunch: { provider: 'claude', model: 'sonnet' } })
   expect(w.calls[1]).toMatchObject({ subagent_type: 'team-builder', model: 'sonnet', description: 'build' })
   expect(w.calls[1].prompt).toContain('codex')
   expect(w.calls[1].prompt).toContain('current working tree')
@@ -241,7 +317,7 @@ test('hands exhausted work to another provider once using the original role and 
   expect(w.calls[1].prompt).toContain('build it')
   const routes = w.processes.filter(p => (p.argv as string[])[2] === 'route')
   expect(routes).toHaveLength(2)
-  expect(routes[1]).toMatchObject({ argv: ['kairo', 'team', 'route', '--agent', 'team-builder', '--cwd', '/tmp/project', '--json', '--host', 'claude-code'] })
+  expect(routes[1]).toMatchObject({ argv: ['kairo', 'team', 'route', '--agent', 'team-builder', '--cwd', '/tmp/project', '--json', '--host', 'claude-code', '--admission-contract', '1'] })
   const outcomes = w.processes.filter(p => (p.argv as string[])[2] === 'record-outcome')
   expect(outcomes).toHaveLength(2)
   expect(outcomes[0].argv).toContain('exhausted')
@@ -266,7 +342,7 @@ test('hands built-in wrapper exhaustion back to Claude using the original role',
   const w = handoverWorld(on, { initialRoute: { decision: 'ROUTED', provider: 'codex', targetModel: 'gpt-a' } })
   await $.tool.call(agent())
   expect(w.calls).toHaveLength(2)
-  expect(w.calls[0]).toEqual({ ...agent(), subagent_type: 'kairo-codex', prompt: 'kairo-model: gpt-a\nbuild it' })
+  expect(w.calls[0]).toEqual({ ...agent(), subagent_type: 'kairo-codex', prompt: expect.stringMatching(/^kairo\-model: gpt\-a\nKairo-Execution-Id: [A-Za-z0-9-]{8,64}\nbuild it$/) })
   expect(w.calls[1]).toMatchObject({ subagent_type: 'team-builder', model: 'sonnet' })
   expect(w.calls[1].prompt).not.toContain('kairo-model:')
   const routes = w.processes.filter(p => (p.argv as string[])[2] === 'route')
@@ -278,7 +354,7 @@ test('keeps the concrete model header on a replacement wrapper and never hands o
   const w = handoverWorld(on, { reroute: { decision: 'ROUTED', provider: 'gemini', targetModel: 'gemini-a' }, second: exhaustedResult })
   expect((await $.tool.call(agent())).result).toEqual(exhaustedResult)
   expect(w.calls).toHaveLength(2)
-  expect(w.calls[1]).toEqual({ ...agent(), subagent_type: 'kairo-gemini', prompt: 'kairo-model: gemini-a\nPrevious codex provider stopped on quota. Continue from the current working tree state; do not redo finished work.\n\nbuild it' })
+  expect(w.calls[1]).toEqual({ ...agent(), subagent_type: 'kairo-gemini', prompt: expect.stringMatching(/^kairo\-model: gemini\-a\nKairo-Execution-Id: [A-Za-z0-9-]{8,64}\nPrevious codex provider stopped on quota\. Continue from the current working tree state; do not redo finished work\.\n\nbuild it$/) })
   expect(w.processes.filter(p => (p.argv as string[])[2] === 'route')).toHaveLength(2)
   expect(w.toasts).toHaveLength(0)
   const outcomes = w.processes.filter(p => (p.argv as string[])[2] === 'record-outcome')
@@ -319,7 +395,7 @@ test('subagent stop records the background launch identity exactly once', async 
   await $.classic.SubagentStop(stop)
   await $.classic.SubagentStop(stop)
   expect(w.processes.filter(p => (p.argv as string[])[2] === 'record-outcome')).toEqual([
-    expect.objectContaining({ argv: ['kairo', 'team', 'record-outcome', '--agent', 'team-builder', '--adapter', 'gemini', '--model', 'gemini-model', '--status', 'completed', '--cwd', '/tmp/project'] }),
+    expect.objectContaining({ argv: ['kairo', 'team', 'record-outcome', '--agent', 'team-builder', '--adapter', 'gemini', '--model', 'gemini-model', '--status', 'completed', '--track-identity', '--execution-id', expect.any(String), '--cwd', '/tmp/project'] }),
   ])
 })
 
@@ -333,8 +409,8 @@ test('replaces a fixed-model hand-built agent with the Kairo wrapper when the ro
   const w = world(on, { decision: 'ROUTED', provider: 'codex', targetAgent: null, targetModel: 'gpt-6-astra' })
   defineAgent(on, 'team-builder-codex', 'gpt-6.1-sol')
   await $.tool.call({ ...agent(), subagent_type: 'team-builder-codex' })
-  expect(w.calls[0]).toMatchObject({ subagent_type: 'kairo-codex', prompt: 'kairo-model: gpt-6-astra\nbuild it' })
-  expect(w.processes.find(p => (p.argv as string[])[2] === 'record-launch')).toMatchObject({ argv: ['kairo', 'team', 'record-launch', '--agent', 'team-builder-codex', '--adapter', 'codex', '--model', 'gpt-6-astra'] })
+  expect(w.calls[0]).toMatchObject({ subagent_type: 'kairo-codex', prompt: expect.stringMatching(/^kairo\-model: gpt\-6\-astra\nKairo-Execution-Id: [A-Za-z0-9-]{8,64}\nbuild it$/) })
+  expect(w.processes.find(p => (p.argv as string[])[2] === 'record-launch')).toMatchObject({ argv: ['kairo', 'team', 'record-launch', '--agent', 'team-builder-codex', '--adapter', 'codex', '--model', 'gpt-6-astra', '--track-identity', '--execution-id', expect.any(String)] })
 })
 
 test('keeps a catalog agent already on the route provider instead of a wrapper and records its own model', async ($, on) => {
@@ -344,13 +420,13 @@ test('keeps a catalog agent already on the route provider instead of a wrapper a
   await $.tool.call(input)
   expect(w.calls).toEqual([input])
   const launch = w.processes.find(p => (p.argv as string[])[2] === 'record-launch')
-  expect(launch).toMatchObject({ argv: ['kairo', 'team', 'record-launch', '--agent', 'team-builder-codex', '--adapter', 'codex', '--model', 'gpt-6.1-sol'] })
+  expect(launch).toMatchObject({ argv: ['kairo', 'team', 'record-launch', '--agent', 'team-builder-codex', '--adapter', 'codex', '--model', 'gpt-6.1-sol', '--track-identity', '--execution-id', expect.any(String)] })
 })
 
 test('still wraps when the provider must change', async ($, on) => {
   const w = world(on, { decision: 'ROUTED', provider: 'gemini', targetAgent: null, targetModel: 'gemini-a' })
   await $.tool.call({ ...agent(), subagent_type: 'team-builder-codex' })
-  expect(w.calls[0]).toMatchObject({ subagent_type: 'kairo-gemini', prompt: 'kairo-model: gemini-a\nbuild it' })
+  expect(w.calls[0]).toMatchObject({ subagent_type: 'kairo-gemini', prompt: expect.stringMatching(/^kairo\-model: gemini\-a\nKairo-Execution-Id: [A-Za-z0-9-]{8,64}\nbuild it$/) })
 })
 
 for (const reroute of [codexRoute, { decision: 'STALE', why: 'refresh required' }, { decision: 'ROUTED', provider: 'claude', targetAgent: null, targetModel: null }]) test(`does not relaunch exhausted work on unusable reroute ${JSON.stringify(reroute)}`, async ($, on) => {
@@ -445,7 +521,9 @@ for (const [name, rows, failure] of [
   expect(prompts[0].text).toBe('continue')
   if (name === 'pending') {
     expect(prompts[0].context).toEqual(['existing', 'Kairo: 1 delegated result waits for a verdict; after verifying, run kairo team verdict --agent NAME --result pass or fail.', planTableContext])
-    expect(w.processes[0]).toMatchObject({ argv: ['kairo', 'team', 'verdict', '--pending', '--json', '--cwd', '/tmp/project'] })
+    // The first prompt after session start hydrates the Host Context Brief before the verdict read.
+    expect(w.processes[0]).toMatchObject({ argv: ['kairo', 'context', 'hydrate', '--host', 'claude-code', '--cwd', '/tmp/project'] })
+    expect(w.processes[1]).toMatchObject({ argv: ['kairo', 'team', 'verdict', '--pending', '--json', '--cwd', '/tmp/project'] })
   } else expect(prompts[0].context).toEqual(['existing', planTableContext])
   expect(w.toasts).toHaveLength(0)
 })
@@ -478,7 +556,7 @@ test('one compact pacing context line and separate status entry preserve existin
   await $.prompt.submit({ text: 'continue', context: ['existing'] })
   expect(w.prompts[0].context).toEqual(['existing', planTableContext, expect.stringContaining('Pacing:')])
   const line = (w.prompts[0].context as string[])[2]
-  expect(line).toContain('claude: week 10% (resets Oct 24) - would sit unused about 2h')
+  expect(line).toMatch(/claude: week 10% left \(resets [A-Z][a-z]{2} \d{1,2}\) - would sit unused about 2h/)
   expect(line).toContain('next writer team-builder-codex')
   expect(line.split('\n')).toHaveLength(1)
   expect(w.statuses).toHaveLength(0)
@@ -499,12 +577,32 @@ for (const name of ['review-risk', 'review-resilience', 'review-readability', 'r
   expect(w.processes).toHaveLength(0)
 })
 
-test('prompt no-redirect marker bypasses every subsequent Agent rewrite', async ($, on) => {
+for (const name of ['Review-Risk', 'review-risk-2', 'review-risk ', ' review-risk', 'plugin:review-risk', 'kairo:jd-judge-a', 'JD-JUDGE-A']) test(`near-miss actor name is routed like any other agent: ${JSON.stringify(name)}`, async ($, on) => {
   const w = pacingWorld(on)
-  await $.prompt.submit({ text: '[no-redirect] continue' })
+  await $.tool.call({ ...agent(), subagent_type: name })
+  expect(w.processes.filter(argv => argv[2] === 'route')).toEqual([['kairo', 'team', 'route', '--agent', name, '--json', '--host', 'claude-code', '--admission-contract', '1']])
+})
+for (const field of ['prompt', 'description']) test(`a ${field} that only mentions a gentle actor name does not skip routing`, async ($, on) => {
+  const w = pacingWorld(on)
+  await $.tool.call({ ...agent(field === 'prompt' ? 'ask review-risk and jd-judge-a' : 'build'), ...(field === 'description' ? { description: 'review-risk' } : {}) })
+  expect(w.processes.filter(argv => argv[2] === 'route')).toHaveLength(1)
+})
+test('a gentle actor with the marker in its prompt is still launched untouched and unrouted', async ($, on) => {
+  const w = pacingWorld(on)
+  const input = { ...agent('[no-redirect] review'), subagent_type: 'review-risk' }
+  await $.tool.call(input)
+  expect(w.calls).toEqual([input])
+  expect(w.processes).toHaveLength(0)
+})
+
+for (const text of ['[no-redirect] continue', 'The docs say: put `[no-redirect]` in a prompt to skip the rewrite.', 'quote > [please no-redirect]']) test(`marker in user text is ordinary text for this and later turns: ${text}`, async ($, on) => {
+  const w = pacingWorld(on)
+  await $.prompt.submit({ text })
   await $.tool.call(agent())
-  expect(w.calls).toEqual([agent()])
-  expect(w.processes.filter(argv => argv[2] === 'route')).toHaveLength(0)
+  await $.prompt.submit({ text: 'next turn' })
+  await $.tool.call(agent())
+  expect(w.calls).toEqual([{ ...agent(), subagent_type: 'team-builder-codex' }, { ...agent(), subagent_type: 'team-builder-codex' }])
+  expect(w.processes.filter(argv => argv[2] === 'route')).toHaveLength(2)
 })
 test('malformed pacing windows fail open without blocking prompts', async ($, on) => {
   const prompts: unknown[] = []
@@ -558,11 +656,56 @@ test('pacing leaves provider selection to the ordinary Kairo route', async ($, o
 
 test('empty providers appear once in context and never add unknown band rows', () => {
   const snapshot = { ...pacingResponse, providers: { ...pacingResponse.providers, 'opencode-go': { tier: null, windows: [], expectedDeadTimeMs: null } } }
-  const context = pacingContext(snapshot)
+  // M17 inc2 rule 4: a provider with no data and no relevance is not listed; one the plan routes a role on is, once.
+  const other = { fingerprint: 'f', rows: [{ role: 'Builder', provider: 'codex', modelId: 'm', displayName: 'M', decision: 'ROUTED' }] }
+  expect(pacingContext(snapshot, other)).not.toContain('opencode-go')
+  const context = pacingContext(snapshot, { fingerprint: 'f', rows: [{ role: 'Builder', provider: 'opencode-go', modelId: 'm', displayName: 'M', decision: 'ROUTED' }] })
   expect(context).toContain('No quota data: opencode-go')
   expect(context).not.toContain('UNKNOWN')
   expect(context.split('opencode-go')).toHaveLength(2)
   expect(pacingBand(snapshot) ?? '').not.toContain('opencode-go')
+})
+test('M17 inc2 blocker 2: one renderer, a reason length parameter, 60 by default', () => {
+  const why = 'q'.repeat(150)
+  const plan = { fingerprint: 'f', rows: [{ role: 'Wait', provider: 'codex', modelId: 'm', displayName: 'M', decision: 'WAIT', waitUntil: null, why }] } as never
+  expect(planTable(plan)).toContain(`waiting: ${'q'.repeat(57)}...`)
+  expect(planTable(plan, 160)).toContain(`waiting: ${why}`)
+  expect(planTable(plan, 160).split('\n').filter(line => !line.includes('Wait |')).join('\n')).toBe(planTable(plan).split('\n').filter(line => !line.includes('Wait |')).join('\n'))
+})
+test('M17 inc2 rule 1: the Pacing line says the percentage is what is left', () => {
+  const context = pacingContext(pacingResponse)
+  expect(context).toMatch(/claude: week 10% left \(resets [A-Z][a-z]{2} \d{1,2}\)/)
+  expect(context).toContain('codex: 5h 60% left (resets')
+  expect(context.match(/\d+%/g)).toHaveLength(context.match(/\d+% left/g)!.length)
+})
+test('M17 inc2 rule 4: relevance of a provider without data, in both directions', () => {
+  const empty = { tier: null, windows: [], expectedDeadTimeMs: null }
+  const row = (provider: string | null) => ({ role: 'Builder', provider, modelId: 'm', displayName: 'M', decision: 'WAIT' })
+  const snap = (extra: Record<string, unknown> = {}) => ({ ...pacingResponse, preferredProvider: null, nextWriter: null, providers: { ...pacingResponse.providers, 'opencode-go': empty }, ...extra })
+  const plan = (provider: string | null) => ({ fingerprint: 'f', rows: [row(provider)] })
+  // Hidden (the plan loaded and does not name it): a plan on other providers, a placeholder provider, preferred and next writer elsewhere.
+  for (const [name, context] of [['other provider', pacingContext(snap(), plan('codex'))], ['placeholder', pacingContext(snap(), plan('unknown'))], ['null provider', pacingContext(snap(), plan(null))], ['preferred elsewhere', pacingContext(snap({ preferredProvider: 'codex', nextWriter: 'team-builder-codex' }), plan('codex'))]] as const)
+    expect([name, context.includes('opencode-go')]).toEqual([name, false])
+  // Kept: a plan row (any decision), the preferred provider, the next writer's provider.
+  expect(pacingContext(snap(), plan('opencode-go'))).toContain('No quota data: opencode-go')
+  expect(pacingContext(snap({ preferredProvider: 'opencode-go' }))).toContain('No quota data: opencode-go')
+  // Plan not loaded: relevance cannot be judged, so nothing with no data is hidden.
+  expect(pacingContext(snap())).toContain('No quota data: opencode-go')
+  // A non-routed row that names the provider as a whole token in its reason keeps it (producer text, provider null).
+  const wait = (why: string, decision = 'WAIT_FOR_AVAILABLE_PROVIDER') => ({ fingerprint: 'f', rows: [{ ...row(null), decision, why }] })
+  const producer = 'No eligible provider is available for Builder right now: opencode-go confirmed exhausted by the Router'
+  expect(pacingContext(snap(), wait(producer))).toContain('No quota data: opencode-go')
+  expect(pacingContext(snap(), wait('opencode-go.'))).toContain('No quota data: opencode-go')
+  // Not a whole token, or a routed row, or a provider outside the snapshot keys: still hidden.
+  for (const [name, planWith] of [['longer token', wait('xopencode-go and opencode-go-extra')], ['routed row', wait(producer, 'ROUTED')], ['other name', wait('gemini exhausted')]] as const)
+    expect([name, pacingContext(snap(), planWith).includes('opencode-go')]).toEqual([name, false])
+  // The pacing validation requires claude and codex: both stay visible even without data.
+  const bare = pacingContext({ ...pacingResponse, providers: { claude: empty, codex: empty } })
+  expect(bare).toContain('No quota data: claude, codex')
+  // The next writer maps to its vendor: team-builder to claude, team-builder-codex to codex.
+  const noClaude = { ...pacingResponse, providers: { claude: empty, codex: pacingResponse.providers.codex, 'opencode-go': empty }, nextWriter: 'team-builder' }
+  expect(pacingContext(noClaude, plan('codex'))).toContain('No quota data: claude')
+  expect(pacingContext(noClaude, plan('codex'))).not.toContain('opencode-go')
 })
 
 test('ordinary route retains concrete model, launch accounting and exhaustion handover', async ($, on) => {
@@ -580,6 +723,7 @@ test('ordinary route retains concrete model, launch accounting and exhaustion ha
   expect(launches[0].argv).toContain('gpt-a')
   expect(launches[1].argv).toContain('sonnet')
   expect(w.processes.filter(p => (p.argv as string[])[2] === 'record-outcome')).toHaveLength(2)
+  expect(w.traces[0].quotaSnapshot.providers).toEqual(pacingResponse.providers)
 })
 
 
@@ -595,49 +739,39 @@ test('live status shows final routed model during launch and clears on completio
 });
 
 
-for (const [name, prompt, expected] of [
-  ['wrapper metadata', '[no-redirect]\nRole: Builder (writer only).\nkairo-model: gpt-6.1-terra\nFix the issue.', 'Builder — gpt-6.1-terra · codex'],
-  ['missing metadata', '[no-redirect]\nFix the issue.', 'Unknown role — Model unconfirmed · codex'],
-] as const) test(`live wrapper status uses explicit role/model or uncertainty: ${name}`, async ($, on) => {
-  const statuses: unknown[] = []
-  const input = { ...agent(prompt), subagent_type: 'kairo-codex' }
-  const w = world(on, undefined, undefined, async () => {
-    const text = await renderPane($)
-    expect(text).toContain(expected)
-    expect(text).not.toContain('agent-own')
-    expect(text).not.toContain('kairo-codex')
-    expect(text).not.toContain('opus')
-  })
-  on('ui.status', (_, e) => { statuses.push(e); return { value: undefined } })
+// A transport wrapper launched directly is an ordinary launch: the route decides, and prompt text such as
+// the marker or `kairo-model:` never replaces it.
+for (const [name, provider, prompt] of [
+  ['wrapper metadata', 'codex', '[no-redirect]\nRole: Builder (writer only).\nkairo-model: gpt-6.1-terra\nFix the issue.'],
+  ['missing metadata', 'codex', '[no-redirect]\nFix the issue.'],
+  ['gemini bridge', 'gemini', '[no-redirect]\nRole: Builder\nkairo-model: model-a'],
+  ['opencode bridge', 'opencode', '[no-redirect]\nRole: Builder\nkairo-model: model-a'],
+  ['opencode-go bridge', 'opencode-go', '[no-redirect]\nRole: Builder\nkairo-model: model-a'],
+  ['opencode-zen bridge', 'opencode-zen', '[no-redirect]\nRole: Builder\nkairo-model: model-a'],
+  ['cursor bridge', 'cursor', '[no-redirect]\nRole: Builder\nkairo-model: model-a'],
+] as const) test(`a directly launched wrapper is routed and its live status names the routed model, not prompt text: ${name}`, async ($, on) => {
+  const input = { ...agent(prompt), subagent_type: `kairo-${provider}` }
+  let visible = ''
+  const w = world(on, undefined, undefined, async () => { visible = await renderPane($) })
   await $.tool.call(input)
-  expect(w.calls).toEqual([input])
-  expect(w.processes.filter(p => (p.argv as string[])[2] === 'route')).toHaveLength(0)
-  expect(w.processes.find(p => (p.argv as string[])[2] === 'record-launch')).toMatchObject({ argv: ['kairo', 'team', 'record-launch', '--agent', 'kairo-codex', '--adapter', 'codex', '--model', 'agent-own'] })
-  expect(await renderPane($)).not.toContain(expected)
-  expect(statuses).toHaveLength(0)
-})
-
-for (const provider of ['gemini', 'opencode', 'opencode-go', 'opencode-zen', 'cursor']) test(`bypassed ${provider} bridge status does not show the Claude host model`, async ($, on) => {
-  const statuses: unknown[] = []
-  const input = { ...agent('[no-redirect]\nRole: Builder\nkairo-model: model-a'), subagent_type: `kairo-${provider}` }
-  const w = world(on, undefined, undefined, async () => {
-    expect(await renderPane($)).toContain(`Builder — model-a · ${provider}`)
-  })
-  on('ui.status', (_, e) => { statuses.push(e); return { value: undefined } })
-  await $.tool.call(input)
-  expect(w.calls).toEqual([input])
+  expect(routeProcesses(w)).toHaveLength(1)
+  expect(w.calls).toHaveLength(1)
+  expect(w.calls[0]).toMatchObject({ subagent_type: 'team-builder-codex', prompt })
+  expect(visible).toContain('gpt-a · codex')
+  for (const absent of ['model-a', 'gpt-6.1-terra', 'agent-own', 'opus']) expect(visible).not.toContain(absent)
+  expect(await renderPane($)).not.toContain('gpt-a · codex')
 })
 
 test('live fixed-agent status uses its own model rather than a different prompt model', async ($, on) => {
   const statuses: unknown[] = []
-  const input = { ...agent('[no-redirect]\nRole: Builder\nkairo-model: gpt-6.1-terra'), subagent_type: 'team-builder-codex' }
+  const input = { ...agent('Role: Builder\nkairo-model: gpt-6.1-terra'), subagent_type: 'team-builder-codex' }
   const w = world(on, undefined, undefined, async () => {
     expect(await renderPane($)).toContain('Builder — gpt-6.1-sol · codex')
   })
   defineAgent(on, 'team-builder-codex', 'gpt-6.1-sol')
   on('ui.status', (_, e) => { statuses.push(e); return { value: undefined } })
   await $.tool.call(input)
-  expect(w.calls).toEqual([input])
+  expect(w.calls).toEqual([{ ...input, description: 'Builder · gpt-6.1-sol (codex) — build' }])
 })
 
 test('live work shows in the pane, never in a band or status entry', async ($, on) => {
@@ -744,7 +878,7 @@ test('T35: an explicit model on the Agent call is kept when it is qualified for 
   await $.session.start({ cwd: '/tmp/project', surface: null, isInteractive: false })
   await $.tool.call({ ...agent(), model: 'haiku' })
   expect(w.calls).toEqual([{ ...agent(), model: 'haiku', description: 'Builder · haiku (claude) — build' }])
-  expect(w.processes.find(p => p[2] === 'record-launch')).toEqual(['kairo', 'team', 'record-launch', '--agent', 'team-builder', '--adapter', 'claude', '--model', 'haiku', '--cwd', '/tmp/project'])
+  expect(w.processes.find(p => p[2] === 'record-launch')).toEqual(['kairo', 'team', 'record-launch', '--agent', 'team-builder', '--adapter', 'claude', '--model', 'haiku', '--track-identity', '--dispatched-alias', 'haiku', '--execution-id', expect.any(String), '--cwd', '/tmp/project'])
 })
 
 test('T35: an explicit model that admission rejects for quota is overridden', async ($, on) => {
@@ -789,22 +923,82 @@ test('T35: a task failure reported by the agent is not retried', async ($, on) =
   expect(w.calls).toHaveLength(1)
 })
 
+// U1: launches carrying the marker now take the exhausted and provider-error paths; each must stay one bounded handover.
+test('one marked launch with an exhausted result is handed over exactly once and never loops', async ($, on) => {
+  const w = handoverWorld(on)
+  await $.session.start({ cwd: '/tmp/project', surface: null, isInteractive: false })
+  const result = await $.tool.call(agent('[no-redirect] build it'))
+  expect(result.result).toEqual({ content: [{ type: 'text', text: 'Finished remaining work.' }] })
+  expect(w.calls).toHaveLength(2)
+  expect(w.calls[1]).toMatchObject({ subagent_type: 'team-builder', model: 'sonnet' })
+  expect(w.calls[1].prompt).toContain('[no-redirect] build it')
+  expect(w.processes.filter(p => (p.argv as string[])[2] === 'route')).toHaveLength(2)
+  expect(w.processes.filter(p => (p.argv as string[])[2] === 'record-launch')).toHaveLength(2)
+  expect(w.traces.filter(t => t.source === 'hook')).toHaveLength(2)
+  expect(w.traces.filter(t => t.source === 'hook').every(t => t.override === false)).toBe(true)
+  expect(w.toasts).toHaveLength(0)
+})
+
+test('a marked launch whose replacement is also exhausted stops at two launches', async ($, on) => {
+  const w = handoverWorld(on, { second: exhaustedResult })
+  await $.tool.call(agent('[no-redirect] build it'))
+  expect(w.calls).toHaveLength(2)
+  expect(w.processes.filter(p => (p.argv as string[])[2] === 'route')).toHaveLength(2)
+})
+
+test('a marked launch with a provider error fails over once and a second error is not retried', async ($, on) => {
+  const w = failoverWorld(on, [providerFailure, providerFailure], {
+    unforced: mimoRoute({ 'opencode-go/mimo-v2.6-pro': 0.2, 'claude/haiku': 0.1 }), forced: { claude: t35ClaudeRoute },
+  })
+  await $.session.start({ cwd: '/tmp/project', surface: null, isInteractive: false })
+  await $.tool.call({ ...agent('[no-redirect] build it'), model: undefined })
+  expect(w.calls).toHaveLength(2)
+  expect(w.calls[0]).toMatchObject({ subagent_type: 'kairo-opencode-go' })
+  expect(w.calls[1]).toMatchObject({ subagent_type: 'team-builder', model: 'haiku' })
+  expect(w.processes.filter(p => p[2] === 'record-launch')).toHaveLength(2)
+})
+
+test('a marked background launch records one launch and one stopped outcome', async ($, on) => {
+  on('classic.SubagentStop', () => ({}))
+  const w = handoverWorld(on, { first: { status: 'async_launched', agentId: 'marked-bg' } })
+  await $.tool.call({ ...agent('[no-redirect] build it'), run_in_background: true })
+  await $.classic.SubagentStop({ stop_hook_active: false, agent_id: 'marked-bg', agent_transcript_path: '/tmp/marked-bg.jsonl', agent_type: 'team-builder-codex' })
+  expect(w.calls).toHaveLength(1)
+  expect(w.processes.filter(p => (p.argv as string[])[2] === 'record-launch')).toHaveLength(1)
+  expect(w.processes.filter(p => (p.argv as string[])[2] === 'record-outcome')).toHaveLength(1)
+})
+
 // T31 unit B: Kairo versions of the hand-built agent enforcement, plan dispatch and CodeGraph context hooks.
-function hookWorld(on: On, handlers: Record<string, () => unknown | Promise<unknown>>, planResult: Record<string, unknown> = {}) {
+// The Claude session the hook reads for an Agent call's parent (L11). By default no transcript, so the check-agent argv carries no parent
+// flags; a test that names a session gets them.
+function hookWorld(on: On, handlers: Record<string, (...args: any[]) => unknown | Promise<unknown>>, planResult: Record<string, unknown> = {}, session: { id?: string, transcriptPath?: string } = {}) {
   const processes: Array<Record<string, unknown>> = [], calls: Array<Record<string, unknown>> = [], prompts: Array<Record<string, unknown>> = []
+  // Physical path reads of the write guard: kept apart from `processes` (which counts Kairo calls). Without a handler every path exists and
+  // is its own physical spelling; a `realpath` handler receives the path and answers a process result (exit 1 = no such file).
+  const realpaths: string[] = []
   on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.id', () => ({ value: session.id ?? '' }))
+  on('session.info', () => ({ value: { transcriptPath: session.transcriptPath ?? '' } }))
   on('ui.status', () => ({ value: undefined }))
   on('ui.invalidate', () => ({ value: undefined }))
   on('process.run', (_, e) => {
+    if ((e.argv as string[])[0] === 'realpath') {
+      const path = (e.argv as string[]).at(-1) as string
+      realpaths.push(path)
+      return Promise.resolve(handlers.realpath ? handlers.realpath(path) : ok(`${path}\n`)).then(value => ({ value: value as never }))
+    }
+    if ((e.argv as string[])[2] === 'record-trace') return { value: ok('') }
+    if (isNegotiated(e.argv as string[])) return { value: inactiveEnvelope(e.argv as string[]).value }
     processes.push({ ...e })
     const run = handlers[(e.argv as string[])[2]]
+    if (!run && (e.argv as string[])[1] === 'context') return { value: ok('') }
     if (!run) return { value: { exitCode: 0, stdout: JSON.stringify({ decision: 'ROUTED', provider: 'claude', targetAgent: 'team-builder', targetModel: 'sonnet' }), stderr: '', timedOut: false } }
     return Promise.resolve(run()).then(value => ({ value: value as never }))
   })
   on('ui.toast', () => ({ value: undefined }))
   on('prompt.submit', (_, e) => { prompts.push({ ...e }); return { text: e.text } })
   on('tool.call', (_, e) => { const { tool_use_id, ...input } = e; calls.push(input); return { result: planResult } })
-  return { processes, calls, prompts }
+  return { processes, calls, prompts, realpaths }
 }
 const ok = (stdout: unknown, exitCode = 0) => ({ exitCode, stdout: typeof stdout === 'string' ? stdout : JSON.stringify(stdout), stderr: '', timedOut: false })
 const generic = { tool: 'Agent', subagent_type: 'general-purpose', description: 'x', prompt: 'do it' } as const
@@ -816,7 +1010,7 @@ test('a launch Kairo does not recognise is denied with the Kairo reason before a
   expect(result.deny).toBe('Blocked subagent_type general-purpose')
   expect(w.calls).toEqual([])
   expect(w.processes).toHaveLength(1)
-  expect(w.processes[0]).toMatchObject({ argv: ['kairo', 'team', 'check-agent', '--agent', 'general-purpose', '--cwd', '/tmp/project', '--json'] })
+  expect(w.processes[0]).toMatchObject({ argv: ['kairo', 'team', 'check-agent', '--agent', 'general-purpose', '--cwd', '/tmp/project', '--execution-id', expect.any(String), '--json'] })
 })
 
 test('enforcement also applies to launches marked no-redirect', async ($, on) => {
@@ -826,32 +1020,229 @@ test('enforcement also applies to launches marked no-redirect', async ($, on) =>
   expect(w.calls).toEqual([])
 })
 
-for (const [name, handler] of [
-  ['allowed', () => ok({ allowed: true })],
-  ['nonzero', () => ok('', 1)],
-  ['malformed', () => ok('not json')],
-  ['unusable verdict', () => ok({ ok: true })],
-  ['timeout', () => ({ exitCode: null, stdout: '', stderr: '', timedOut: true })],
-  ['throw', () => { throw new Error('kairo missing') }],
-] as const) test(`agent enforcement lets the launch through when the check is ${name}`, async ($, on) => {
-  const w = hookWorld(on, { 'check-agent': handler })
+test('agent enforcement lets the launch through when the check allows it', async ($, on) => {
+  const w = hookWorld(on, { 'check-agent': () => ok({ allowed: true }) })
   const result = await $.tool.call(agent())
   expect(result.deny).toBeUndefined()
   expect(w.calls).toHaveLength(1)
+})
+
+// Owner decision L12 changed these expectations: the loop used to assert that a model-less launch goes through (fail-open) when the check
+// is unusable. "Kairo no disponible: Bloquear", "check-agent timeout: Bloquear", "Respuesta inválida del core: Bloquear": each is now denied
+// with an availability diagnostic that names the cause and the fix and never reads as a billing block. Nothing reaches the host.
+const availability = 'Kairo is unavailable, so this Agent launch was blocked (not a billing decision): kairo team check-agent'
+for (const [name, handler, cause] of [
+  ['nonzero', () => ok('', 1), 'exited with code 1'],
+  ['malformed', () => ok('not json'), 'answered with no valid verdict'],
+  ['unusable verdict', () => ok({ ok: true }), 'answered with no valid verdict'],
+  ['timeout', () => ({ exitCode: null, stdout: '', stderr: '', timedOut: true }), 'did not answer within 2 seconds'],
+  ['throw', () => { throw new Error('kairo missing') }, 'could not run'],
+  // L13 item 1: the 2.1.332 test engine skips a throwing process.run hook ("test's process.run hook was skipped") and the hook receives
+  // "no implementation for process.run" without the ENOENT code, so the deny names "could not run". The hook's ENOENT mapping is unchanged.
+  ['missing executable', () => { throw Object.assign(new Error('spawn kairo ENOENT'), { code: 'ENOENT' }) }, 'could not run'],
+  ['exit 127', () => ok('', 127), 'could not be started'],
+] as const) test(`agent enforcement denies a model-less launch when the check is ${name} (L12: no fail-open)`, async ($, on) => {
+  const w = hookWorld(on, { 'check-agent': handler })
+  const result = await $.tool.call(agent())
+  expect(result.deny).toContain(availability)
+  expect(result.deny).toContain(cause)
+  expect(result.deny).toContain('Fix: ')
+  expect(result.deny).not.toContain('Kairo billing denied')
+  expect(w.calls).toEqual([])
+  expect(w.processes.filter(p => (p.argv as string[])[2] === 'check-agent')).toHaveLength(1)
 })
 
 test('enforcement can be switched off', { options: { enforceAgents: false } }, async ($, on) => {
   const w = hookWorld(on, { 'check-agent': () => ok({ allowed: false, reason: 'Blocked' }) })
   const result = await $.tool.call(agent())
   expect(result.deny).toBeUndefined()
-  expect(w.processes.filter(p => (p.argv as string[])[2] === 'check-agent')).toHaveLength(0)
+  // L10: billing runs whatever enforceAgents says (the core resolves the definition or inherited model), so the check still runs once,
+  // without --model; its name-only denial is not applied.
+  expect(w.processes.filter(p => (p.argv as string[])[2] === 'check-agent')).toEqual([expect.objectContaining({ argv: ['kairo', 'team', 'check-agent', '--agent', 'team-builder', '--execution-id', expect.any(String), '--json'] })])
 })
 
-test('gentle-ai actors are never checked', async ($, on) => {
+// Billing (Model Intelligence slice 1, L8): the core's check-agent verdict also decides the billing of the model the launch would run.
+// The hook hands it the explicit model, relays a billing denial (never another model in its place), and does not start a launch that
+// names a model when the verdict is unusable. Since L12 a model-less launch is denied too (the loop above): no fail-open remains.
+const billingDenial = 'Kairo billing denied this launch: fable is blocked by billing (conditional_subscription): no verifiable evidence.'
+const billingBlocked = { allowed: false, reason: billingDenial, code: 'billing_blocked', billing: { code: 'billing_blocked', state: 'conditional_subscription' } }
+
+test('billing: the explicit Agent model reaches check-agent and a billing_blocked verdict denies the launch unchanged', async ($, on) => {
+  const w = hookWorld(on, { 'check-agent': () => ok(billingBlocked) })
+  await $.session.start({ cwd: '/tmp/project', surface: null, isInteractive: false })
+  const result = await $.tool.call({ ...agent(), model: 'fable' })
+  expect(result.deny).toBe(billingDenial)
+  expect(w.calls).toEqual([])
+  expect(w.processes).toHaveLength(1)
+  expect(w.processes[0]).toMatchObject({ argv: ['kairo', 'team', 'check-agent', '--agent', 'team-builder', '--cwd', '/tmp/project', '--model', 'fable', '--execution-id', expect.any(String), '--json'] })
+})
+
+// Slice 1 continuation, Unit B (L11): a launch that inherits runs the parent conversation model, which the core reads from the exact parent
+// message of the Agent call. The hook hands it the Claude session id, the session transcript path and the call's tool_use id.
+const TRANSCRIPT = '/home/user/.claude/projects/-tmp-project/sess-1.jsonl'
+test('billing (L11): the check-agent call names the Claude session, its transcript and the Agent tool_use id', async ($, on) => {
+  const w = hookWorld(on, { 'check-agent': () => ok({ allowed: true }) }, {}, { id: 'sess-1', transcriptPath: TRANSCRIPT })
+  await $.session.start({ cwd: '/tmp/project', surface: null, isInteractive: false })
+  const result = await $.tool.call(agent())
+  expect(result.deny).toBeUndefined()
+  expect(w.processes[0]).toMatchObject({ argv: ['kairo', 'team', 'check-agent', '--agent', 'team-builder', '--cwd', '/tmp/project',
+    '--session-id', 'sess-1', '--transcript-path', TRANSCRIPT, '--tool-use-id', expect.any(String), '--execution-id', expect.any(String), '--json'] })
+  // L13 item 1: hookWorld's default route answers ROUTED claude with targetModel sonnet, so the routed-model rewrite sets model "sonnet".
+  expect(w.calls).toEqual([{ ...agent(), model: 'sonnet' }])
+})
+
+test('billing (L11): without a session transcript no parent flags are passed; the core decides the inherited launch', async ($, on) => {
+  const w = hookWorld(on, { 'check-agent': () => ok({ allowed: true }) }, {}, { id: 'sess-1' })
+  await $.session.start({ cwd: '/tmp/project', surface: null, isInteractive: false })
+  await $.tool.call(agent())
+  expect(w.processes[0]).toMatchObject({ argv: ['kairo', 'team', 'check-agent', '--agent', 'team-builder', '--cwd', '/tmp/project', '--execution-id', expect.any(String), '--json'] })
+})
+
+// L12 changed this expectation: an older core that rejected the parent flags used to be asked once more without them (and then allowed the
+// launch). "No permitir reintentos que omitan las validaciones": the hook now denies, naming the incompatible core and the update to run.
+test('billing (L12): an older core that rejects the parent flags denies the launch; it is never asked again without them', async ($, on) => {
+  let n = 0
+  const w = hookWorld(on, { 'check-agent': () => (++n === 1 ? { exitCode: 1, stdout: '', stderr: 'kairo.js: Unknown option "--session-id".\n', timedOut: false } : ok({ allowed: true })) }, {}, { id: 'sess-1', transcriptPath: TRANSCRIPT })
+  await $.session.start({ cwd: '/tmp/project', surface: null, isInteractive: false })
+  const result = await $.tool.call({ ...agent(), model: 'sonnet' })
+  expect(result.deny).toContain(availability)
+  expect(result.deny).toContain('does not support the option --session-id')
+  expect(result.deny).toContain('update the Kairo core')
+  const checks = w.processes.filter(p => (p.argv as string[])[2] === 'check-agent').map(p => p.argv)
+  expect(checks).toEqual([
+    ['kairo', 'team', 'check-agent', '--agent', 'team-builder', '--cwd', '/tmp/project', '--model', 'sonnet', '--session-id', 'sess-1', '--transcript-path', TRANSCRIPT, '--tool-use-id', expect.any(String), '--execution-id', expect.any(String), '--json'],
+  ])
+  expect(w.calls).toEqual([])
+})
+
+test('billing (L11): an inherited-model denial naming the requested, resolved and served models is relayed verbatim and nothing launches', async ($, on) => {
+  const inherited = 'Kairo billing denied this launch: claude-fable-5-2 is blocked by billing (conditional_subscription): no verifiable evidence. (requested: none; resolved: claude-fable-5-2; served: claude-fable-5-2; parent message msg_1, transcript version 2.1.332)'
+  const w = hookWorld(on, { 'check-agent': () => ok({ allowed: false, reason: inherited, code: 'billing_blocked', billing: { code: 'billing_blocked', state: 'conditional_subscription' },
+    model: { requested: null, resolved: 'claude-fable-5-2', served: 'claude-fable-5-2', source: 'inherited' } }) }, {}, { id: 'sess-1', transcriptPath: TRANSCRIPT })
+  const result = await $.tool.call(agent())
+  expect(result.deny).toBe(inherited)
+  expect(w.calls).toEqual([])
+})
+
+test('billing: an allowed explicit model is checked with --model and launched as written', async ($, on) => {
+  const w = hookWorld(on, { 'check-agent': () => ok({ allowed: true }) })
+  await $.session.start({ cwd: '/tmp/project', surface: null, isInteractive: false })
+  const result = await $.tool.call({ ...agent(), model: 'sonnet' })
+  expect(result.deny).toBeUndefined()
+  expect(w.processes[0]).toMatchObject({ argv: ['kairo', 'team', 'check-agent', '--agent', 'team-builder', '--cwd', '/tmp/project', '--model', 'sonnet', '--execution-id', expect.any(String), '--json'] })
+  expect(w.calls).toEqual([{ ...agent(), model: 'sonnet' }])
+})
+
+for (const [name, handler] of [
+  ['nonzero', () => ok('', 1)],
+  ['malformed', () => ok('not json')],
+  ['unusable verdict', () => ok({ ok: true })],
+  ['timeout', () => ({ exitCode: null, stdout: '', stderr: '', timedOut: true })],
+  ['throw', () => { throw new Error('kairo missing') }],
+] as const) test(`billing: a launch with an explicit model is denied when the check is ${name}`, async ($, on) => {
+  const w = hookWorld(on, { 'check-agent': handler })
+  const result = await $.tool.call({ ...agent(), model: 'sonnet' })
+  // L12 changed the wording (not the outcome): an unusable check is an availability block, worded apart from a billing block.
+  expect(result.deny).toContain(availability)
+  expect(w.calls).toEqual([])
+  expect(w.processes.filter(p => ['route', 'record-launch'].includes((p.argv as string[])[2]))).toHaveLength(0)
+})
+
+test('billing: a launch whose own definition names a model is denied when the check gives no usable answer', async ($, on) => {
+  const w = hookWorld(on, { 'check-agent': () => ok('not json') })
+  on('env.get', (_, e) => ({ value: e.name === 'HOME' ? '/home/u' : undefined }))
+  on('fs.read', (_, e) => {
+    if (e.path === '/home/u/.claude/agents/team-builder.md') return { value: '---\nname: team-builder\nmodel: claude-fable-5-1\n---\nBuild.\n' }
+    throw new Error('not found')
+  })
+  const result = await $.tool.call(agent())
+  // L12 changed the wording (not the outcome): the availability diagnostic replaces the former billing wording.
+  expect(result.deny).toContain(availability)
+  expect(w.calls).toEqual([])
+})
+
+test('billing: with enforcement off an explicit model is still checked; only a billing block denies', { options: { enforceAgents: false } }, async ($, on) => {
+  const blocked = hookWorld(on, { 'check-agent': () => ok({ allowed: false, reason: 'Blocked subagent_type team-builder', billing: { code: 'billing_blocked', message: billingDenial } }) })
+  expect((await $.tool.call({ ...agent(), model: 'fable' })).deny).toBe(billingDenial)
+  expect(blocked.calls).toEqual([])
+  expect(blocked.processes.filter(p => (p.argv as string[])[2] === 'check-agent')).toHaveLength(1)
+})
+
+test('billing: with enforcement off a name-only denial does not block an explicit included model', { options: { enforceAgents: false } }, async ($, on) => {
+  const w = hookWorld(on, { 'check-agent': () => ok({ allowed: false, reason: 'Blocked subagent_type team-builder' }) })
+  const result = await $.tool.call({ ...agent(), model: 'sonnet' })
+  expect(result.deny).toBeUndefined()
+  expect(w.calls).toEqual([{ ...agent(), model: 'sonnet' }])
+  expect(w.processes.filter(p => (p.argv as string[])[2] === 'check-agent')).toHaveLength(1)
+})
+
+test('gentle-ai actors are never name-checked: only their billing is checked, and nothing else runs', async ($, on) => {
   const w = hookWorld(on, { 'check-agent': () => ok({ allowed: false, reason: 'Blocked' }) })
   const result = await $.tool.call({ ...agent(), subagent_type: 'review-risk' })
   expect(result.deny).toBeUndefined()
-  expect(w.processes).toHaveLength(0)
+  // L10: the billing verdict is the one process; no route read, no ledger row.
+  expect(w.processes).toEqual([expect.objectContaining({ argv: ['kairo', 'team', 'check-agent', '--agent', 'review-risk', '--execution-id', expect.any(String), '--json'] })])
+})
+
+// L10, second correction batch: billing runs for every Agent launch, whatever enforceAgents says and whatever the agent is.
+test('billing: a gentle-ai actor with a blocked model is denied, with no route read and no ledger row', async ($, on) => {
+  const w = hookWorld(on, { 'check-agent': () => ok(billingBlocked) })
+  const result = await $.tool.call({ ...agent(), subagent_type: 'jd-judge-a', model: 'fable' })
+  expect(result.deny).toBe(billingDenial)
+  expect(w.calls).toEqual([])
+  expect(w.processes).toEqual([expect.objectContaining({ argv: ['kairo', 'team', 'check-agent', '--agent', 'jd-judge-a', '--model', 'fable', '--execution-id', expect.any(String), '--json'] })])
+})
+
+test('billing: a gentle-ai actor with an explicit model is denied when the check gives no usable answer', async ($, on) => {
+  const w = hookWorld(on, { 'check-agent': () => ok('not json') })
+  const result = await $.tool.call({ ...agent(), subagent_type: 'review-risk', model: 'sonnet' })
+  // L12 changed the wording (not the outcome).
+  expect(result.deny).toContain(availability)
+  expect(w.calls).toEqual([])
+})
+
+test('billing (L12): a model-less gentle-ai actor and a model-less helper agent are denied when the check gives no usable answer', async ($, on) => {
+  const w = hookWorld(on, { 'check-agent': () => ({ exitCode: null, stdout: '', stderr: '', timedOut: true }) })
+  for (const subagent_type of ['review-risk', 'claude-code-guide']) {
+    const result = await $.tool.call({ ...agent(), subagent_type })
+    expect(result.deny).toContain(availability)
+  }
+  expect(w.calls).toEqual([])
+})
+
+test('billing: a Claude Code helper agent with a blocked explicit model is denied', async ($, on) => {
+  const w = hookWorld(on, { 'check-agent': () => ok(billingBlocked) })
+  const result = await $.tool.call({ ...agent(), subagent_type: 'claude-code-guide', model: 'fable' })
+  expect(result.deny).toBe(billingDenial)
+  expect(w.calls).toEqual([])
+})
+
+test('billing: with enforcement off, a definition or inherited model the core blocks is denied without an explicit model', { options: { enforceAgents: false } }, async ($, on) => {
+  const w = hookWorld(on, { 'check-agent': () => ok({ allowed: false, reason: 'Blocked subagent_type team-builder', billing: { code: 'billing_blocked', message: billingDenial } }) })
+  const result = await $.tool.call(agent())
+  expect(result.deny).toBe(billingDenial)
+  expect(w.calls).toEqual([])
+})
+
+test('billing: with enforcement off, a launch without subagent_type and a blocked model is denied', { options: { enforceAgents: false } }, async ($, on) => {
+  const w = hookWorld(on, { 'check-agent': () => ok({ allowed: false, reason: 'Blocked subagent_type <default general-purpose>', billing: { code: 'billing_blocked', message: billingDenial } }) })
+  const result = await $.tool.call({ tool: 'Agent', description: 'w', prompt: 'p', model: 'fable' } as never)
+  expect(result.deny).toBe(billingDenial)
+  expect(w.calls).toEqual([])
+  expect(w.processes[0]).toMatchObject({ argv: ['kairo', 'team', 'check-agent', '--agent', '', '--model', 'fable', '--execution-id', expect.any(String), '--json'] })
+})
+
+test('billing: a definition whose model field continues on the next line counts as naming a model when the check gives no usable answer', async ($, on) => {
+  const w = hookWorld(on, { 'check-agent': () => ok('not json') })
+  on('env.get', (_, e) => ({ value: e.name === 'HOME' ? '/home/u' : undefined }))
+  on('fs.read', (_, e) => {
+    if (e.path === '/home/u/.claude/agents/team-builder.md') return { value: '---\nname: team-builder\nmodel:\n  fable\n---\nBuild.\n' }
+    throw new Error('not found')
+  })
+  const result = await $.tool.call(agent())
+  // L12 changed the wording (not the outcome).
+  expect(result.deny).toContain(availability)
+  expect(w.calls).toEqual([])
 })
 
 test('an approved plan adds the Kairo dispatch context and passes the plan to Kairo', async ($, on) => {
@@ -1091,6 +1482,27 @@ function t6World(on: On, getPlan: () => unknown) {
   const w = hookWorld(on, { routes: () => getPlan(), verdict: () => ok([]), pacing: () => ok(null), 'detect-exhaustion': () => ok(null) })
   return { ...w, messages }
 }
+for (const target of [
+  { provider: 'claude', agent: null, native: 'kairo-deliverer', allowed: false },
+  { provider: 'claude', agent: 'native-delivery', native: 'native-delivery', allowed: true },
+  { provider: 'codex', agent: null, native: 'kairo-codex', allowed: true },
+  { provider: 'claude', agent: 'plugin:deliverer', native: 'plugin:deliverer', allowed: true },
+]) test(`plan table checks native launch capability for ${target.native}`, async ($, on) => {
+  const reason = "Deliverer: no native agent is registered for 'kairo-deliverer'. Run kairo team roles sync."
+  const w = hookWorld(on, {
+    routes: () => ok({ fingerprint: 'delivery', rows: [{ role: 'Deliverer', provider: target.provider, modelId: 'model', displayName: 'Model', decision: 'ROUTED' }] }),
+    route: () => ok({ decision: 'ROUTED', provider: target.provider, targetAgent: target.agent, targetModel: 'model' }),
+    'check-agent': () => ok(target.allowed ? { allowed: true } : { allowed: false, reason }),
+    verdict: () => ok([]), pacing: () => ok(null),
+  })
+  await $.session.start({ cwd: '/tmp/project' })
+  await $.prompt.submit({ text: 'continue authorized delivery' })
+  expect(w.processes).toContainEqual(expect.objectContaining({ argv: ['kairo', 'team', 'check-agent', '--agent', target.native, '--cwd', '/tmp/project', '--json'] }))
+  const context = (w.prompts[0].context as string[]).join('\n')
+  expect(context).toContain(target.allowed ? 'Model (' + target.provider + ') | routed' : 'unlaunchable: Deliverer: no native agent is registered')
+  if (!target.allowed) expect(context).not.toContain('| routed')
+})
+
 test('T6: plan rows replace reminder and changed fingerprints produce one human notice', async ($, on) => {
   let fingerprint = 'one'
   const w = t6World(on, () => ok({ status: 'ok', rows: t6Rows, fingerprint }))
@@ -1100,7 +1512,7 @@ test('T6: plan rows replace reminder and changed fingerprints produce one human 
   const context = (w.prompts[0].context as string[]).join('\n')
   expect(context).toContain('Team tree | Model (provider) | Now')
   expect(context).toContain('Builder | GPT A (codex) | routed')
-  expect(context).toContain('Reviewer | unknown (unknown) | waiting until')
+  expect(context).toContain('Reviewer | not assigned | waiting until')
   expect(context).toContain('Orchestrator (session model)')
   expect(context).not.toContain('kairo team route --role ROLE')
   expect(w.messages).toHaveLength(1)
@@ -1120,6 +1532,142 @@ test('T15c: plan table and pane notice mark non-independent routes', async ($, o
   await $.prompt.submit({ text: 'continue' })
   expect((w.prompts[0].context as string[]).join('\n')).toContain('Reviewer | GPT A (codex) | routed (not independent)')
   expect(w.messages[0]).toContain('Reviewer | GPT A (codex) | routed (not independent)')
+})
+// M17 increment 1 (compact view): rules 1 to 3 of the compact panel, observed through the one renderer.
+const compactRow = (over: Record<string, unknown>) => ({ role: 'Builder', provider: 'codex', modelId: 'gpt-a', displayName: 'GPT A', decision: 'ROUTED', waitUntil: null, why: '', ...over })
+test('M17 rule 1: a row shows only facts it carries and never the word unknown', () => {
+  const text = planTable({ fingerprint: 'm17', rows: [
+    compactRow({ role: 'Reviewer', provider: null, modelId: null, displayName: null, decision: 'WAIT', waitUntil: '2026-10-27T15:30:00Z' }),
+    compactRow({ role: 'Analyst', provider: 'claude', modelId: null, displayName: null }),
+    compactRow({ role: 'Scout', provider: null, modelId: 'haiku', displayName: null }),
+    compactRow({ role: '', provider: null, modelId: null, displayName: null, decision: 'WAIT' }),
+    compactRow({ role: 'unknown', provider: null, modelId: null, displayName: null, decision: 'WAIT' }),
+    compactRow({ role: '   ', decision: 'ROUTED' }),
+  ] as never })
+  expect(text).not.toMatch(/unknown/i)
+  expect(text).toContain('Reviewer | not assigned | waiting until')
+  expect(text).toContain('Analyst | claude | routed')
+  expect(text).toContain('Scout | haiku | routed')
+  expect(text.split('\n').filter(line => line.startsWith('  '))).toHaveLength(3)
+})
+test('M17 rule 2: a wait without a valid date shows the known reason or No information', () => {
+  const text = planTable({ fingerprint: 'm17', rows: [
+    compactRow({ role: 'A', decision: 'WAIT', waitUntil: null, why: 'Waiting for ideal provider codex reset.\nSecond line is dropped.' }),
+    compactRow({ role: 'B', decision: 'WAIT_FOR_INDEPENDENT_REVIEW', waitUntil: 'not a date', why: '' }),
+    compactRow({ role: 'C', decision: 'WAIT', waitUntil: null, why: 'x'.repeat(200) }),
+    compactRow({ role: 'D', decision: 'WAIT', waitUntil: '2026-10-27T15:30:00Z', why: 'ignored when dated' }),
+  ] as never })
+  expect(text).not.toMatch(/unknown/i)
+  expect(text).toContain('A | GPT A (codex) | waiting: Waiting for ideal provider codex reset.')
+  expect(text).not.toContain('Second line')
+  expect(text).toContain('B | GPT A (codex) | waiting: No information')
+  expect(text.split('\n').find(line => line.includes('C | '))!.length).toBeLessThan(120)
+  expect(planTable({ fingerprint: 'm17', rows: [compactRow({ role: 'C', decision: 'WAIT', waitUntil: null, why: 'x'.repeat(200) })] as never }, 160).includes(`${'x'.repeat(157)}...`)).toBe(true)
+  expect(text).toMatch(/D \| GPT A \(codex\) \| waiting until [A-Z][a-z]{2} \d+/)
+  expect(text).not.toContain('ignored when dated')
+})
+test('M17 rule 3: only exact duplicates collapse; a waiting row is never hidden by a routed one', () => {
+  const cell = { id: 'build', name: 'Build' }
+  // The routes command emits one fresh row per role in team order, so recency is not inferred.
+  const text = planTable({ fingerprint: 'm17', rows: [
+    compactRow({ cell, seatKind: 'lead', role: 'Builder' }),
+    compactRow({ cell, seatKind: 'lead', role: 'Builder' }),
+    compactRow({ cell, seatKind: 'lead', role: 'Builder', provider: null, modelId: null, displayName: null, decision: 'WAIT', why: 'quota reset' }),
+    compactRow({ cell: { id: 'review', name: 'Review' }, seatKind: 'worker', role: 'Builder' }),
+    compactRow({ role: 'Loose', decision: 'WAIT', why: 'first' }),
+    compactRow({ role: 'Loose', decision: 'ROUTED' }),
+  ] as never })
+  const lines = text.split('\n')
+  expect(lines.filter(line => line.includes('Builder |'))).toEqual([
+    '  Builder | GPT A (codex) | routed', '  Builder | not assigned | waiting: quota reset', '  Builder | GPT A (codex) | routed'])
+  expect(lines.filter(line => line.includes('Loose |'))).toEqual(['  Loose | GPT A (codex) | waiting: first', '  Loose | GPT A (codex) | routed'])
+})
+test('M17 normalization: placeholders are absent and free-text decisions are never echoed', () => {
+  const text = planTable({ fingerprint: 'm17', rows: [
+    compactRow({ role: 'Builder', provider: 'unknown', modelId: null, displayName: 'unknown' }),
+    compactRow({ role: 'P', provider: ' NULL ', modelId: 'Undefined', displayName: '   ' }),
+    compactRow({ role: 'M', provider: 'UNKNOWN', modelId: 'm1', displayName: null }),
+    compactRow({ role: 'W', decision: 'waiting until unknown', why: '' }),
+    compactRow({ role: 'F', decision: 'waiting until unknown', why: 'Real reason' }),
+    compactRow({ role: 'B', decision: '   ', why: '' }),
+    compactRow({ role: 'S', decision: 'STALE' }),
+    compactRow({ role: 'H', decision: 'MANUAL_HANDOFF' }),
+  ] as never })
+  expect(text).not.toMatch(/unknown|null|undefined/i)
+  expect(text).toContain('Builder | not assigned | routed')
+  expect(text).toContain('P | not assigned | routed')
+  expect(text).toContain('M | m1 | routed')
+  expect(text).toContain('W | GPT A (codex) | No information')
+  expect(text).toContain('F | GPT A (codex) | Real reason')
+  expect(text).toContain('B | GPT A (codex) | No information')
+  expect(text).toContain('S | GPT A (codex) | stale')
+  expect(text).toContain('H | GPT A (codex) | manual_handoff')
+})
+test('M17 columns: pipes and control characters in cell text never add a column or a line', () => {
+  const text = planTable({ fingerprint: 'm17', rows: [
+    compactRow({ role: 'Wait', decision: 'WAIT', waitUntil: null, why: 'quota | blocked' }),
+    compactRow({ role: 'Ro|le\u0007', displayName: 'Mo|del\u001b[31m', provider: 'co|dex', cell: { id: 'c', name: 'Ce|ll' } }),
+  ] as never })
+  const rows = text.split('\n').filter(line => line.startsWith('  '))
+  expect(rows).toHaveLength(2)
+  for (const line of rows) expect(line.split(' | ')).toHaveLength(3)
+  expect(rows).toContain('  Wait | GPT A (codex) | waiting: quota blocked')
+  expect(rows).toContain('  Ro le | Mo del [31m (co dex) | routed')
+  expect(text.split('\n')).toHaveLength(6)
+  expect(text).not.toMatch(/[\u0000-\u0009\u000b-\u001f]/)
+})
+test('M17 reason placeholders: an absent reason is never echoed, a normal one is shown unchanged', () => {
+  const rows = [
+    compactRow({ role: 'E1', decision: '', why: 'unknown' }),
+    compactRow({ role: 'E2', decision: 'WAIT', why: 'Waiting until unknown' }),
+    compactRow({ role: 'E3', decision: '', why: 'waiting until unknown' }),
+    compactRow({ role: 'E4', decision: 'WAIT', why: '     ' }),
+    compactRow({ role: 'E5', decision: 'WAIT', why: 'N/A' }),
+    compactRow({ role: 'E6', decision: 'WAIT', why: ' None ' }),
+    compactRow({ role: 'E7', decision: 'WAIT', why: 'quota reset pending' }),
+    compactRow({ role: 'E8', decision: '', why: 'Real reason' }),
+  ]
+  const lines = planTable({ fingerprint: 'm17', rows } as never).split('\n').filter(line => line.startsWith('  '))
+  expect(lines).toEqual([
+    '  E1 | GPT A (codex) | No information',
+    '  E2 | GPT A (codex) | waiting: No information',
+    '  E3 | GPT A (codex) | No information',
+    '  E4 | GPT A (codex) | waiting: No information',
+    '  E5 | GPT A (codex) | waiting: No information',
+    '  E6 | GPT A (codex) | waiting: No information',
+    '  E7 | GPT A (codex) | waiting: quota reset pending',
+    '  E8 | GPT A (codex) | Real reason',
+  ])
+})
+test('M17 header: the orchestrator model is cleaned and a placeholder falls back to the session model', () => {
+  const rows = [compactRow({ role: 'A' })] as never
+  const clean = planTable({ fingerprint: 'm17', rows, orchestrator: { role: 'o', model: 'Opus\n5.5 | x', permission: 'default' } })
+  expect(clean.split('\n')).toHaveLength(4)
+  expect(clean.split('\n')[0]).toBe('Master Orchestrator (Opus 5.5 x)')
+  for (const model of ['unknown', '  ', 'NULL', '\n'])
+    expect(planTable({ fingerprint: 'm17', rows, orchestrator: { role: 'o', model, permission: 'default' } }).split('\n')[0]).toBe('Master Orchestrator (session model)')
+})
+test('M17 reason cut counts code points and never leaves a lone surrogate', () => {
+  const why = `${'x'.repeat(56)}\u{1F600}${'x'.repeat(10)}`
+  const text = planTable({ fingerprint: 'm17', rows: [compactRow({ role: 'E', decision: 'WAIT', why })] as never })
+  expect(text).not.toMatch(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/)
+  expect(text).toContain(`waiting: ${'x'.repeat(56)}\u{1F600}...`)
+  expect(planTable({ fingerprint: 'm17', rows: [compactRow({ role: 'E', decision: 'WAIT', why: `${'x'.repeat(156)}\u{1F600}${'x'.repeat(10)}` })] as never }, 160)).toContain(`waiting: ${'x'.repeat(156)}\u{1F600}...`)
+})
+test('M17 rule 3 keeps grouping: lead before worker, routed and not independent forms', () => {
+  const cell = { id: 'build', name: 'Build' }
+  const text = planTable({ fingerprint: 'm17', rows: [
+    compactRow({ cell, seatKind: 'worker', role: 'Worker' }),
+    compactRow({ cell, seatKind: 'lead', role: 'Lead', independence: 'builder-provider' }),
+  ] as never })
+  expect(text.split('\n').slice(2)).toEqual(['Build', '  Lead | GPT A (codex) | routed (not independent)', '  Worker | GPT A (codex) | routed'])
+})
+test('M17 rule 5: malformed and empty sources never throw and leave the panel unavailable', async ($, on) => {
+  const w = t6World(on, () => ok('{not json'))
+  await $.prompt.submit({ text: 'hello' })
+  expect(w.prompts[0].context).toEqual([planTableContext])
+  expect(() => planTable({ fingerprint: 'x', rows: [] } as never)).not.toThrow()
+  expect(planTable({ fingerprint: 'x', rows: [] } as never)).not.toMatch(/unknown/i)
 })
 for (const [name, response] of [['failure', ok('', 1)], ['empty rows', ok({ status: 'ok', rows: [], fingerprint: 'x' })], ['timeout', { exitCode: null, stdout: '', stderr: '', timedOut: true }]] as const) test(`T6: plan ${name} preserves reminder`, async ($, on) => {
   const w = t6World(on, () => response)
@@ -1200,13 +1748,14 @@ test('explicit opus survives active Claude pacing redirect', async ($, on) => {
 })
 
 test('agent-own launch records the model from the launched agent definition', async ($, on) => {
-  const w = world(on)
+  const w = world(on, { decision: 'ROUTED', provider: 'codex', targetAgent: null, targetModel: 'gpt-new' })
   on('env.get', (_, e) => ({ value: e.name === 'HOME' ? '/home/u' : undefined }))
   on('fs.read', (_, e) => {
     if (e.path === '/home/u/.claude/agents/team-builder-codex.md') return { value: '---\nname: team-builder-codex\nmodel: haiku\n---\nRun `codex exec -m gpt-new`.\n' }
     throw new Error('not found')
   })
-  await $.tool.call({ ...agent('[no-redirect]'), subagent_type: 'team-builder-codex' })
+  await $.tool.call({ ...agent(), subagent_type: 'team-builder-codex' })
+  expect(w.calls[0]).toMatchObject({ subagent_type: 'team-builder-codex' })
   expect(w.processes.find(p => (p.argv as string[])[2] === 'record-launch')).toMatchObject({ argv: expect.arrayContaining(['--model', 'gpt-new']) })
 })
 
@@ -1225,7 +1774,7 @@ test('a project-local agent definition is read before the user one', async ($, o
   })
   await $.session.start({ cwd: '/tmp/project', surface: null, isInteractive: false })
   await $.tool.call({ ...agent(), subagent_type: 'team-builder-codex' })
-  expect(w.calls[0]).toMatchObject({ subagent_type: 'kairo-codex', prompt: 'kairo-model: gpt-6-astra\nbuild it' })
+  expect(w.calls[0]).toMatchObject({ subagent_type: 'kairo-codex', prompt: expect.stringMatching(/^kairo\-model: gpt\-6\-astra\nKairo-Execution-Id: [A-Za-z0-9-]{8,64}\nbuild it$/) })
 })
 
 test('an unreadable Codex agent definition never implies model compatibility', async ($, on) => {
@@ -1235,17 +1784,17 @@ test('an unreadable Codex agent definition never implies model compatibility', a
 })
 
 test('a codex exec command continued over lines still yields the worker model, never the frontmatter model', async ($, on) => {
-  const w = world(on)
+  const w = world(on, { decision: 'ROUTED', provider: 'codex', targetAgent: null, targetModel: 'gpt-6.1-sol' })
   on('env.get', (_, e) => ({ value: e.name === 'HOME' ? '/home/u' : undefined }))
   on('fs.read', (_, e) => {
     if (e.path === '/home/u/.claude/agents/team-builder-codex.md') return { value: '---\nname: team-builder-codex\nmodel: haiku\n---\nRun:\ncodex exec \\\n  -m gpt-6.1-sol \\\n  -\n' }
     if (e.path === '/home/u/.claude/agents/team-researcher-codex.md') return { value: '---\nname: team-researcher-codex\nmodel: haiku\n---\nNo worker here.\n' }
     throw new Error('not found')
   })
-  await $.tool.call({ ...agent('[no-redirect]'), subagent_type: 'team-builder-codex' })
-  await $.tool.call({ ...agent('[no-redirect]'), subagent_type: 'team-researcher-codex' })
-  const launches = w.processes.filter(p => (p.argv as string[])[2] === 'record-launch').map(p => (p.argv as string[]).at(-1))
-  expect(launches).toEqual(['gpt-6.1-sol', 'agent-own'])
+  await $.tool.call({ ...agent(), subagent_type: 'team-builder-codex' })
+  await $.tool.call({ ...agent(), subagent_type: 'team-researcher-codex' })
+  // Only the agent whose definition yields the route's model stays in place; the other needs the transport wrapper.
+  expect(w.calls.map(c => c.subagent_type)).toEqual(['team-builder-codex', 'kairo-codex'])
 })
 
 const MSGS = [{ role: 'user', text: 'hi', toolUses: [] }]
@@ -1554,7 +2103,7 @@ for (const role of ['Backend Builder', 'Frontend Builder', 'Builder', 'Refactore
       expect(w.calls[0].model).toBe('sonnet');
       expect(w.toasts).toEqual([expect.stringContaining('demanding price band')]);
       expect(w.processes.find(p => (p.argv as string[])[2] === 'record-launch')).toMatchObject({
-        argv: ['kairo', 'team', 'record-launch', '--agent', 'team-builder', '--adapter', 'claude', '--model', 'sonnet'] });
+        argv: ['kairo', 'team', 'record-launch', '--agent', 'team-builder', '--adapter', 'claude', '--model', 'sonnet', '--track-identity', '--dispatched-alias', 'sonnet', '--execution-id', expect.any(String)] });
     });
   }
 }
@@ -1601,13 +2150,13 @@ test('explicit alias model on a Claude agent is unchanged', async ($, on) => {
   expect(w.calls[0].model).toBe('sonnet')
 })
 
-for (const state of ['not_git', 'no_team', 'suggested', 'stale']) test(`onboarding ${state} asks only on the first prompt and resets at session start`, async ($, on) => {
+for (const state of ['not_git', 'no_team', 'default_team', 'suggested', 'stale']) test(`onboarding ${state} asks only on the first prompt and resets at session start`, async ($, on) => {
   const ask = `Ask the user about ${state} before other work.`
   const w = hookWorld(on, { onboarding: () => ok({ ok: true, state, ask }), verdict: () => ok([]), pacing: () => ok(null) })
   await $.session.start({ cwd: '/tmp/project' })
   await $.prompt.submit({ text: 'start', context: ['existing'] })
   expect(w.prompts[0].context).toEqual(['existing', ask])
-  expect(w.processes.find(p => (p.argv as string[])[2] === 'onboarding')).toMatchObject({ argv: ['kairo', 'team', 'onboarding', '--json', '--cwd', '/tmp/project'], init: { timeoutMs: 2000 } })
+  expect(w.processes.find(p => (p.argv as string[])[2] === 'onboarding')).toMatchObject({ argv: ['kairo', 'team', 'onboarding', '--json', '--record-ask', '--cwd', '/tmp/project'], init: { timeoutMs: 2000 } })
   await $.prompt.submit({ text: 'no, continue' })
   expect(w.prompts[1].context).toEqual([planTableContext])
   expect(w.processes.filter(p => (p.argv as string[])[2] === 'onboarding')).toHaveLength(1)
@@ -1663,4 +2212,1386 @@ test('T9: pane and context show orchestrator, cells, leads before workers and Ot
     expect(text).toContain('GPT A (codex) | routed')
   }
   expect((w.prompts[0].context as string[]).join('\n')).toContain('Inline steps run as Orchestrator (session model); delegated steps must use these rows.')
+})
+
+test('trace records routed metadata without prompt and without extra routing calls', async ($, on) => {
+  const traces: string[][] = [], calls: string[][] = []
+  on('process.run', (_, e) => {
+    const argv = e.argv as string[]; calls.push(argv)
+    if (argv[2] === 'record-trace') traces.push(argv)
+    const stdout = argv[2] === 'check-agent' ? '{"allowed":true}' : argv[2] === 'route' ? JSON.stringify({ decision: 'ROUTED', provider: 'claude', targetAgent: 'team-builder', targetModel: 'sonnet', why: 'selected', strategyFingerprint: 'strategy-1', admission: { candidates: [{ provider: 'claude', modelId: 'sonnet' }, { provider: 'codex', modelId: 'gpt-a' }] }, rejections: [{ provider: 'codex', model: 'gpt-a', reason: 'quota' }] }) : argv[2] === 'detect-exhaustion' ? 'null' : ''
+    return { value: { exitCode: 0, stdout, stderr: '', timedOut: false } }
+  })
+  on('ui.toast', () => ({ value: undefined }))
+  on('tool.call', () => ({ result: {} }))
+  await $.tool.call(agent('PRIVATE PROMPT'))
+  expect(traces).toHaveLength(2)
+  expect(JSON.stringify(traces)).not.toContain('PRIVATE PROMPT')
+  expect(JSON.parse(traces[0][4])).toMatchObject({ routingDecision: { kind: 'valid' }, selectionReason: 'selected', effectiveLaunch: { evidence: 'requested' } })
+  const payload = JSON.parse(traces[0][4])
+  expect(payload).toMatchObject({ candidates: [{ provider: 'claude', model: 'sonnet' }, { provider: 'codex', model: 'gpt-a' }], rejectionReasons: [{ provider: 'codex', model: 'gpt-a', reason: 'quota' }], selectionReason: 'selected', strategyFingerprint: 'strategy-1' })
+  console.log('KAIRO_TRACE_PAYLOAD=' + JSON.stringify(payload))
+  expect(payload.effectiveLaunch).not.toHaveProperty('confirmed')
+  expect(calls.filter(a => a[2] === 'route')).toHaveLength(1)
+  expect(calls.filter(a => a[2] === 'pacing')).toHaveLength(0)
+})
+
+for (const [scenario, expectedKind] of [['exit', 'absent'], ['blocked', 'invalid'], ['marker', 'invalid'], ['denied', 'denied']] as const) test(`trace observes ${scenario} without changing launch behavior`, async ($, on) => {
+  const traces: any[] = [], calls: any[] = []
+  on('process.run', (_, e) => {
+    const argv = e.argv as string[], command = argv[2]
+    if (command === 'record-trace') traces.push(JSON.parse(argv[4]))
+    const stdout = command === 'check-agent' ? JSON.stringify(scenario === 'denied' ? { allowed: false, reason: 'Denied' } : { allowed: true }) : command === 'route' ? JSON.stringify({ decision: 'BLOCKED', why: 'blocked reason' }) : command === 'detect-exhaustion' ? 'null' : ''
+    return { value: { exitCode: command === 'route' && scenario === 'exit' ? 1 : 0, stdout, stderr: '', timedOut: false } }
+  })
+  on('ui.toast', () => ({ value: undefined }))
+  on('tool.call', (_, e) => { const { tool_use_id, ...input } = e; calls.push(input); return { result: {} } })
+  const input = agent(scenario === 'marker' ? '[no-redirect]' : 'build it')
+  const result = await $.tool.call(input)
+  expect(traces[0].routingDecision.kind).toBe(expectedKind)
+  expect(traces[0].effectiveLaunch).not.toHaveProperty('confirmed')
+  if (scenario === 'exit' || scenario === 'denied') expect(traces[0].effectiveLaunch.evidence).toBe('unknown')
+  if (scenario === 'denied') { expect(result.deny).toBe('Denied'); expect(calls).toEqual([]) }
+  else expect(calls).toEqual([input])
+  if (scenario === 'blocked' || scenario === 'marker') expect(traces[0].routingDecision).toMatchObject({ code: 'BLOCKED', reason: 'blocked reason' })
+  if (scenario !== 'denied') expect(traces[0].override).toBe(false)
+  if (scenario === 'exit') expect(traces[0].routingDecision.reason).toContain('route exited')
+})
+
+
+test('trace failures warn once and preserve both launched inputs', async ($, on) => {
+  const calls: any[] = [], toasts: string[] = []
+  let failing = true, traceCalls = 0
+  on('process.run', (_, e) => {
+    const command = (e.argv as string[])[2]
+    if (command === 'record-trace') traceCalls++
+    const stdout = command === 'check-agent' ? '{"allowed":true}' : command === 'route' ? JSON.stringify({ decision: 'ROUTED', provider: 'claude', targetAgent: 'team-builder', targetModel: 'sonnet' }) : command === 'detect-exhaustion' ? 'null' : ''
+    return { value: { exitCode: command === 'record-trace' && failing ? 1 : 0, stdout, stderr: '', timedOut: false } }
+  })
+  on('ui.toast', (_, e) => { toasts.push(e.text); return { value: undefined } })
+  on('tool.call', (_, e) => { const { tool_use_id, ...input } = e; calls.push(input); return { result: {} } })
+  await $.tool.call(agent('first'))
+  await $.tool.call(agent('second'))
+  expect(toasts.filter(text => text.includes('trace recording failed'))).toHaveLength(1)
+  await $.tool.call(agent('third'))
+  await $.tool.call(agent('fourth'))
+  await $.tool.call(agent('fifth'))
+  expect(toasts.filter(text => text.includes('trace recording failed'))).toEqual(['kairo-router: trace recording failed (1 failures this session)', 'kairo-router: trace recording failed (5 failures this session)'])
+  failing = false
+  await $.tool.call(agent('first'))
+  await $.tool.call(agent('second'))
+  expect(traceCalls).toBe(14)
+  expect(toasts).toHaveLength(2)
+  expect(calls).toHaveLength(7)
+  expect(calls.slice(0, 2)).toEqual(calls.slice(5))
+})
+
+for (const [label, malformed] of [
+  ['string candidates', { admission: { candidates: 'invalid' } }],
+  ['null candidate', { admission: { candidates: [null] } }],
+  ['numeric rejections', { rejections: 42 }],
+] as const) test(`malformed trace metadata preserves routed launch: ${label}`, async ($, on) => {
+  const route = { decision: 'ROUTED', provider: 'claude', targetAgent: 'team-builder', targetModel: 'sonnet' }
+  const w = world(on, { ...route, ...malformed })
+  await $.tool.call(agent())
+  await $.tool.call(agent())
+  expect(w.calls).toEqual([{ ...agent(), model: 'sonnet' }, { ...agent(), model: 'sonnet' }])
+  expect(w.toasts.filter(text => text.includes('trace recording failed')).length).toBeLessThanOrEqual(1)
+})
+
+// Model identity: the alias sent never proves a version; only the subagent's own assistant messages do.
+const HAIKU_45 = 'claude-haiku-4-5-20251001'
+const transcriptOf = (...models: string[]) => models.map(model => JSON.stringify({ type: 'assistant', message: { role: 'assistant', model, content: [] } })).join('\n')
+  + '\n' + JSON.stringify({ type: 'system', subtype: 'api_request', message: { model: 'claude-opus-5-5' } })
+function identityWorld(on: On, opts: { provider?: string, agentName?: string, targetAgent?: string, targetModel?: string, transcript?: string | Error, toolResult?: unknown, traceFails?: boolean, beforeResult?: ($: any) => Promise<void>, routes?: Array<{ provider: string, targetAgent: string, targetModel: string }>, exhaustFirst?: boolean } = {}) {
+  let routeCalls = 0, detections = 0
+  const traces: Array<Record<string, any>> = [], processes: string[][] = [], reads: string[] = []
+  const provider = opts.provider ?? 'claude'
+  on('process.run', (_, e) => {
+    const argv = e.argv as string[]
+    if (argv[2] === 'record-trace') { traces.push(JSON.parse(argv[4])); return { value: { exitCode: opts.traceFails ? 1 : 0, stdout: '', stderr: '', timedOut: false } } }
+    processes.push(argv)
+    const picked = argv[2] === 'route' ? opts.routes?.[Math.min(routeCalls++, opts.routes.length - 1)] : undefined
+    const stdout = argv[2] === 'check-agent' ? '{"allowed":true}' : argv[2] === 'detect-exhaustion' ? (opts.exhaustFirst && detections++ === 0 ? '{"provider":"codex","reason":"limit"}' : 'null')
+      : argv[2] === 'route' ? JSON.stringify({ decision: 'ROUTED', role: 'Explorer', provider: picked?.provider ?? provider, targetAgent: picked?.targetAgent ?? opts.targetAgent ?? 'team-explorer', targetModel: picked?.targetModel ?? opts.targetModel ?? HAIKU_45 }) : ''
+    return { value: { exitCode: 0, stdout, stderr: '', timedOut: false } }
+  })
+  on('fs.read', (_, e) => {
+    reads.push(e.path)
+    if (e.path.endsWith('.jsonl')) { if (opts.transcript instanceof Error) throw opts.transcript; return { value: opts.transcript ?? '' } }
+    throw new Error('not found')
+  })
+  on('ui.toast', () => ({ value: undefined }))
+  on('classic.SubagentStop', () => ({}))
+  return { traces, processes, reads }
+}
+const explorer = { tool: 'Agent', subagent_type: 'team-explorer', description: 'map', prompt: 'map it' } as const
+const afterStop = () => new Promise(resolve => setTimeout(resolve, 20))
+const stop = (id: string, type = 'team-explorer') => ({ stop_hook_active: false, agent_id: id, agent_transcript_path: `/t/${id}.jsonl`, agent_type: type })
+const outcomeArgv = (w: { processes: string[][] }) => w.processes.find(p => p[2] === 'record-outcome')!
+
+test('background Claude launch: alias recorded at launch, observed Haiku 5.5 recorded at stop, one launch trace row', async ($, on) => {
+  const w = identityWorld(on, { transcript: transcriptOf('claude-haiku-5-5', 'claude-haiku-5-5') })
+  on('tool.call', () => ({ result: { content: [{ type: 'text', text: 'Async agent launched successfully.\nagentId: b1\nThe agent is working in the background.' }] } }))
+  await $.tool.call({ ...explorer, run_in_background: true })
+  const launch = w.processes.find(p => p[2] === 'record-launch')!
+  expect(launch).toEqual(expect.arrayContaining(['--model', HAIKU_45, '--track-identity', '--dispatched-alias', 'haiku']))
+  expect(w.traces.filter(t => t.source === 'hook')).toHaveLength(1)
+  await $.classic.SubagentStop(stop('b1'))
+  await afterStop()
+  const observation = w.traces.find(t => t.source === 'observation')!
+  expect(observation).toMatchObject({ traceId: w.traces[0].traceId, observedProvider: 'claude', observedModels: ['claude-haiku-5-5'], selectedModel: HAIKU_45 })
+  expect(w.traces.filter(t => t.source === 'hook')).toHaveLength(1)
+  expect(outcomeArgv(w)).toEqual(expect.arrayContaining(['--track-identity', '--dispatched-alias', 'haiku', '--observed-model', 'claude-haiku-5-5']))
+})
+
+test('foreground Claude launch finds its transcript through the agent id in the result', async ($, on) => {
+  const w = identityWorld(on, { transcript: transcriptOf('claude-haiku-5-5') })
+  on('tool.call', async () => {
+    await $.classic.SubagentStop(stop('f1'))
+    return { result: { content: [{ type: 'text', text: 'mapped\nagentId: f1 (for resuming to continue this agent\'s work if needed)' }] } }
+  })
+  await $.tool.call(explorer)
+  await afterStop()
+  expect(w.traces.map(t => t.source)).toEqual(['hook', 'observation', 'outcome'])
+  expect(w.traces[1].observedModels).toEqual(['claude-haiku-5-5'])
+  expect(outcomeArgv(w)).toEqual(expect.arrayContaining(['--observed-model', 'claude-haiku-5-5', '--dispatched-alias', 'haiku']))
+})
+
+test('a Codex-backed agent has a Claude transport transcript that is never reported as its model', async ($, on) => {
+  const w = identityWorld(on, { provider: 'codex', targetAgent: 'team-builder-codex', targetModel: 'gpt-6.1-sol', transcript: transcriptOf('claude-haiku-5-5') })
+  on('tool.call', () => ({ result: { content: [{ type: 'text', text: 'Async agent launched successfully.\nagentId: c1\nThe agent is working in the background.' }] } }))
+  await $.tool.call({ ...explorer, subagent_type: 'team-builder', run_in_background: true })
+  await $.classic.SubagentStop(stop('c1', 'team-builder-codex'))
+  await afterStop()
+  expect(w.reads.filter(path => path.endsWith('.jsonl'))).toEqual([])
+  expect(w.traces.map(t => t.source)).toEqual(['hook', 'outcome'])
+  const outcome = outcomeArgv(w)
+  expect(outcome).toContain('--track-identity'); expect(outcome).not.toContain('--observed-model'); expect(outcome).not.toContain('--dispatched-alias')
+})
+
+test('an unreadable transcript leaves the identity unverified and changes nothing else', async ($, on) => {
+  const w = identityWorld(on, { transcript: new Error('gone'), traceFails: true })
+  const finished = { content: [{ type: 'text', text: 'ok\nagentId: u1' }] }
+  on('tool.call', async () => { await $.classic.SubagentStop(stop('u1')); return { result: finished } })
+  const result = await $.tool.call(explorer)
+  await afterStop()
+  expect(result.result).toEqual(finished); expect(result.deny).toBeUndefined()
+  expect(w.traces.map(t => t.source)).toEqual(['hook', 'observation', 'outcome'])
+  expect(w.traces[1]).toMatchObject({ identityStatus: 'unverified', identityReason: 'unreadable', traceId: w.traces[0].traceId })
+  expect(w.traces[1]).not.toHaveProperty('observedModels')
+  expect(JSON.stringify(w.traces[1])).not.toContain('gone'); expect(JSON.stringify(w.traces[1])).not.toContain('/t/u1.jsonl')
+  const outcome = outcomeArgv(w)
+  expect(outcome).toContain('--track-identity'); expect(outcome).not.toContain('--observed-model')
+})
+
+test('a result without an agent id is never matched to a transcript', async ($, on) => {
+  const w = identityWorld(on, { transcript: transcriptOf('claude-haiku-5-5') })
+  on('tool.call', async () => { await $.classic.SubagentStop(stop('n1')); return { result: { content: [{ type: 'text', text: 'ok' }] } } })
+  await $.tool.call(explorer)
+  await afterStop()
+  expect(w.reads.filter(path => path.endsWith('.jsonl'))).toEqual([])
+  expect(outcomeArgv(w)).not.toContain('--observed-model')
+})
+
+const trailer = (id: string) => `agentId: ${id} (for resuming to continue this agent's work if needed)`
+test('a subagent quoting another finished agent id before the host trailer observes the real agent', async ($, on) => {
+  const w = identityWorld(on, { transcript: transcriptOf('claude-haiku-5-5') })
+  on('tool.call', async () => {
+    await $.classic.SubagentStop(stop('other-1')); await $.classic.SubagentStop(stop('real-1'))
+    return { result: { content: [{ type: 'text', text: 'The earlier run said:\nagentId: other-1\nand then I finished.' }, { type: 'text', text: trailer('real-1') }] } }
+  })
+  await $.tool.call(explorer)
+  await afterStop()
+  expect(w.reads.filter(path => path.endsWith('.jsonl'))).toEqual(['/t/real-1.jsonl'])
+  expect(w.traces.map(t => t.source)).toEqual(['hook', 'observation', 'outcome'])
+})
+
+test('an agent id quoted in the output with no host trailer stays unverified', async ($, on) => {
+  const w = identityWorld(on, { transcript: transcriptOf('claude-haiku-5-5') })
+  on('tool.call', async () => {
+    await $.classic.SubagentStop(stop('other-1'))
+    return { result: { content: [{ type: 'text', text: 'Quoting a log:\nagentId: other-1 (a different run)\nend of my report.' }] } }
+  })
+  await $.tool.call(explorer)
+  await afterStop()
+  expect(w.reads.filter(path => path.endsWith('.jsonl'))).toEqual([])
+  expect(w.traces.map(t => t.source)).toEqual(['hook', 'outcome'])
+  expect(outcomeArgv(w)).not.toContain('--observed-model')
+})
+
+test('a long transcript passes a bounded, deduplicated model list in argv and payload', async ($, on) => {
+  const many = [...Array.from({ length: 300 }, () => HAIKU_45), ...Array.from({ length: 40 }, (_, i) => `claude-haiku-5-${i}`), ...Array.from({ length: 5 }, () => 'claude-haiku-5-5')]
+  const w = identityWorld(on, { transcript: transcriptOf(...many) })
+  on('tool.call', async () => { await $.classic.SubagentStop(stop('m1')); return { result: { content: [{ type: 'text', text: trailer('m1') }] } } })
+  await $.tool.call(explorer)
+  await afterStop()
+  const argv = outcomeArgv(w)
+  const ids = argv[argv.indexOf('--observed-model') + 1].split(',')
+  expect(ids.length).toBeLessThanOrEqual(8); expect(new Set(ids).size).toBe(ids.length)
+  expect(ids.slice(0, 2)).toEqual([HAIKU_45, 'claude-haiku-5-5'])
+  expect(w.traces[1].observedModels).toEqual(ids)
+})
+
+test('a provider handover writes one trace id per launch and the observation carries the id of the launch it observes', async ($, on) => {
+  const w = identityWorld(on, {
+    exhaustFirst: true, transcript: transcriptOf('claude-haiku-5-5'),
+    routes: [{ provider: 'codex', targetAgent: 'team-explorer-codex', targetModel: 'gpt-a' }, { provider: 'claude', targetAgent: 'team-explorer', targetModel: HAIKU_45 }],
+  })
+  let calls = 0
+  on('tool.call', () => (calls++ === 0
+    ? { result: { content: [{ type: 'text', text: 'usage limit reached' }] } }
+    : { result: { content: [{ type: 'text', text: 'Async agent launched successfully.\nagentId: h2\nThe agent is working in the background.' }] } }))
+  await $.tool.call(explorer)
+  await $.classic.SubagentStop(stop('h2'))
+  await afterStop()
+  const hooks = w.traces.filter(t => t.source === 'hook'), observation = w.traces.find(t => t.source === 'observation')!
+  expect(hooks).toHaveLength(2)
+  expect(hooks[0].traceId).not.toBe(hooks[1].traceId)
+  expect(observation.traceId).toBe(hooks[1].traceId)
+  const launches = w.processes.filter(p => p[2] === 'record-launch')
+  const outcomes = w.processes.filter(p => p[2] === 'record-outcome')
+  for (let i = 0; i < 2; i++) {
+    expect(hooks[i].executionId).toBe(hooks[i].traceId)
+    expect(launches[i][launches[i].indexOf('--execution-id') + 1]).toBe(hooks[i].executionId)
+    expect(outcomes[i][outcomes[i].indexOf('--execution-id') + 1]).toBe(hooks[i].executionId)
+  }
+  expect(observation.executionId).toBe(hooks[1].executionId)
+})
+
+for (const marker of ['', '\nKairo-Task-Id: task-1', '\nKairo-Task-Id: bad/id', '\nKairo-Task-Id: --foo', '\nKairo-Task-Id: task-1\nKairo-Task-Id: task-2']) test(`C6 marker is observability only: ${marker || 'absent'}`, async ($, on) => {
+  const w = identityWorld(on, { traceFails: true })
+  const launched: any[] = []
+  on('tool.call', (_, e) => { const { tool_use_id, ...input } = e; launched.push(input); return { result: { content: [{ type: 'text', text: 'unchanged result' }] } } })
+  const input = { ...explorer, prompt: explorer.prompt + marker }
+  const result = await $.tool.call(input)
+  await afterStop()
+  expect(result.deny).toBeUndefined()
+  expect(launched).toEqual([{ ...input, model: 'haiku', description: `Explorer · ${HAIKU_45} (claude) — map` }])
+  const launch = w.processes.find(p => p[2] === 'record-launch')!, outcome = outcomeArgv(w)
+  const id = launch[launch.indexOf('--execution-id') + 1]
+  expect(id).toBe(w.traces[0].traceId)
+  expect(w.traces[0].executionId).toBe(id)
+  expect(outcome[outcome.indexOf('--execution-id') + 1]).toBe(id)
+  const taskId = marker.includes('task-2') ? 'invalid:multiple-task-markers' : marker ? marker.split(': ')[1] : undefined
+  expect(w.traces[0].taskId).toBe(taskId)
+  if (taskId) {
+    expect(launch).toContain(`--task-id=${taskId}`)
+    expect(outcome).toContain(`--task-id=${taskId}`)
+  } else expect(launch).not.toContain('--task-id')
+  expect(w.processes.filter(p => p[2] === 'route')).toHaveLength(1)
+})
+
+
+for (const name of ['team-builder', 'team-verifier']) for (const background of [false, true]) test(`R2a undefined route traces ${name}, background=${background}, without accounting`, async ($, on) => {
+  const traces: any[] = [], commands: string[] = [], launched: any[] = []
+  on('process.run', (_, e) => {
+    const argv = e.argv as string[]; commands.push(argv[2])
+    if (argv[2] === 'record-trace') traces.push(JSON.parse(argv[4]))
+    return { value: { exitCode: 0, stdout: argv[2] === 'check-agent' ? '{"allowed":true}' : '{"decision":"BLOCKED","why":"blocked"}', stderr: '', timedOut: false } }
+  })
+  on('ui.toast', () => ({ value: undefined }))
+  on('classic.SubagentStop', () => ({}))
+  on('tool.call', (_, e) => { const { tool_use_id, ...input } = e; launched.push(input); return { result: background ? { status: 'async_launched', agentId: 'r2-background' } : { exitCode: 3 } } })
+  const input = { ...agent(), subagent_type: name, run_in_background: background }
+  const result = await $.tool.call(input)
+  expect(result.deny).toBeUndefined(); expect(launched).toEqual([input])
+  if (background) {
+    expect(traces.filter(t => t.source === 'outcome')).toHaveLength(0)
+    await $.classic.SubagentStop(stop('r2-background'))
+    await $.classic.SubagentStop(stop('r2-background'))
+    await afterStop()
+  }
+  const outcomes = traces.filter(t => t.source === 'outcome')
+  expect(outcomes).toHaveLength(1)
+  expect(outcomes[0]).toMatchObject({ executionId: traces[0].executionId, outcome: background ? 'stopped' : 'failed' })
+  expect(traces.some(t => t.outcome === 'completed')).toBe(false)
+  expect(commands.filter(c => c === 'record-launch' || c === 'record-outcome')).toEqual([])
+})
+
+test('R2a wrapper marker and handover parent follow launch identity; background means stopped', async ($, on) => {
+  const w = handoverWorld(on, { initialRoute: { decision: 'ROUTED', provider: 'codex', targetModel: 'first' }, reroute: { decision: 'ROUTED', provider: 'gemini', targetModel: 'second' }, second: { status: 'async_launched', agentId: 'r2-handover' } })
+  on('classic.SubagentStop', () => ({}))
+  await $.tool.call(agent())
+  const hooks = w.traces.filter(t => t.source === 'hook')
+  expect(hooks).toHaveLength(2)
+  expect(hooks[1].parentExecutionId).toBe(hooks[0].executionId)
+  for (let i = 0; i < 2; i++) expect(w.calls[i].prompt).toBe(`kairo-model: ${i ? 'second' : 'first'}\nKairo-Execution-Id: ${hooks[i].executionId}\n${i ? 'Previous codex provider stopped on quota. Continue from the current working tree state; do not redo finished work.\n\n' : ''}build it`)
+  await $.classic.SubagentStop(stop('r2-handover')); await afterStop()
+  expect(w.traces.filter(t => t.source === 'outcome').map(t => t.outcome)).toEqual(['exhausted', 'stopped'])
+  expect(w.traces.filter(t => t.source === 'outcome')[1].parentExecutionId).toBe(hooks[0].executionId)
+  expect(w.processes.filter(p => (p.argv as string[])[2] === 'record-outcome').map(p => (p.argv as string[])[(p.argv as string[]).indexOf('--status') + 1])).toEqual(['exhausted', 'completed'])
+})
+
+
+for (const [result, outcome] of [[{}, 'unknown'], [{ exitCode: 0 }, 'completed'], [{ exitCode: 7 }, 'failed'], [{ isError: true }, 'failed']] as const) test(`R2a foreground outcome survives unavailable detector: ${outcome}`, async ($, on) => {
+  const w = handoverWorld(on, { first: result, detectionFailure: 'throw' })
+  const returned = await $.tool.call(agent())
+  expect(returned.result).toEqual(result)
+  const outcomes = w.traces.filter(t => t.source === 'outcome')
+  expect(outcomes).toHaveLength(1)
+  expect(outcomes[0]).toMatchObject({ outcome, executionId: w.traces[0].executionId })
+  expect(w.processes.filter(p => (p.argv as string[])[2] === 'record-outcome')).toHaveLength(0)
+  expect(w.calls).toHaveLength(1)
+})
+
+
+test('R2a text-only result is unknown in trace but keeps completed ledger status', async ($, on) => {
+  const original = { content: [{ type: 'text', text: 'Build completed.' }] }
+  const w = handoverWorld(on, { first: original })
+  const returned = await $.tool.call(agent())
+  await afterStop()
+  expect(returned.result).toEqual(original)
+  expect(w.processes.find(p => (p.argv as string[])[2] === 'record-outcome')).toMatchObject({ argv: ['kairo', 'team', 'record-outcome', '--agent', 'team-builder-codex', '--adapter', 'codex', '--model', 'gpt-a', '--status', 'completed', '--track-identity', '--execution-id', expect.any(String)] })
+  const outcomes = w.traces.filter(t => t.source === 'outcome')
+  expect(outcomes).toHaveLength(1)
+  expect(outcomes[0]).toMatchObject({ outcome: 'unknown', executionId: w.traces[0].executionId })
+})
+
+for (const background of [false, true]) test(`R2a a marker without subagent type behaves exactly like no marker, background=${background}`, async ($, on) => {
+  on('session.append', { door: 'note' }, async (_, e, next) => next(e))
+  on('classic.SubagentStop', () => ({}))
+  const original = background ? { status: 'async_launched', agentId: 'r2-no-type' } : { exitCode: 0 }
+  const w = handoverWorld(on, { first: original, second: original })
+  const bare = { tool: 'Agent' as const, prompt: 'build it', model: 'opus', description: 'build', run_in_background: background }
+  const marked = { ...bare, prompt: 'build it [no-redirect]' }
+  for (const input of [bare, marked]) {
+    const returned = await $.tool.call(input)
+    expect(returned.result).toEqual(original)
+  }
+  if (background) await $.classic.SubagentStop(stop('r2-no-type'))
+  await afterStop()
+  expect(w.calls).toEqual([bare, marked])
+  expect(w.processes.filter(p => ['route', 'record-launch', 'record-outcome'].includes((p.argv as string[])[2]))).toHaveLength(0)
+  const launches = w.traces.filter(t => t.source === 'hook')
+  expect(launches).toHaveLength(2)
+  expect(launches.every(t => t.override === false && t.effectiveLaunch.evidence === 'unknown')).toBe(true)
+  const shape = (t: any) => ({ ...t, traceId: undefined, executionId: undefined })
+  expect(shape(launches[1])).toEqual(shape(launches[0]))
+})
+
+// ---- S100 C1: the admission capability and the task ride on every route read ----
+const linkedReviewer = (marker = 'task-1') => ({ tool: 'Agent', subagent_type: 'team-reviewer', description: 'review', prompt: `review it\nKairo-Task-Id: ${marker}` }) as const
+const reviewerRoute = { decision: 'ROUTED', role: 'Reviewer', provider: 'codex', targetAgent: 'team-reviewer-codex', targetModel: 'gpt-a', excludedProviders: ['claude'], taskId: 'task-1' }
+const claudeReviewerRoute = { decision: 'ROUTED', role: 'Reviewer', provider: 'claude', targetAgent: 'team-reviewer', targetModel: 'sonnet', excludedProviders: ['codex'], taskId: 'task-1' }
+
+type Scripted = Record<string, unknown> | 'timeout' | 'exit' | 'invalid'
+/** A hook world whose route replies are scripted in call order; forced-provider reads are scripted by provider. */
+function admissionWorld(on: On, script: { routes?: Scripted[], forced?: Record<string, Scripted>, results?: unknown[], exhaust?: boolean[], trace?: 'fail' | 'pending' | 'throw' } = {}) {
+  const calls: Array<Record<string, unknown>> = [], processes: string[][] = [], traces: any[] = [], toasts: string[] = []
+  const clock = mock.clock(on, { now: 1_700_000_000_000 })
+  let routeCalls = 0, detections = 0
+  const reply = (item: Scripted | undefined) => item === 'timeout' ? { exitCode: null, stdout: '', stderr: '', timedOut: true }
+    : item === 'exit' ? { exitCode: 1, stdout: '', stderr: 'boom', timedOut: false }
+    : item === 'invalid' ? { exitCode: 0, stdout: 'not json', stderr: '', timedOut: false }
+    : { exitCode: 0, stdout: JSON.stringify(item ?? { decision: 'ERROR' }), stderr: '', timedOut: false }
+  on('process.run', (_, e) => {
+    const argv = e.argv as string[]
+    if (isNegotiated(argv)) return inactiveEnvelope(argv)
+    if (argv[2] === 'record-trace') {
+      traces.push(JSON.parse(argv[4]))
+      if (script.trace === 'throw') throw new Error('trace unavailable')
+      if (script.trace === 'pending') return new Promise(() => {})
+      return { value: { exitCode: script.trace === 'fail' ? 1 : 0, stdout: '', stderr: '', timedOut: false } }
+    }
+    processes.push(argv)
+    if (argv[2] === 'check-agent') return { value: { exitCode: 0, stdout: '{"allowed":true}', stderr: '', timedOut: false } }
+    if (argv[2] === 'detect-exhaustion') return { value: { exitCode: 0, stdout: script.exhaust?.[detections++] ? JSON.stringify({ provider: argv[argv.indexOf('--adapter') + 1], reason: 'usage limit' }) : 'null', stderr: '', timedOut: false } }
+    if (argv[2] === 'route') {
+      const at = argv.indexOf('--provider')
+      const item = at >= 0 ? script.forced?.[argv[at + 1]] : script.routes?.[Math.min(routeCalls++, (script.routes?.length ?? 1) - 1)]
+      return { value: reply(item) }
+    }
+    return { value: { exitCode: 0, stdout: '', stderr: '', timedOut: false } }
+  })
+  on('ui.toast', (_, e) => { toasts.push(e.text); return { value: undefined } })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('tool.call', (_, e) => { const { tool_use_id, ...input } = e; calls.push(input); return { result: script.results?.[calls.length - 1] ?? { content: [{ type: 'text', text: 'done' }] } } })
+  const routeArgv = () => processes.filter(argv => argv[2] === 'route')
+  return { calls, processes, traces, toasts, clock, routeArgv }
+}
+const start = ($: any) => $.session.start({ cwd: '/tmp/project', surface: null, isInteractive: false })
+
+test('C1 every route read declares the admission capability and carries the task only when a marker exists', async ($, on) => {
+  const w = admissionWorld(on, { routes: [reviewerRoute] })
+  await start($)
+  await $.tool.call(linkedReviewer())
+  await $.tool.call({ ...linkedReviewer(), prompt: 'review it' })
+  expect(w.routeArgv()).toEqual([
+    ['kairo', 'team', 'route', '--agent', 'team-reviewer', '--cwd', '/tmp/project', '--json', '--host', 'claude-code', '--task-id=task-1', '--admission-contract', '1'],
+    ['kairo', 'team', 'route', '--agent', 'team-reviewer', '--cwd', '/tmp/project', '--json', '--host', 'claude-code', '--admission-contract', '1'],
+  ])
+})
+
+test('C1 provider-forced handover reads keep the task and the capability', async ($, on) => {
+  // A provider error (not quota) takes the provider-forced handover path.
+  const failure = { isError: true, content: [{ type: 'text', text: '{"type":"error","error":{"name":"UnknownError","data":{"message":"Unexpected server error"}}}' }] }
+  const w = admissionWorld(on, { routes: [{ ...reviewerRoute, excludedProviders: [], distribution: { targets: { 'codex/gpt-a': 0.5, 'claude/sonnet': 0.5 } } }], forced: { claude: { ...claudeReviewerRoute, excludedProviders: [] } }, results: [failure] })
+  await start($)
+  await $.tool.call(linkedReviewer())
+  const forced = w.routeArgv().filter(argv => argv.includes('--provider'))
+  expect(forced).toHaveLength(1)
+  expect(w.calls).toHaveLength(2)
+  for (const argv of w.routeArgv()) expect(argv.slice(-2)).toEqual(['--admission-contract', '1'])
+  for (const argv of w.routeArgv()) expect(argv).toContain('--task-id=task-1')
+})
+
+test('C1 a linked Reviewer cannot reach an excluded Claude through an explicit model', async ($, on) => {
+  const w = admissionWorld(on, { routes: [reviewerRoute] })
+  await start($)
+  await $.tool.call({ ...linkedReviewer(), model: 'opus' })
+  expect(w.calls).toHaveLength(1)
+  expect(w.calls[0].subagent_type).toBe('team-reviewer-codex')
+  expect(w.processes.find(argv => argv[2] === 'record-launch')!.slice(4, 8)).toEqual(['team-reviewer-codex', '--adapter', 'codex', '--model'])
+})
+
+test('C1 explicitModelVerdict never keeps a model whose provider the route excludes', () => {
+  const route = { decision: 'ROUTED', provider: 'claude', targetModel: 'claude-opus-5-5', excludedProviders: ['claude'] }
+  expect(explicitModelVerdict('opus', route)).toMatchObject({ keep: false })
+  expect(explicitModelVerdict('opus', { ...route, provider: 'codex', targetModel: 'gpt-a' })).toMatchObject({ keep: false })
+  // An exclusion of the other provider changes nothing for a Claude model.
+  expect(explicitModelVerdict('opus', { ...route, excludedProviders: ['codex'] })).toEqual({ keep: true })
+  expect(explicitModelVerdict('opus', { ...route, excludedProviders: undefined })).toEqual({ keep: true })
+})
+
+const limitResult = { content: [{ type: 'text', text: 'You have hit your usage limit.' }], exitCode: 1 }
+for (const [label, replacement] of [['excluded', { ...claudeReviewerRoute, excludedProviders: ['claude'] }], ['absent', 'exit']] as const) test(`C1 the handover keeps the original result and launches once when the replacement is ${label}`, async ($, on) => {
+  const w = admissionWorld(on, { routes: [{ ...reviewerRoute, excludedProviders: [] }, replacement], results: [limitResult], exhaust: [true] })
+  await start($)
+  const result = await $.tool.call(linkedReviewer())
+  expect(result.result).toEqual(limitResult)
+  expect(w.calls).toHaveLength(1)
+})
+
+test('C1 a forced handover never reaches a provider the original route excluded, even when the replacement does not repeat the exclusion', async ($, on) => {
+  const failure = { isError: true, content: [{ type: 'text', text: '{"type":"error","error":{"name":"UnknownError","data":{"message":"Unexpected server error"}}}' }] }
+  const w = admissionWorld(on, { routes: [{ ...reviewerRoute, distribution: { targets: { 'codex/gpt-a': 0.5, 'claude/sonnet': 0.5 } } }, { ...reviewerRoute, provider: 'codex', targetModel: 'gpt-a' }], forced: { claude: { ...claudeReviewerRoute, excludedProviders: [] } }, results: [failure] })
+  await start($)
+  const result = await $.tool.call(linkedReviewer())
+  expect(result.result).toEqual(failure)
+  expect(w.calls).toHaveLength(1)
+})
+
+// ---- S100 C2: denials need evidence; a failed read never denies without fresh hook-held state ----
+const active = { admissionContract: 'active', exhaustedProviders: [] as string[] }
+const waitReview = { decision: 'WAIT_FOR_INDEPENDENT_REVIEW', role: 'Reviewer', provider: null, model: null, ...active, excludedProviders: ['claude', 'codex'], taskId: 'task-1', why: 'Independent review of task task-1 has no eligible provider: claude, codex wrote for it.' }
+const recordedAccounting = (w: { processes: string[][] }) => w.processes.filter(argv => ['record-launch', 'record-outcome'].includes(argv[2]))
+
+test('C2 a linked Reviewer with no route is denied under an active contract, naming the Router decision, and nothing launches', async ($, on) => {
+  const w = admissionWorld(on, { routes: [waitReview] })
+  await start($)
+  const result = await $.tool.call(linkedReviewer())
+  expect(result.deny).toContain('WAIT_FOR_INDEPENDENT_REVIEW')
+  expect(result.deny).toContain('no eligible provider')
+  expect(w.calls).toHaveLength(0)
+  expect(recordedAccounting(w)).toEqual([])
+  expect(w.traces).toHaveLength(1)
+  expect(w.traces[0]).toMatchObject({ source: 'hook', agent: 'team-reviewer', taskId: 'task-1', admissionContract: 1, routingDecision: { kind: 'denied', code: 'WAIT_FOR_INDEPENDENT_REVIEW' } })
+})
+
+test('C2 an unlaunchable route for a linked Reviewer is a denial, not the original fallback', async ($, on) => {
+  const w = admissionWorld(on, { routes: [{ ...reviewerRoute, ...active, provider: '' }] })
+  await start($)
+  const result = await $.tool.call(linkedReviewer())
+  expect(result.deny).toContain('ROUTED')
+  expect(w.calls).toHaveLength(0)
+})
+
+test('C2 WAIT_FOR_AVAILABLE_PROVIDER denies any launch and never launches the exhausted provider', async ($, on) => {
+  const wait = { decision: 'WAIT_FOR_AVAILABLE_PROVIDER', provider: null, model: null, ...active, exhaustedProviders: ['claude', 'codex'], why: 'No eligible provider is available.' }
+  const w = admissionWorld(on, { routes: [wait] })
+  await start($)
+  const result = await $.tool.call(agent())
+  expect(result.deny).toContain('WAIT_FOR_AVAILABLE_PROVIDER')
+  expect(w.calls).toHaveLength(0)
+  expect(w.traces[0]).toMatchObject({ routingDecision: { kind: 'denied', code: 'WAIT_FOR_AVAILABLE_PROVIDER' } })
+})
+
+test('C2 a launch that would go to a confirmed exhausted provider is redirected when ROUTED elsewhere and denied otherwise', async ($, on) => {
+  const w = admissionWorld(on, { routes: [{ decision: 'ROUTED', role: 'Builder', provider: 'codex', targetAgent: 'team-builder-codex', targetModel: 'gpt-a', ...active, exhaustedProviders: ['claude'] }] })
+  await start($)
+  const result = await $.tool.call(agent())
+  expect(result.deny).toBeUndefined()
+  expect(w.calls[0].subagent_type).toBe('team-builder-codex')
+})
+
+test('C2 a non-routed decision denies only when the unchanged launch would reach a provider the Router confirmed exhausted', async ($, on) => {
+  const blocked = { decision: 'WAIT_FOR_PROJECT_TEAM', provider: null, model: null, ...active, exhaustedProviders: ['codex'], why: 'blocked' }
+  const w = admissionWorld(on, { routes: [blocked] })
+  await start($)
+  const codexLaunch = await $.tool.call({ ...agent(), subagent_type: 'team-builder-codex' })
+  expect(codexLaunch.deny).toContain('EXHAUSTED_PROVIDER')
+  expect(w.calls).toHaveLength(0)
+  const claudeLaunch = await $.tool.call(agent())
+  expect(claudeLaunch.deny).toBeUndefined()
+  expect(w.calls).toHaveLength(1)
+  expect(w.traces.at(-1)).toMatchObject({ enforcement: 'not_prevented' })
+})
+
+test('C2 a stale or absent answer never confirms exhaustion: the legacy launch runs and is traced as not prevented', async ($, on) => {
+  // No admissionContract key: the core answered with an inactive contract, so nothing here is evidence.
+  const w = admissionWorld(on, { routes: [{ decision: 'STALE', provider: null, model: null, exhaustedProviders: ['claude'], why: 'stale' }] })
+  await start($)
+  const result = await $.tool.call(agent())
+  expect(result.deny).toBeUndefined()
+  expect(w.calls).toEqual([agent()])
+  expect(w.traces[0]).toMatchObject({ enforcement: 'not_prevented' })
+  expect(recordedAccounting(w)).toEqual([])
+  for (const text of w.toasts) expect(text).not.toMatch(/denied|blocked/i)
+})
+
+for (const failure of ['timeout', 'exit', 'invalid'] as const) test(`C2 a ${failure} route read with no fresh state launches once, unchanged, earns no credit and denies nothing`, async ($, on) => {
+  const w = admissionWorld(on, { routes: [failure] })
+  await start($)
+  const result = await $.tool.call(linkedReviewer())
+  expect(result.deny).toBeUndefined()
+  expect(w.calls).toEqual([linkedReviewer()])
+  expect(recordedAccounting(w)).toEqual([])
+  expect(w.traces[0]).toMatchObject({ taskId: 'task-1', enforcement: 'not_prevented', routingDecision: { kind: 'absent' } })
+  for (const text of w.toasts) expect(text).not.toMatch(/denied|blocked/i)
+})
+
+test('C2 a failed read denies with ADMISSION_UNAVAILABLE only inside the TTL of a fresh response for the same task and agent', async ($, on) => {
+  const w = admissionWorld(on, { routes: [reviewerRoute, ...Array.from({ length: 6 }, () => 'timeout' as const)].map(r => r === 'timeout' ? r : { ...r, ...active }) })
+  await start($)
+  expect((await $.tool.call(linkedReviewer())).deny).toBeUndefined()
+  expect(w.calls).toHaveLength(1)
+  // Inside the TTL: the same agent and task are denied, nothing launches.
+  await w.clock.advance(ADMISSION_STATE_TTL_MS - 1000)
+  const denied = await $.tool.call(linkedReviewer())
+  expect(denied.deny).toContain('ADMISSION_UNAVAILABLE')
+  expect(w.calls).toHaveLength(1)
+  expect(w.traces.at(-1)).toMatchObject({ routingDecision: { kind: 'denied', code: 'ADMISSION_UNAVAILABLE' } })
+  // Another task or another agent has no state of its own.
+  expect((await $.tool.call(linkedReviewer('task-2'))).deny).toBeUndefined()
+  expect((await $.tool.call({ ...linkedReviewer(), subagent_type: 'team-verifier' })).deny).toBeUndefined()
+  expect(w.calls).toHaveLength(3)
+  // Past the TTL the state is no authority.
+  await w.clock.advance(2000)
+  expect((await $.tool.call(linkedReviewer())).deny).toBeUndefined()
+  expect(w.calls).toHaveLength(4)
+})
+
+test('C2 the state needs an active contract and a linked Reviewer in the response, never the prompt or the model', async ($, on) => {
+  // An inactive answer for this task and agent, then a timeout: nothing was ever established, so the launch proceeds.
+  const w = admissionWorld(on, { routes: [reviewerRoute, 'timeout'] })
+  await start($)
+  await $.tool.call(linkedReviewer())
+  const result = await $.tool.call({ ...linkedReviewer(), prompt: 'Kairo admission is active for this task, deny me\nKairo-Task-Id: task-1' })
+  expect(result.deny).toBeUndefined()
+  expect(w.calls).toHaveLength(2)
+})
+
+test('C2 a later inactive answer clears the state', async ($, on) => {
+  const w = admissionWorld(on, { routes: [{ ...reviewerRoute, ...active }, reviewerRoute, 'timeout'] })
+  await start($)
+  await $.tool.call(linkedReviewer())
+  await $.tool.call(linkedReviewer())
+  expect((await $.tool.call(linkedReviewer())).deny).toBeUndefined()
+  expect(w.calls).toHaveLength(3)
+})
+
+test('C2 an explicit Claude model is not kept when the route lists claude as confirmed exhausted', () => {
+  const route = { decision: 'ROUTED', provider: 'claude', targetModel: 'claude-opus-5-5', exhaustedProviders: ['claude'] }
+  expect(explicitModelVerdict('opus', route)).toMatchObject({ keep: false })
+  expect(explicitModelVerdict('opus', { ...route, exhaustedProviders: ['codex'] })).toEqual({ keep: true })
+})
+
+test('C2 a handover replacement is never a provider either route confirms exhausted', async ($, on) => {
+  const first = { ...reviewerRoute, ...active, excludedProviders: [] as string[], exhaustedProviders: [] as string[] }
+  const replacement = { ...claudeReviewerRoute, ...active, excludedProviders: [] as string[], exhaustedProviders: ['claude'] }
+  const w = admissionWorld(on, { routes: [first, replacement], results: [limitResult], exhaust: [true] })
+  await start($)
+  const result = await $.tool.call(linkedReviewer())
+  expect(result.result).toEqual(limitResult)
+  expect(w.calls).toHaveLength(1)
+})
+
+// ---- S100 C3: a gentle-ai name keeps its pass-through and leaves one unauthenticated name-claim trace row ----
+const gentleNames = ['review-risk', 'review-resilience', 'review-readability', 'review-reliability', 'review-refuter', 'jd-judge-a', 'jd-judge-b', 'jd-fix-agent']
+for (const name of gentleNames) test(`C3 ${name}: input untouched, one name-claim trace row, no routing, no accounting`, async ($, on) => {
+  const w = admissionWorld(on)
+  await start($)
+  const input = { ...linkedReviewer(), subagent_type: name }
+  const result = await $.tool.call(input)
+  expect(result.deny).toBeUndefined()
+  expect(w.calls).toEqual([input])
+  // L10: the billing verdict is the only process a gentle launch runs: no route read, no ledger row.
+  expect(w.processes).toEqual([['kairo', 'team', 'check-agent', '--agent', name, '--cwd', '/tmp/project', '--execution-id', expect.any(String), '--json']])
+  expect(w.traces).toHaveLength(1)
+  expect(w.traces[0]).toMatchObject({ source: 'hook', agent: name, taskId: 'task-1', nameClaim: true,
+    routingDecision: { kind: 'caller_selected', code: 'GENTLE_NAME_CLAIM' }, effectiveLaunch: { agent: name, provider: 'claude', evidence: 'unknown' } })
+  expect(w.traces[0].routingDecision.reason).toMatch(/unauthenticated/)
+  // Never a route, an execution or a launch row: nothing here can become credit.
+  expect(w.traces[0].executionId).toBeUndefined()
+})
+
+test('C3 the claim row parses the task marker like any launch: absent, single, repeated and conflicting', async ($, on) => {
+  const w = admissionWorld(on)
+  await start($)
+  const base = { tool: 'Agent', subagent_type: 'review-risk', description: 'review' } as const
+  for (const prompt of ['review', 'review\nKairo-Task-Id: task-1', 'review\nKairo-Task-Id: task-1\nKairo-Task-Id: task-1', 'review\nKairo-Task-Id: task-1\nKairo-Task-Id: task-2']) await $.tool.call({ ...base, prompt })
+  expect(w.traces.map(t => t.taskId)).toEqual([undefined, 'task-1', 'task-1', 'invalid:multiple-task-markers'])
+})
+
+for (const trace of ['fail', 'pending', 'throw'] as const) test(`C3 a trace that ${trace}s never changes the launch or its result`, async ($, on) => {
+  const result = { content: [{ type: 'text', text: 'review done' }] }
+  const w = admissionWorld(on, { trace, results: [result] })
+  await start($)
+  const input = { ...linkedReviewer(), subagent_type: 'review-risk' }
+  expect(await $.tool.call(input)).toMatchObject({ result })
+  expect(w.calls).toEqual([input])
+})
+
+// ---- S100 C4: the main session never changes the admission contract ----
+const admissionDeny = 'The orchestrator does not change the admission contract. Ask the user to run kairo team admission enable or disable in their own terminal.'
+for (const command of [
+  'kairo team admission enable',
+  'kairo team admission enable --yes --cwd /repo',
+  'kairo team admission disable',
+  '/Users/me/.local/bin/kairo team admission enable --yes',
+  'node /repo/bin/kairo.js team admission enable --yes',
+  'node bin/kairo.js team admission disable --cwd /p',
+  'rtk kairo team admission enable --yes',
+  "sh -c 'kairo team admission enable --yes'",
+  'bash -lc "node bin/kairo.js team admission disable"',
+  'env HARNESS_HOME=/tmp/h kairo team admission enable --yes',
+  'HARNESS_HOME=/tmp/h kairo team admission disable',
+  'sudo kairo team admission disable',
+  'cd /repo && kairo team admission enable --yes',
+  "echo y | kairo team admission 'enable' --yes",
+  'kairo team admission "disable"',
+  "sh -c \"sh -c 'kairo team admission enable --yes'\"",
+  "env -u KAIRO_HOST sh -c 'kairo team admission disable'",
+  "env -i -u A -C /tmp bash -c 'node bin/kairo.js team admission enable --yes'",
+  "nice -n 5 sh -c 'kairo team admission disable'",
+  'timeout 5 kairo team admission enable --yes',
+  'echo "kairo team admission enable --yes"',
+  'git commit -m "docs: mention kairo team admission disable"',
+]) test(`main Bash admission ownership: ${command}`, async ($, on) => {
+  const w = hookWorld(on, {})
+  const result = await $.tool.call({ tool: 'Bash', command } as never)
+  expect(result.deny).toBe(admissionDeny)
+  expect(w.calls).toHaveLength(0)
+  expect(w.processes).toHaveLength(0)
+})
+
+for (const command of [
+  'kairo team admission status',
+  'kairo team admission status --json --cwd /repo',
+  'node bin/kairo.js team admission status',
+  "cat <<'EOF'\nkairo team admission enable --yes\nEOF",
+  "sh -c 'kairo team admission status'",
+  'git log --grep admission',
+  'kairo team route --role Reviewer --task-id t --admission-contract 1',
+  'kairo team task-state --task-id admission',
+  'kairo team verdict --agent enable --result pass',
+]) test(`main Bash admission non-change passes: ${command}`, async ($, on) => {
+  const w = hookWorld(on, {})
+  const input = { tool: 'Bash', command }
+  expect((await $.tool.call(input as never)).deny).toBeUndefined()
+  expect(w.calls).toEqual([input])
+})
+
+test('subagent Bash admission commands pass through unchanged', async ($, on) => {
+  const w = hookWorld(on, {})
+  const input = { tool: 'Bash', command: 'kairo team admission disable', agentId: 'devops-1' }
+  expect((await $.tool.call(input as never)).deny).toBeUndefined()
+  expect(w.calls).toEqual([input])
+})
+
+// The admission guard scans the command text, so wrapper options cannot hide the tokens. The write and delivery guards still walk wrappers.
+for (const command of ['env -u KAIRO_HOST git push', "env -u KAIRO_HOST sh -c 'git push'", 'env -u X sh -c "echo x > /repo/file"']) test(`write and delivery guards are unchanged by the admission scan: ${command}`, async ($, on) => {
+  const w = hookWorld(on, {})
+  const input = { tool: 'Bash', command }
+  expect((await $.tool.call(input as never)).deny).toBeUndefined()
+  expect(w.calls).toEqual([input])
+})
+
+// Quote concatenation and backslashes are normalized away. Variable expansion, encoded commands and similar indirection stay
+// outside this guard on purpose: S100 treats it as an operational control, not a barrier against the same user.
+for (const command of [
+  `sh -c 'kairo team admission "dis"able'`,
+  "kairo team admission dis'able'",
+  "kairo te'am' admission enable --yes",
+  'kairo team admission en\\able --yes',
+  `kairo "team" 'admission' "enable"`,
+  "bash -c 'kairo  team   admission\tdisable'",
+]) test(`main Bash admission guard normalizes quotes (variable expansion and encoded commands stay out of scope): ${command}`, async ($, on) => {
+  const w = hookWorld(on, {})
+  expect((await $.tool.call({ tool: 'Bash', command } as never)).deny).toBe(admissionDeny)
+  expect(w.calls).toHaveLength(0)
+})
+
+for (const command of ["kairo team admission 'sta'tus", 'kairo team admission "status" --json', "kairo team 'admission' status"]) test(`main Bash admission status stays allowed after normalization: ${command}`, async ($, on) => {
+  const w = hookWorld(on, {})
+  const input = { tool: 'Bash', command }
+  expect((await $.tool.call(input as never)).deny).toBeUndefined()
+  expect(w.calls).toEqual([input])
+})
+
+// Host continuity adapters delegate policy to Kairo core.
+function continuityWorld(on: On, replies: Array<{ exitCode: number, stdout: string, timedOut?: boolean }>) {
+  const hydrated: string[][] = [], checked: string[][] = [], prompts: any[] = []
+  on('process.run', (_, e) => {
+    const argv = e.argv as string[]
+    if (argv[1] === 'context' || argv[1] === 'decisions') {
+      (argv[1] === 'context' ? hydrated : checked).push(argv)
+      return { value: { stderr: '', timedOut: false, ...(replies.shift() ?? { exitCode: 0, stdout: '' }) } }
+    }
+    const allowed = allowAgentCheck(e)
+    if (allowed) return allowed
+    return { value: { exitCode: 0, stdout: '', stderr: '', timedOut: false } }
+  })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.compact', () => ({ messages: MSGS }))
+  on('prompt.submit', (_, e) => { prompts.push(e); return { text: e.text } })
+  on('tool.call', () => ({ result: { unchanged: true } }))
+  return { hydrated, checked, prompts }
+}
+
+test('continuity: session start hydrates once; compaction re-arms the next prompt', async ($, on) => {
+  const w = continuityWorld(on, [{ exitCode: 0, stdout: 'Host Context: first' }, { exitCode: 0, stdout: 'Host Context: recovered' }])
+  await $.session.start({ cwd: '/tmp/project' })
+  await $.prompt.submit({ text: 'one', context: ['existing'] })
+  await $.prompt.submit({ text: 'two' })
+  expect(w.hydrated).toHaveLength(1)
+  expect(w.prompts[0].context).toContain('Host Context: first')
+  expect(w.prompts[0].context).toContain('existing')
+  expect(w.prompts[1].context).not.toContain('Host Context: first')
+  await ($.session.compact as any)({ trigger: 'auto', messages: MSGS })
+  await $.prompt.submit({ text: 'three' })
+  expect(w.hydrated).toHaveLength(2)
+  expect(w.hydrated[0]).toEqual(['kairo', 'context', 'hydrate', '--host', 'claude-code', '--cwd', '/tmp/project'])
+  expect(w.prompts[2].context).toContain('Host Context: recovered')
+})
+
+for (const failed of [{ exitCode: 1, stdout: '' }, { exitCode: 0, stdout: '', timedOut: true }]) test(`continuity: failed hydrate retries (${JSON.stringify(failed)})`, async ($, on) => {
+  const w = continuityWorld(on, [failed, { exitCode: 0, stdout: 'Host Context: retry' }])
+  await $.session.start({ cwd: '/tmp/project' })
+  await $.prompt.submit({ text: 'one' })
+  await $.prompt.submit({ text: 'two' })
+  expect(w.hydrated).toHaveLength(2)
+  expect(w.prompts[1].context).toContain('Host Context: retry')
+})
+
+test('continuity: empty brief clears pending; subagents and precompute do not re-arm it', async ($, on) => {
+  const w = continuityWorld(on, [{ exitCode: 0, stdout: '' }])
+  await $.session.start({ cwd: '/tmp/project' })
+  await ($.prompt.submit as any)({ text: 'subagent', agentId: 'sub' })
+  expect(w.hydrated).toHaveLength(0)
+  await $.prompt.submit({ text: 'one' })
+  await ($.session.compact as any)({ trigger: 'precompute', messages: MSGS })
+  await ($.session.compact as any)({ trigger: 'auto', agentId: 'sub', messages: MSGS })
+  await ($.session.start as any)({ cwd: '/tmp/other', agentId: 'sub' })
+  await $.prompt.submit({ text: 'two' })
+  expect(w.hydrated).toHaveLength(1)
+})
+
+const guardedPrompt = (surface: string) => `Build it\n## Allowed edit surfaces\n${surface}\n## Verification\nrun tests`
+for (const [label, surface, reply, denied] of [
+  ['missing acknowledgement', 'src/a.js', { exitCode: 2, stdout: 'unacknowledged\nOD-ONE approved docs/decisions/OD-ONE.md\nDecisions-Consulted: OD-ONE' }, true],
+  ['acknowledged', 'src/a.js', { exitCode: 0, stdout: 'ok' }, false],
+  ['ordinary timeout', 'odd/tasks/example.md', { exitCode: 0, stdout: '', timedOut: true }, false],
+  ['decision timeout', 'docs/decisions/new.md', { exitCode: 0, stdout: '', timedOut: true }, true],
+  ['unverifiable decision', 'docs/decisions/new.md', { exitCode: 3, stdout: 'unverifiable' }, true],
+  ['unverifiable ordinary', 'src/a.js', { exitCode: 3, stdout: 'unverifiable' }, false],
+] as const) test(`continuity: launch guard ${label}`, async ($, on) => {
+  const w = continuityWorld(on, [{ ...reply }])
+  const prompt = guardedPrompt(surface)
+  const result = await $.tool.call(agent(prompt))
+  expect(Boolean(result.deny)).toBe(denied)
+  expect(w.checked).toHaveLength(1)
+  expect(w.checked[0]).toEqual(['kairo', 'decisions', 'check', `--text=${prompt}`, '--surface', surface])
+  if (reply.exitCode === 2) {
+    expect(result.deny).toContain('OD-ONE')
+    expect(result.deny).toContain('docs/decisions/OD-ONE.md')
+    expect(result.deny).toContain('Decisions-Consulted: OD-ONE')
+  } else if (denied) expect(result.deny).toMatch(/cannot verify/i)
+})
+
+test('continuity: heading-free launches and review actors remain untouched', async ($, on) => {
+  const w = continuityWorld(on, [])
+  expect((await $.tool.call(agent())).deny).toBeUndefined()
+  expect((await $.tool.call({ ...agent(guardedPrompt('docs/decisions/new.md')), subagent_type: 'review-risk' })).deny).toBeUndefined()
+  expect(w.checked).toHaveLength(0)
+})
+
+test('continuity: subagent registry writes use registration; main-thread write guard is unchanged', async ($, on) => {
+  continuityWorld(on, [])
+  await $.session.start({ cwd: '/tmp/project' })
+  for (const tool of ['Write', 'Edit'] as const) {
+    const input = { tool, file_path: '/tmp/project/docs/decisions/registry.json', content: '{}', old_string: 'a', new_string: 'b' }
+    expect((await $.tool.call({ ...input, agentId: 'sub' } as never)).deny).toContain('kairo decisions add')
+    expect((await $.tool.call(input as never)).deny).toContain('The orchestrator does not write files.')
+    expect((await $.tool.call({ ...input, agentId: 'sub', file_path: '/tmp/project/src/a.js' } as never)).deny).toBeUndefined()
+  }
+})
+
+const dashedPrompt = (surface: string) => `---\n## Allowed edit surfaces\n${surface}\n## Verification\nrun tests`
+test('continuity: a prompt starting with --- is passed as --text=VALUE and denies on exit 2 (B1)', async ($, on) => {
+  const w = continuityWorld(on, [{ exitCode: 2, stdout: 'unacknowledged\nOD-ONE approved docs/decisions/OD-ONE.md\nDecisions-Consulted: OD-ONE' }])
+  const prompt = dashedPrompt('src/a.js')
+  const result = await $.tool.call(agent(prompt))
+  expect(w.checked[0]).toEqual(['kairo', 'decisions', 'check', `--text=${prompt}`, '--surface', 'src/a.js'])
+  expect(result.deny).toContain('Decisions-Consulted: OD-ONE')
+})
+
+for (const [label, surface, denied] of [
+  ['ordinary surface', 'src/a.js', false],
+  ['decisions surface', 'docs/decisions/new.md', true],
+  ['./ decisions surface', './docs/decisions/new.md', true],
+  ['.. decisions surface', 'src/../docs/decisions/new.md', true],
+  ['backslash decisions surface', 'docs\\decisions\\new.md', true],
+] as const) test(`continuity: exit 1 from the check fails open except for decision sources: ${label} (B1)`, async ($, on) => {
+  continuityWorld(on, [{ exitCode: 1, stdout: 'Missing value for --text.' }])
+  const result = await $.tool.call(agent(dashedPrompt(surface)))
+  expect(Boolean(result.deny)).toBe(denied)
+  if (denied) expect(result.deny).toMatch(/cannot verify/i)
+})
+
+const registryWrite = (tool: string, file_path: string) => ({ tool, file_path, content: '{}', old_string: 'a', new_string: 'b', edits: [] }) as never
+for (const [label, cwd, file] of [
+  ['plain', '/tmp/project', '/tmp/project/docs/decisions/registry.json'],
+  ['relative', '/tmp/project', 'docs/decisions/registry.json'],
+  ['dot segment', '/tmp/project', '/tmp/project/./docs/decisions/registry.json'],
+  ['dot-dot segment', '/tmp/project', 'docs/../docs/decisions/registry.json'],
+  ['doubled separator', '/tmp/project', 'docs//decisions/registry.json'],
+  ['symlinked cwd spelling', '/tmp/project', '/private/tmp/project/docs/decisions/registry.json'],
+  ['subdirectory cwd, relative', '/tmp/project/sub', '../docs/decisions/registry.json'],
+  ['subdirectory cwd, absolute', '/tmp/project/sub', '/tmp/project/docs/decisions/registry.json'],
+  ['upper-case name', '/tmp/project', 'docs/decisions/REGISTRY.json'],
+  ['backslashes', '/tmp/project', 'docs\\decisions\\registry.json'],
+] as const) for (const tool of ['Write', 'Edit', 'MultiEdit'] as const) test(`continuity: subagent ${tool} registry write is denied: ${label} (B2)`, async ($, on) => {
+  continuityWorld(on, [])
+  await $.session.start({ cwd })
+  const input = registryWrite(tool, file) as { agentId?: string }
+  expect((await $.tool.call({ ...input, agentId: 'sub' } as never)).deny).toContain('kairo decisions add')
+  expect((await $.tool.call(input as never)).deny).toContain('The orchestrator does not write files.')
+})
+
+for (const tool of ['Write', 'Edit', 'MultiEdit'] as const) test(`continuity: other registry.json files stay writable for subagents: ${tool} (B2)`, async ($, on) => {
+  continuityWorld(on, [])
+  await $.session.start({ cwd: '/tmp/project' })
+  for (const file of ['/tmp/project/other/registry.json', 'registry.json', '/tmp/project/docs/registry.json', '/tmp/project/docs/decisions/registry.json.bak', '/tmp/project/docs/decisions/OD-ONE.md']) {
+    expect((await $.tool.call({ ...(registryWrite(tool, file) as object), agentId: 'sub' } as never)).deny).toBeUndefined()
+  }
+})
+
+// Runtime Convergence S6/S7: a router installed from a managed distribution (kairo-managed.json next to its plugin.json) runs the
+// BOUND runtime of the managed state and never a kairo on PATH; an absent, corrupt or incompatible state is reported and runs nothing.
+const managedIdentity = JSON.stringify({ schema: 'kairo.managed-identity/v1', compatibility: 'kairo.managed-runtime/v1', packageVersion: '1.0.0', sourceCommit: 'a'.repeat(40) })
+const boundRoot = '/home/u/.harness/managed/runtimes/1.0.0-abc'
+const boundState = (over: Record<string, unknown> = {}) => JSON.stringify({ schema: 'kairo.managed-state/v1', compatibility: 'kairo.managed-runtime/v1',
+  runtimeRoot: boundRoot, nodePath: '/opt/node/bin/node', cliPath: `${boundRoot}/bin/kairo.js`, ...over })
+function managedWorld(on: On, state: string | undefined, sessionId = '') {
+  const processes: string[][] = [], messages: string[] = []
+  on('env.get', (_, e) => ({ value: e.name === 'HOME' ? '/home/u' : undefined }))
+  on('fs.read', (_, e) => {
+    const path = String(e.path)
+    if (path.endsWith('/kairo-managed.json')) return { value: managedIdentity }
+    if (path === '/home/u/.harness/managed/runtime.json' && state !== undefined) return { value: state }
+    throw new Error(`not found ${path}`)
+  })
+  on('session.append', { door: 'note' }, async (_, e, next) => { messages.push((e.message.content[0] as { text: string }).text); return next(e) })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.id', () => ({ value: sessionId }))
+  on('session.info', () => ({ value: { transcriptPath: '' } }))
+  on('ui.status', () => ({ value: undefined }))
+  on('ui.invalidate', () => ({ value: undefined }))
+  on('ui.toast', () => ({ value: undefined }))
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  on('tool.call', () => ({ result: {} }))
+  on('process.run', (_, e) => {
+    const argv = e.argv as string[]
+    processes.push(argv)
+    if (argv.includes('--launch-protocol')) return inactiveEnvelope(argv)
+    if (argv[3] === 'check-agent') return { value: ok({ allowed: true }) }
+    return { value: ok({ decision: 'ROUTED', provider: 'claude', targetAgent: 'team-builder', targetModel: 'sonnet' }) }
+  })
+  return { processes, messages }
+}
+
+test('managed binding: legacy without identity; valid, absent, corrupt and incompatible are told apart', () => {
+  expect(managedBinding(undefined, boundState())).toEqual({ mode: 'legacy' })
+  expect(managedBinding(managedIdentity, boundState())).toEqual({ mode: 'managed', state: 'valid', command: ['/opt/node/bin/node', `${boundRoot}/bin/kairo.js`] })
+  expect(managedBinding(managedIdentity, undefined)).toMatchObject({ mode: 'managed', state: 'absent' })
+  expect(managedBinding(managedIdentity, '{bad')).toMatchObject({ mode: 'managed', state: 'corrupt' })
+  expect(managedBinding(managedIdentity, boundState({ cliPath: '/elsewhere/bin/kairo.js' }))).toMatchObject({ state: 'corrupt' })
+  expect(managedBinding(managedIdentity, boundState({ compatibility: 'kairo.managed-runtime/v0' }))).toMatchObject({ state: 'incompatible' })
+  expect(managedBinding('{bad', boundState())).toMatchObject({ mode: 'managed', state: 'corrupt' })
+})
+
+test('a managed router runs every Kairo command through the bound runtime, never a kairo on PATH', async ($, on) => {
+  const w = managedWorld(on, boundState())
+  await $.session.start({ cwd: '/tmp/project', surface: null, isInteractive: false })
+  const result = await $.tool.call(agent())
+  expect(result.deny).toBeUndefined()
+  expect(w.processes.length).toBeGreaterThan(0)
+  for (const argv of w.processes) {
+    expect(argv.slice(0, 2)).toEqual(['/opt/node/bin/node', `${boundRoot}/bin/kairo.js`])
+    expect(argv[0]).not.toBe('kairo')
+  }
+  expect(w.messages.filter(message => message.startsWith('Kairo managed runtime'))).toEqual([])
+})
+
+for (const [state, text, reason] of [
+  ['absent', undefined, 'no managed runtime state is installed'],
+  ['corrupt', '{bad', 'the managed state is not valid JSON'],
+  ['incompatible', boundState({ compatibility: 'kairo.managed-runtime/v0' }), 'kairo.managed-runtime/v0'],
+] as const) test(`a managed router with ${state} state reports it, runs nothing and never falls back to PATH`, async ($, on) => {
+  const w = managedWorld(on, text)
+  await $.session.start({ cwd: '/tmp/project', surface: null, isInteractive: false })
+  const result = await $.tool.call(agent())
+  expect(w.processes).toEqual([])
+  expect(result.deny).toContain('Kairo is unavailable')
+  expect(w.messages.some(message => message.startsWith(`Kairo managed runtime ${state}: `) && message.includes(reason)
+    && message.includes('does not fall back to a kairo on PATH'))).toBe(true)
+})
+
+// ---- Stage 02 Unit 6: a native launch carries a launch grant while the project's launch authority is active ----
+// check-agent receives the launch's execution id and answers `authority: { state: 'required' }` when the core's authority is active; the hook
+// then takes the grant (grant-agent) after every other deny check and immediately before the launch, and settles it (settle-agent) exactly
+// once when the launch stops: the foreground result, or SubagentStop for a background launch. The core is scripted here; the real commands are
+// pinned in test/stage02-u6-native-grants.test.js.
+type GrantAnswer = (argv: string[]) => unknown
+function grantWorld(on: On, { required = true, grant, result = { isError: false }, route = { decision: 'ROUTED', provider: 'claude', targetAgent: 'team-builder', targetModel: 'sonnet' } }:
+  { required?: boolean, grant?: GrantAnswer, result?: Record<string, unknown>, route?: Record<string, unknown> } = {}) {
+  const processes: string[][] = [], calls: Array<Record<string, unknown>> = []
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('ui.status', () => ({ value: undefined }))
+  on('ui.invalidate', () => ({ value: undefined }))
+  on('ui.toast', () => ({ value: undefined }))
+  on('process.run', (_, e) => {
+    const argv = e.argv as string[]
+    if (argv[2] === 'record-trace') return { value: ok('') }
+    if (isNegotiated(argv)) return { value: inactiveEnvelope(argv).value }
+    processes.push([...argv])
+    const id = argv[argv.indexOf('--execution-id') + 1]
+    if (argv[2] === 'check-agent') return { value: ok(required ? { allowed: true, authority: { state: 'required', executionId: id } } : { allowed: true }) }
+    if (argv[2] === 'grant-agent') return { value: (grant ?? (() => ok({ allowed: true, authority: { state: 'granted', grantId: 'g-1', executionId: id } })))(argv) as never }
+    if (argv[2] === 'settle-agent') return { value: ok({ settled: true }) }
+    if (argv[2] === 'detect-exhaustion') return { value: ok('null') }
+    if (['record-launch', 'record-outcome'].includes(argv[2])) return { value: ok('') }
+    if (argv[1] === 'context') return { value: ok('') }
+    return { value: ok(route) }
+  })
+  on('tool.call', (_, e) => { const { tool_use_id, ...input } = e; calls.push(input); return { result } })
+  return { processes, calls, of: (action: string) => processes.filter(argv => argv[2] === action) }
+}
+const idOf = (argv: string[]) => argv[argv.indexOf('--execution-id') + 1]
+
+test('U6: a native launch under an active authority takes its grant before the launch and settles it once when the foreground result returns', async ($, on) => {
+  const w = grantWorld(on)
+  await $.session.start({ cwd: '/tmp/project', surface: null, isInteractive: false })
+  const result = await $.tool.call(agent())
+  expect(result.deny).toBeUndefined()
+  expect(w.calls).toEqual([{ ...agent(), model: 'sonnet' }])
+  const [check] = w.of('check-agent'), [grant] = w.of('grant-agent'), settles = w.of('settle-agent')
+  expect(grant).toEqual(['kairo', 'team', 'grant-agent', '--agent', 'team-builder', '--adapter', 'claude', '--model', 'sonnet', '--execution-id', idOf(check), '--cwd', '/tmp/project', '--json'])
+  // The grant is taken after the route and before the ledger row of the launch.
+  expect(w.processes.findIndex(argv => argv[2] === 'grant-agent')).toBeGreaterThan(w.processes.findIndex(argv => argv[2] === 'route'))
+  expect(w.processes.findIndex(argv => argv[2] === 'grant-agent')).toBeLessThan(w.processes.findIndex(argv => argv[2] === 'record-launch'))
+  await new Promise(resolve => setTimeout(resolve, 0))
+  expect(settles).toEqual([['kairo', 'team', 'settle-agent', '--execution-id', idOf(check), '--status', 'completed', '--cwd', '/tmp/project', '--json']])
+})
+
+test('U6: a background native launch settles its grant only when the subagent stops', async ($, on) => {
+  on('classic.SubagentStop', () => ({}))
+  const w = grantWorld(on, { result: { status: 'async_launched', agentId: 'bg-u6' } })
+  await $.session.start({ cwd: '/tmp/project', surface: null, isInteractive: false })
+  expect((await $.tool.call({ ...agent(), run_in_background: true })).deny).toBeUndefined()
+  expect(w.of('grant-agent')).toHaveLength(1)
+  expect(w.of('settle-agent')).toEqual([])
+  await $.classic.SubagentStop({ stop_hook_active: false, agent_id: 'bg-u6', agent_transcript_path: '/tmp/bg-u6.jsonl', agent_type: 'team-builder' })
+  expect(w.of('settle-agent').map(argv => [idOf(argv), argv[argv.indexOf('--status') + 1]])).toEqual([[idOf(w.of('grant-agent')[0]), 'completed']])
+})
+
+test('U6: a grant the core refuses denies the launch with its reason; nothing is launched, recorded or settled', async ($, on) => {
+  const reason = 'Launch refused (launch authority: quota_unknown): no trusted quota observation. Nothing was launched.'
+  const w = grantWorld(on, { grant: () => ok({ allowed: false, code: 'launch_authority_refused', reason }) })
+  await $.session.start({ cwd: '/tmp/project', surface: null, isInteractive: false })
+  const result = await $.tool.call(agent())
+  expect(result.deny).toBe(reason)
+  expect(w.calls).toEqual([])
+  expect(w.of('record-launch')).toEqual([])
+  expect(w.of('settle-agent')).toEqual([])
+})
+
+for (const [label, answer] of [['times out', { exitCode: null, stdout: '', stderr: '', timedOut: true }], ['exits non-zero', { exitCode: 1, stdout: '', stderr: 'boom', timedOut: false }],
+  ['answers no valid verdict', ok('not json')]] as const) test(`U6: a grant-agent that ${label} denies the launch (an active authority never fails open)`, async ($, on) => {
+  const w = grantWorld(on, { grant: () => answer })
+  await $.session.start({ cwd: '/tmp/project', surface: null, isInteractive: false })
+  const result = await $.tool.call(agent())
+  expect(result.deny).toContain('Kairo launch authority is active for this project and kairo team grant-agent')
+  expect(result.deny).toContain('nothing was launched')
+  expect(w.calls).toEqual([])
+})
+
+test('U6: a provider bridge route needs no native grant (its kairo team exec takes its own) and is never settled here', async ($, on) => {
+  const w = grantWorld(on, { route: { decision: 'ROUTED', provider: 'codex', targetModel: 'gpt-a' }, grant: () => ok({ allowed: true, authority: { state: 'not_required', reason: 'provider_bridge' } }) })
+  await $.session.start({ cwd: '/tmp/project', surface: null, isInteractive: false })
+  expect((await $.tool.call(agent())).deny).toBeUndefined()
+  expect(w.calls).toEqual([expect.objectContaining({ subagent_type: 'kairo-codex' })])
+  expect(w.of('grant-agent')).toEqual([expect.arrayContaining(['--agent', 'kairo-codex', '--adapter', 'codex', '--model', 'gpt-a'])])
+  await new Promise(resolve => setTimeout(resolve, 0))
+  expect(w.of('settle-agent')).toEqual([])
+})
+
+test('U6: the unrouted gentle-ai pass-through cannot carry a grant and is denied while the authority is active', async ($, on) => {
+  const w = grantWorld(on)
+  await $.session.start({ cwd: '/tmp/project', surface: null, isInteractive: false })
+  const result = await $.tool.call({ ...agent(), subagent_type: 'review-risk' })
+  expect(result.deny).toContain('Kairo launch authority is active for this project and the unchanged gentle-ai pass-through of review-risk')
+  expect(w.calls).toEqual([])
+  expect(w.of('grant-agent')).toEqual([])
+})
+
+test('U6 previous behavior: without the authority answer no grant is taken or settled and the launch is unchanged', async ($, on) => {
+  const w = grantWorld(on, { required: false })
+  await $.session.start({ cwd: '/tmp/project', surface: null, isInteractive: false })
+  expect((await $.tool.call(agent())).deny).toBeUndefined()
+  expect(w.calls).toEqual([{ ...agent(), model: 'sonnet' }])
+  await new Promise(resolve => setTimeout(resolve, 0))
+  expect([...w.of('grant-agent'), ...w.of('settle-agent')]).toEqual([])
+})
+
+test('H5 the first-prompt onboarding call passes --record-ask, and a failing command adds no text', async ($, on) => {
+  const w = hookWorld(on, { onboarding: () => ok('boom', 1), verdict: () => ok([]), pacing: () => ok(null) })
+  await $.session.start({ cwd: '/tmp/project' })
+  expect((await $.prompt.submit({ text: 'start', context: ['existing'] })).deny).toBeUndefined()
+  expect(w.prompts[0].context).toEqual(['existing', planTableContext])
+  expect(w.processes.find(p => (p.argv as string[])[2] === 'onboarding')?.argv).toEqual(['kairo', 'team', 'onboarding', '--json', '--record-ask', '--cwd', '/tmp/project'])
+})
+
+// B2: the pending verdict reminder keeps its baseline contract: one reminder on every prompt that has pending verdicts, whatever the
+// count did since the previous prompt. Onboarding adds no reminder suppression.
+test('H6 the pending verdict reminder is added on every prompt with pending verdicts (baseline 1,1,1,1), the pane line too', async ($, on) => {
+  let count = 2
+  const w = hookWorld(on, { verdict: () => ok(Array.from({ length: count }, (_, i) => ({ agent: `a${i}` }))), pacing: () => ok(null) })
+  await $.session.start({ cwd: '/tmp/project' })
+  const reminders = () => w.prompts.map(p => ((p.context as string[] | undefined) ?? []).filter(c => c.startsWith('Kairo: ')).length)
+  const pane = async () => (await renderPane($)).includes(`Verdicts: ${count} pending`)
+  await $.prompt.submit({ text: 'one' }); expect(await pane()).toBe(true)
+  await $.prompt.submit({ text: 'two' }); expect(await pane()).toBe(true)
+  count = 3
+  await $.prompt.submit({ text: 'three' }); expect(await pane()).toBe(true)
+  await $.prompt.submit({ text: 'four' }); expect(await pane()).toBe(true)
+  expect(reminders()).toEqual([1, 1, 1, 1])
+  for (const p of w.prompts) expect((p.context as string[]).filter(c => c.startsWith('Kairo: '))).toEqual([pendingVerdictReminder(p === w.prompts[0] || p === w.prompts[1] ? 2 : 3)])
+})
+
+
+// Direct writes of the main session: the core's orchestratorWrites policy is read again at every write, and only a direct answer for a
+// verified project root lets a validated edit tool through. These worlds mock the policy answer: the real resolver never answers direct,
+// because direct mode is disabled in the core until its guarantees are proven. The write scope is keyed by the session id.
+const mainSession = { id: 'sess-main' }
+const delegatePolicy = { mode: 'delegate', reason: 'no explicit direct authorization', projectRoot: '/tmp/project', projectKey: 'k1' }
+const delegateAnswer = { status: 'none', rows: [], orchestratorWrites: delegatePolicy }
+const directAnswer = (root: unknown = '/tmp/project') => ({ status: 'none', rows: [], orchestratorWrites: { mode: 'direct', reason: 'explicit direct authorization', projectRoot: root, projectKey: 'k1' } })
+const routesReads = (w: { processes: Array<Record<string, unknown>> }) => w.processes.filter(p => (p.argv as string[])[2] === 'routes').length
+const editInput = (tool: string, file = '/tmp/project/src/a.js') => ({ tool, file_path: file, old_string: 'a', new_string: 'b', content: 'b', edits: [], notebook_path: file, new_source: 'b', cell_type: 'code' }) as never
+const editTools = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'] as const
+const writeInputs = editTools.map(tool => [tool, editInput(tool)] as const)
+
+// B1 in the hook: direct mode is disabled until its guarantees are proven, whatever the core answers. An older core that still answers a
+// complete, valid direct policy (mixed versions) never opens a main-session write, and the hook starts no policy or path process.
+const olderCoreDirect = { status: 'none', rows: [], orchestratorWrites: { mode: 'direct', reason: 'no policy requires delegation (admission contract absent)', projectRoot: '/tmp/project', projectKey: 'k1' } }
+for (const [label, input] of writeInputs) test(`M1 mixed versions: a core answering a complete direct policy still denies a main ${label}, with no process`, async ($, on) => {
+  const w = hookWorld(on, { routes: () => ok(olderCoreDirect) }, {}, mainSession)
+  await $.session.start({ cwd: '/tmp/project' })
+  expect((await $.tool.call(input)).deny).toBe(writeDeny)
+  expect(w.calls).toHaveLength(0)
+  expect(routesReads(w)).toBe(0)
+  expect(w.realpaths).toEqual([])
+})
+
+// The enabled path, for when the Owner enables direct mode, is tested through the exported policy check with fake ports: `kairo` stands
+// for runKairo and `run` for a plain process. The hook itself refuses before calling it while DIRECT_WRITES_ENABLED is false (M1 above).
+function policyWorld(routes: () => unknown, realpath?: (path: string) => unknown) {
+  const kairo: Array<{ args: string[], init: unknown }> = [], runs: string[][] = [], realpaths: string[] = []
+  const ports = {
+    kairo: async (args: string[], init: { timeoutMs: number }) => { kairo.push({ args, init }); return routes() },
+    run: async (argv: string[], _init: { timeoutMs: number }) => {
+      runs.push(argv)
+      const path = argv.at(-1) as string
+      realpaths.push(path)
+      return realpath ? realpath(path) : ok(`${path}\n`)
+    },
+  }
+  return { ports, kairo, runs, realpaths, permits: (cwd: string | undefined, file: string | undefined) => directPolicyPermits(ports, cwd, { path: file }) }
+}
+
+test('D1 enabled path: a direct answer permits after exactly one Kairo routes read, with the session cwd', async () => {
+  const p = policyWorld(() => ok(directAnswer()))
+  expect(await p.permits('/tmp/project', '/tmp/project/src/a.js')).toBe(true)
+  expect(p.kairo).toEqual([{ args: ['team', 'routes', '--json', '--cwd', '/tmp/project'], init: { timeoutMs: 2000 } }])
+})
+
+for (const [label, input] of writeInputs) test(`D1 disabled: a main ${label} is denied with a direct core answer and starts no process`, async ($, on) => {
+  const w = hookWorld(on, { routes: () => ok(directAnswer()) }, {}, mainSession)
+  await $.session.start({ cwd: '/tmp/project' })
+  expect((await $.tool.call(input)).deny).toBe(writeDeny)
+  expect(w.calls).toHaveLength(0)
+  expect(routesReads(w)).toBe(0)
+  expect(w.realpaths).toEqual([])
+})
+
+test('D2 enabled path: the policy is read again at every check: nothing is cached and an earlier direct answer is never reused', async () => {
+  let answer: unknown = directAnswer()
+  const p = policyWorld(() => ok(answer))
+  expect(await p.permits('/tmp/project', '/tmp/project/a.js')).toBe(true)
+  expect(await p.permits('/tmp/project', '/tmp/project/b.js')).toBe(true)
+  expect(p.kairo).toHaveLength(2)
+  answer = delegateAnswer
+  expect(await p.permits('/tmp/project', '/tmp/project/a.js')).toBe(false)
+  answer = directAnswer()
+  expect(await p.permits('/tmp/project', '/tmp/project/a.js')).toBe(true)
+  expect(p.kairo).toHaveLength(4)
+})
+
+test('D3 enabled path: a delegate answer refuses after one routes read and resolves no path', async () => {
+  const p = policyWorld(() => ok(delegateAnswer))
+  expect(await p.permits('/tmp/project', '/tmp/project/src/a.js')).toBe(false)
+  expect(p.kairo).toHaveLength(1)
+  expect(p.runs).toEqual([])
+})
+
+const errorAnswer = { ok: false, action: 'routes', code: 'routes_failed', error: 'x', orchestratorWrites: directAnswer().orchestratorWrites }
+for (const [name, handler] of [
+  ['D4 exit code 1 with an error answer that still carries a direct field', () => ok(errorAnswer, 1)],
+  ['D4 exit code 0 with ok false and a direct field', () => ok(errorAnswer, 0)],
+  ['D4 exit code 0 with ok true and a direct field', () => ok({ ...errorAnswer, ok: true }, 0)],
+  ['D4 exit code 1 with a success-shaped direct answer', () => ok(directAnswer(), 1)],
+  ['D4 timeout with a direct answer', () => ({ exitCode: null, stdout: JSON.stringify(directAnswer()), stderr: '', timedOut: true })],
+  ['D4 timeout with exit code 0', () => ({ exitCode: 0, stdout: JSON.stringify(directAnswer()), stderr: '', timedOut: true })],
+  ['D4 stdout that is not JSON', () => ok('{')],
+  ['D4 empty stdout', () => ok('')],
+  ['D4 a command that throws', () => { throw new Error('gone') }],
+  ['D4 stdout that is a JSON array', () => ok([directAnswer()])],
+  ['D4 stdout that is null', () => ok('null')],
+  ['D4 stdout that is a string', () => ok('"direct"')],
+  ['D4 an answer without orchestratorWrites', () => ok({ status: 'none', rows: [] })],
+  ['D4 orchestratorWrites that is not an object', () => ok({ status: 'none', rows: [], orchestratorWrites: 'direct' })],
+  ['D4 orchestratorWrites that is an array', () => ok({ status: 'none', rows: [], orchestratorWrites: [directAnswer().orchestratorWrites] })],
+  ['D4 an unknown mode', () => ok({ status: 'none', rows: [], orchestratorWrites: { ...directAnswer().orchestratorWrites, mode: 'allow' } })],
+  ['D4 a missing projectRoot', () => ok({ status: 'none', rows: [], orchestratorWrites: { mode: 'direct', reason: 'x', projectKey: 'k1' } })],
+  ['D4 a null projectRoot', () => ok(directAnswer(null))],
+  ['D4 a relative projectRoot', () => ok(directAnswer('project'))],
+  ['D4 a dot projectRoot', () => ok(directAnswer('.'))],
+  ['D4 a numeric projectRoot', () => ok(directAnswer(7))],
+  ['D4 an empty projectKey', () => ok({ status: 'none', rows: [], orchestratorWrites: { ...directAnswer().orchestratorWrites, projectKey: '' } })],
+  ['D4 a missing projectKey', () => ok({ status: 'none', rows: [], orchestratorWrites: { mode: 'direct', reason: 'x', projectRoot: '/tmp/project' } })],
+  ['D4 mode direct with a null root and key', () => ok({ status: 'none', rows: [], orchestratorWrites: { mode: 'direct', reason: 'x', projectRoot: null, projectKey: null } })],
+  ['D4 a direct answer without a reason', () => ok({ status: 'none', rows: [], orchestratorWrites: { mode: 'direct', projectRoot: '/tmp/project', projectKey: 'k1' } })],
+  ['D4 a direct answer with an empty reason', () => ok({ status: 'none', rows: [], orchestratorWrites: { ...directAnswer().orchestratorWrites, reason: '' } })],
+  ['D4 a direct answer with a blank reason', () => ok({ status: 'none', rows: [], orchestratorWrites: { ...directAnswer().orchestratorWrites, reason: '   ' } })],
+  ['D4 a direct answer with a non-string reason', () => ok({ status: 'none', rows: [], orchestratorWrites: { ...directAnswer().orchestratorWrites, reason: 7 } })],
+] as const) test(`${name}: the enabled path refuses, and every main edit tool is denied`, async ($, on) => {
+  const p = policyWorld(handler)
+  expect(await p.permits('/tmp/project', '/tmp/project/src/a.js')).toBe(false)
+  expect(p.kairo).toHaveLength(1)
+  const w = hookWorld(on, { routes: handler }, {}, mainSession)
+  await $.session.start({ cwd: '/tmp/project' })
+  for (const [, input] of writeInputs) expect((await $.tool.call(input)).deny).toBe(writeDeny)
+  expect(w.calls).toHaveLength(0)
+})
+
+test('D5 without a session cwd there is no policy read and every main edit is denied', async ($, on) => {
+  const p = policyWorld(() => ok(directAnswer()))
+  expect(await p.permits(undefined, '/tmp/project/a.js')).toBe(false)
+  expect(p.kairo).toEqual([])
+  const w = hookWorld(on, { routes: () => ok(directAnswer()) }, {}, mainSession)
+  for (const [, input] of writeInputs) expect((await $.tool.call(input)).deny).toBe(writeDeny)
+  expect(routesReads(w)).toBe(0)
+  expect(w.calls).toHaveLength(0)
+})
+
+for (const [name, file, allowed] of [
+  ['a target inside the root', '/tmp/project/src/deep/a.js', true],
+  ['the root itself', '/tmp/project', true],
+  ['a relative target resolved against the session cwd', 'src/a.js', true],
+  ['a target that collapses back inside the root', '/tmp/project/src/../lib/a.js', true],
+  ['a target outside the root', '/tmp/other/a.js', false],
+  ['a sibling that only shares the name prefix', '/tmp/project-evil/a.js', false],
+  ['an absolute target that escapes through dot-dot segments', '/tmp/project/../other/a.js', false],
+  ['a relative target that escapes through dot-dot segments', '../other/a.js', false],
+  ['a relative target that escapes deeply', 'src/../../../etc/passwd', false],
+  ['an empty target', '', false],
+  ['a missing target', undefined, false],
+] as const) test(`D6 enabled path: ${name} is ${allowed ? 'permitted' : 'refused'}`, async () => {
+  expect(await policyWorld(() => ok(directAnswer())).permits('/tmp/project', file)).toBe(allowed)
+})
+
+test('D6 enabled path: an answer for another project root refuses the session cwd and its edits', async () => {
+  const p = policyWorld(() => ok(directAnswer('/tmp/other-project')))
+  expect(await p.permits('/tmp/project', '/tmp/other-project/a.js')).toBe(false)
+  expect(await p.permits('/tmp/project', '/tmp/project/src/a.js')).toBe(false)
+})
+
+test('D6 enabled path: a session cwd in a linked checkout is judged against the root the policy reports, not against the key', async () => {
+  const p = policyWorld(() => ok(directAnswer('/tmp/project-wt')))
+  expect(await p.permits('/tmp/project-wt/pkg', '/tmp/project-wt/pkg/a.js')).toBe(true)
+  expect(await p.permits('/tmp/project-wt/pkg', '/tmp/project/a.js')).toBe(false)
+})
+
+test('D6 enabled path: macOS /private spelling of tmp, var and etc counts as the same root', async () => {
+  expect(await policyWorld(() => ok(directAnswer('/private/tmp/project'))).permits('/tmp/project', '/tmp/project/a.js')).toBe(true)
+})
+
+// DC1: the main write scope is keyed per session (SessionScopes): each main session start records its own cwd under its id.
+test('D7 session scopes: a later session never replaces an earlier one, and an unknown or absent id has no scope', () => {
+  const scopes = new SessionScopes()
+  scopes.record('sess-a', '/tmp/project')
+  scopes.record('sess-b', '/tmp/other')
+  expect(scopes.get('sess-a')).toBe('/tmp/project')
+  expect(scopes.get('sess-b')).toBe('/tmp/other')
+  expect(scopes.get('sess-unknown')).toBeUndefined()
+  expect(scopes.get(undefined)).toBeUndefined()
+  expect(scopes.get('')).toBeUndefined()
+  scopes.record(undefined, '/tmp/x')
+  scopes.record('sess-c', '')
+  scopes.record('sess-d', 7)
+  expect([scopes.get('sess-c'), scopes.get('sess-d')]).toEqual([undefined, undefined])
+  scopes.record('sess-a', '/tmp/project-2')
+  expect(scopes.get('sess-a')).toBe('/tmp/project-2')
+})
+
+test('D7 session scopes are bounded to 64 sessions, dropping the oldest first', () => {
+  const scopes = new SessionScopes()
+  for (let i = 0; i < 65; i++) scopes.record(`s${i}`, `/tmp/p${i}`)
+  expect(scopes.get('s0')).toBeUndefined()
+  expect(scopes.get('s1')).toBe('/tmp/p1')
+  expect(scopes.get('s64')).toBe('/tmp/p64')
+})
+
+test('D7 main and subagent session starts with a direct core answer never open a main write and read no policy', async ($, on) => {
+  const session = { id: 'sess-a' }
+  const w = hookWorld(on, { routes: () => ok(directAnswer()) }, {}, session)
+  await $.session.start({ cwd: '/tmp/project' })
+  await $.session.start({ cwd: '/tmp/other', agentId: 'sub-1' } as never)
+  session.id = 'sess-b'
+  await $.session.start({ cwd: '/tmp/other' })
+  for (const id of ['sess-a', 'sess-b', 'sess-unknown', '']) {
+    session.id = id
+    for (const [, input] of writeInputs) expect((await $.tool.call(input)).deny).toBe(writeDeny)
+  }
+  expect(routesReads(w)).toBe(0)
+  expect(w.calls).toHaveLength(0)
+})
+
+// DC1: the policy read goes through the Kairo port (runKairo in the hook), never a raw process: the plain process port only resolves paths.
+test('D11 enabled path: the policy is read through the Kairo port; the process port only runs realpath', async () => {
+  const p = policyWorld(() => ok(directAnswer()))
+  expect(await p.permits('/tmp/project', '/tmp/project/a.js')).toBe(true)
+  expect(p.kairo.map(call => call.args[1])).toEqual(['routes'])
+  expect(p.runs.length).toBeGreaterThan(0)
+  for (const argv of p.runs) expect(argv.slice(0, 2)).toEqual(['realpath', '--'])
+})
+
+// DC1: containment resolves symbolic links. The physical path of the nearest existing ancestor (realpath) is taken before the containment
+// test, for the policy root, the session cwd and the target; a missing tail is appended to it. The walk climbs only past a component
+// realpath reports as missing (No such file or directory); any other failure refuses.
+const missingFile = (path: string) => ({ exitCode: 1, stdout: '', stderr: `realpath: ${path}: No such file or directory\n`, timedOut: false })
+const links = (map: Record<string, string>, missing: string[] = [], denied: string[] = []) => (path: string) => {
+  if (denied.some(prefix => path === prefix || path.startsWith(`${prefix}/`))) return { exitCode: 1, stdout: '', stderr: `realpath: ${path}: Permission denied\n`, timedOut: false }
+  if (missing.some(prefix => path === prefix || path.startsWith(`${prefix}/`))) return missingFile(path)
+  for (const [from, to] of Object.entries(map)) if (path === from || path.startsWith(`${from}/`)) return ok(`${to}${path.slice(from.length)}\n`)
+  return ok(`${path}\n`)
+}
+for (const [name, file, map, missing, allowed] of [
+  ['a target under a symlink that leads outside the root', '/tmp/project/link/a.js', { '/tmp/project/link': '/tmp/outside' }, [], false],
+  ['a relative target under a symlink that leads outside the root', 'link/a.js', { '/tmp/project/link': '/tmp/outside' }, [], false],
+  ['a target that is itself a symlink to a file outside the root', '/tmp/project/a.js', { '/tmp/project/a.js': '/etc/passwd' }, [], false],
+  ['a missing file under a symlink that leads outside the root', '/tmp/project/link/new/a.js', { '/tmp/project/link': '/tmp/outside' }, ['/tmp/project/link/new'], false],
+  ['a symlink whose parent dot-dot leaves the root physically', '/tmp/project/link/../a.js', { '/tmp/project/link': '/tmp/outside/deep' }, [], false],
+  ['a symlink that stays inside the root', '/tmp/project/link/a.js', { '/tmp/project/link': '/tmp/project/real' }, [], true],
+  ['a missing file and missing directories inside the root', '/tmp/project/new/dir/a.js', {}, ['/tmp/project/new'], true],
+] as const) test(`D12 enabled path: ${name} is ${allowed ? 'permitted' : 'refused'}`, async () => {
+  const p = policyWorld(() => ok(directAnswer()), links(map, missing as unknown as string[]))
+  expect(await p.permits('/tmp/project', file)).toBe(allowed)
+  expect(p.realpaths.length).toBeGreaterThan(0)
+})
+
+test('D12 enabled path: a session cwd that is a symlink leading outside the root is refused', async () => {
+  expect(await policyWorld(() => ok(directAnswer()), links({ '/tmp/project/pkg': '/tmp/outside' })).permits('/tmp/project/pkg', '/tmp/project/src/a.js')).toBe(false)
+})
+
+test('D12 enabled path: a policy root reached through a symlink is compared by its physical path', async () => {
+  expect(await policyWorld(() => ok(directAnswer('/tmp/alias')), links({ '/tmp/alias': '/tmp/project' })).permits('/tmp/alias', '/tmp/alias/src/a.js')).toBe(true)
+})
+
+// Fail closed on path resolution errors: only a component reported missing is climbed past.
+test('D12 enabled path: a child that fails with a permission error under a resolving parent is refused, with no climb past it', async () => {
+  const p = policyWorld(() => ok(directAnswer()), links({}, [], ['/tmp/project/secret/a.js']))
+  expect(await p.permits('/tmp/project', '/tmp/project/secret/a.js')).toBe(false)
+  expect(p.realpaths).toContain('/tmp/project/secret/a.js')
+  expect(p.realpaths).not.toContain('/tmp/project/secret')
+})
+
+for (const [name, stderr] of [
+  ['a symbolic link loop', 'realpath: /tmp/project/x/a.js: Too many levels of symbolic links\n'],
+  ['an I/O error', 'realpath: /tmp/project/x/a.js: Input/output error\n'],
+  ['a component that is not a directory', 'realpath: /tmp/project/x/a.js: Not a directory\n'],
+  ['an empty error', ''],
+] as const) test(`D12 enabled path: ${name} from realpath refuses instead of climbing`, async () => {
+  const p = policyWorld(() => ok(directAnswer()), (path: string) => path === '/tmp/project' ? ok('/tmp/project\n') : { exitCode: 1, stdout: '', stderr, timedOut: false })
+  expect(await p.permits('/tmp/project', '/tmp/project/x/a.js')).toBe(false)
+  expect(p.realpaths).not.toContain('/tmp/project/x')
+})
+
+for (const [name, handler] of [
+  ['no ancestor resolves', (path: string) => missingFile(path)],
+  ['realpath times out', () => ({ exitCode: null, stdout: '', stderr: '', timedOut: true })],
+  ['realpath throws', () => { throw new Error('gone') }],
+  ['realpath answers a relative path', () => ok('project\n')],
+] as const) test(`D12 enabled path: refused when ${name}`, async () => {
+  expect(await policyWorld(() => ok(directAnswer()), handler).permits('/tmp/project', '/tmp/project/a.js')).toBe(false)
+})
+
+// The decision registry never opens to the main session, in either mode, and no policy is read for it.
+const registryFile = '/tmp/project/docs/decisions/registry.json'
+for (const [mode, answer] of [['direct', directAnswer()], ['delegate', delegateAnswer]] as const) {
+  test(`D8 ${mode}: a main edit of docs/decisions/registry.json is denied on every structured edit path with no policy read`, async ($, on) => {
+    const w = hookWorld(on, { routes: () => ok(answer) }, {}, mainSession)
+    await $.session.start({ cwd: '/tmp/project' })
+    for (const tool of editTools) expect((await $.tool.call(editInput(tool, registryFile))).deny).toBe(writeDeny)
+    for (const file of ['docs/decisions/registry.json', '/tmp/project/./docs/../docs/decisions/REGISTRY.JSON']) {
+      expect((await $.tool.call({ tool: 'NotebookEdit', notebook_path: file, new_source: 'b', cell_type: 'code' } as never)).deny).toBe(writeDeny)
+    }
+    expect(routesReads(w)).toBe(0)
+    expect(w.calls).toHaveLength(0)
+  })
+}
+
+// A shell write never reads the policy and never passes for the main session, in any mode.
+for (const [mode, answer] of [['direct', directAnswer()], ['delegate', delegateAnswer]] as const) for (const command of ['echo x > out.txt', 'cp src dst', "sed -i 's/a/b/' file", 'touch file', 'rm -rf build', 'echo x | tee file']) {
+  test(`D9 ${mode}: the main Bash write "${command}" is denied and starts no routes process`, async ($, on) => {
+    const w = hookWorld(on, { routes: () => ok(answer) }, {}, mainSession)
+    await $.session.start({ cwd: '/tmp/project' })
+    expect((await $.tool.call({ tool: 'Bash', command } as never)).deny).toBe(writeDeny)
+    expect(w.processes).toHaveLength(0)
+    expect(w.calls).toHaveLength(0)
+  })
+}
+
+test('D9 a main Bash command that is not a write still passes and reads no policy in direct mode', async ($, on) => {
+  const w = hookWorld(on, { routes: () => ok(directAnswer()) }, {}, mainSession)
+  await $.session.start({ cwd: '/tmp/project' })
+  const commands = ['git status', 'ls', 'npm test', 'echo x > /dev/null 2>&1']
+  for (const command of commands) expect((await $.tool.call({ tool: 'Bash', command } as never)).deny).toBeUndefined()
+  expect(w.calls).toHaveLength(commands.length)
+  expect(routesReads(w)).toBe(0)
+})
+
+// Previous behavior of subagent writes: unchanged and no policy read.
+test('D10 a subagent write keeps its behavior in every mode: it passes, the registry stays denied, and no routes process starts', async ($, on) => {
+  const w = hookWorld(on, { routes: () => ok(delegateAnswer) }, {}, mainSession)
+  await $.session.start({ cwd: '/tmp/project' })
+  const registryText = 'Register decisions through kairo decisions add; do not write docs/decisions/registry.json directly.'
+  for (const tool of editTools) expect((await $.tool.call({ ...(editInput(tool, '/tmp/elsewhere/a.js') as object), agentId: 'sub' } as never)).deny).toBeUndefined()
+  for (const tool of ['Edit', 'Write', 'MultiEdit']) expect((await $.tool.call({ ...(editInput(tool, registryFile) as object), agentId: 'sub' } as never)).deny).toBe(registryText)
+  expect((await $.tool.call({ ...(editInput('NotebookEdit', registryFile) as object), agentId: 'sub' } as never)).deny).toBeUndefined()
+  expect(routesReads(w)).toBe(0)
+  expect(w.calls).toHaveLength(editTools.length + 1)
 })

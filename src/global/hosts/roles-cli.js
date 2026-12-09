@@ -47,6 +47,7 @@ export async function runTeamRolesCli(options, deps = {}) {
           ? await applyRoleFiles({ host: host.id, projectRoot, catalog, picks, env, yes, now: deps.now })
           : await planRoleFiles({ host: host.id, projectRoot, catalog, picks, env });
         result.hosts.push(stripPlan(outcome));
+        if (outcome.registration?.reason) result.warnings.push(`${host.id}: generated agent names not registered: ${outcome.registration.reason}`);
       }
     } else {
       for (const host of hosts) result.hosts.push(await retireRoleFiles({ host: host.id, projectRoot, yes }));

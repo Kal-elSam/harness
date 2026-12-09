@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { createProviderSpawn } from "../../runtime/provider-env.js";
 
 const EXECUTABLE = "opencode";
 const DEFAULT_TIMEOUT_MS = 120_000;
@@ -43,7 +44,9 @@ export function runOpencodeJson({
   const args = ["run", "--format", "json", "--model", modelRef, String(prompt)];
 
   return new Promise((resolve, reject) => {
-    const child = spawnImpl(EXECUTABLE, args, {
+    // Launch boundary: opencode's env is rebuilt from `env` (default process.env) through the canonical policy and asserted.
+    // OPENCODE_API_KEY is stripped (no authorization naming the tier is passed); the CLI uses its own login store under HOME/XDG.
+    const child = createProviderSpawn({ provider: "opencode", kind: "exec", spawnImpl })(EXECUTABLE, args, {
       cwd,
       env,
       stdio: ["ignore", "pipe", "pipe"]

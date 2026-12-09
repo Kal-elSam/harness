@@ -1,0 +1,19 @@
+{
+  "note": "Slug shapes copied from the first real Artificial Analysis and OpenRouter caches. Pointers only, no benchmark numbers.",
+  "aa": [
+    "claude-3-5-haiku", "claude-35-sonnet", "claude-35-sonnet-june-24", "claude-3-7-sonnet", "claude-3-7-sonnet-thinking",
+    "claude-3-haiku", "claude-3-opus", "claude-3-sonnet", "claude-4-1-opus", "claude-4-1-opus-thinking",
+    "claude-4-5-haiku", "claude-4-5-haiku-reasoning", "claude-4-5-sonnet", "claude-4-5-sonnet-thinking",
+    "claude-4-opus", "claude-4-opus-thinking", "claude-4-sonnet", "claude-4-sonnet-thinking",
+    "claude-opus-4-5", "claude-opus-4-5-thinking", "claude-opus-4-6-adaptive", "claude-opus-4-7-non-reasoning",
+    "claude-sonnet-4-6-non-reasoning-low-effort", "claude-fable-5-1-low", "claude-fable-5-2", "claude-fable-5-2-high",
+    "claude-fable-5-2-low", "claude-fable-5-2-medium", "claude-fable-5-2-xhigh", "claude-opus-5-5", "claude-opus-5-xhigh",
+    "claude-instant", "claude-21", "claude-2"
+  ],
+  "openRouter": [
+    "anthropic/claude-fable-5.2-20261109", "anthropic/claude-opus-5.5-20260921", "anthropic/claude-4.5-haiku-20251001",
+    "anthropic/claude-4.5-opus-20251124", "anthropic/claude-4.5-sonnet-20250929", "anthropic/claude-4.6-sonnet-20260217",
+    "anthropic/claude-5-fable-20260609", "anthropic/claude-3-7-sonnet-20250219", "anthropic/claude-4.1-opus-20250805",
+    "anthropic/claude-4-opus-20250522", "anthropic/claude-4-sonnet-20250522", "anthropic/claude-opus-5"
+  ]
+}

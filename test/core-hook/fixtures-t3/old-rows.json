@@ -1,0 +1,154 @@
+{
+ "ledger": [
+  {
+   "at": "2026-11-09T10:00:01.000Z",
+   "role": "Builder",
+   "agent": "Builder",
+   "adapterId": "codex",
+   "modelId": "m",
+   "source": "launch",
+   "taskId": "task-1",
+   "taskIdStatus": "linked",
+   "executionId": "exec-0000-000001"
+  },
+  {
+   "at": "2026-11-09T10:00:02.000Z",
+   "role": "Builder",
+   "agent": "Builder",
+   "adapterId": "codex",
+   "modelId": "m",
+   "source": "outcome",
+   "taskId": "task-1",
+   "taskIdStatus": "linked",
+   "executionId": "exec-0000-000001",
+   "status": "completed"
+  },
+  {
+   "at": "2026-11-09T10:00:03.000Z",
+   "role": "Reviewer",
+   "agent": "Reviewer",
+   "adapterId": "claude",
+   "modelId": "m",
+   "source": "launch",
+   "taskId": "task-1",
+   "taskIdStatus": "linked",
+   "executionId": "exec-0000-000002"
+  },
+  {
+   "at": "2026-11-09T10:00:08.000Z",
+   "role": "Reviewer",
+   "agent": "Reviewer",
+   "adapterId": "claude",
+   "modelId": "m",
+   "source": "outcome",
+   "taskId": "task-1",
+   "taskIdStatus": "linked",
+   "executionId": "exec-0000-000002",
+   "status": "completed"
+  }
+ ],
+ "trace": [
+  {
+   "schema": "kairo.routing-trace/v2",
+   "at": "2026-11-09T10:00:05.000Z",
+   "traceId": "trace-exec-0000-000002",
+   "executionId": "exec-0000-000002",
+   "parentExecutionId": null,
+   "governance": "governed",
+   "taskId": "task-1",
+   "taskIdStatus": "linked",
+   "admissionContract": "inactive",
+   "role": "Reviewer",
+   "agent": "Reviewer",
+   "cell": null,
+   "source": "hook",
+   "candidates": [],
+   "selectedProvider": null,
+   "selectedModel": null,
+   "rejectionReasons": [],
+   "selectionReason": null,
+   "routingDecision": {
+    "kind": "valid",
+    "code": null,
+    "reason": null
+   },
+   "effectiveLaunch": {
+    "agent": null,
+    "provider": "claude",
+    "model": "m",
+    "evidence": "unknown"
+   },
+   "requestedModelId": null,
+   "dispatchedModelAlias": null,
+   "observedModelId": null,
+   "identityStatus": "unverified",
+   "identityDivergence": "unverified",
+   "fallbackDetected": null,
+   "fallbackReason": null,
+   "override": false,
+   "quotaSnapshot": "unknown",
+   "policyVersion": {
+    "frontier": "aa-generalist-2026-10-29/v1",
+    "strategyFingerprint": null
+   },
+   "capabilityUsed": "unknown",
+   "estimatedConsumption": "unknown",
+   "observedConsumption": "unknown",
+   "attempts": "unknown",
+   "rework": "unknown",
+   "outcome": "unknown",
+   "verdict": "unknown"
+  },
+  {
+   "schema": "kairo.routing-trace/v2",
+   "at": "2026-11-09T10:00:07.000Z",
+   "traceId": "trace-exec-0000-000003",
+   "executionId": "exec-0000-000003",
+   "parentExecutionId": null,
+   "governance": "degraded",
+   "taskId": null,
+   "taskIdStatus": "absent",
+   "admissionContract": "inactive",
+   "role": "Builder",
+   "agent": "Builder",
+   "cell": null,
+   "source": "hook",
+   "candidates": [],
+   "selectedProvider": null,
+   "selectedModel": null,
+   "rejectionReasons": [],
+   "selectionReason": null,
+   "routingDecision": {
+    "kind": "absent",
+    "code": null,
+    "reason": null
+   },
+   "effectiveLaunch": {
+    "agent": null,
+    "provider": "codex",
+    "model": "m",
+    "evidence": "unknown"
+   },
+   "requestedModelId": null,
+   "dispatchedModelAlias": null,
+   "observedModelId": null,
+   "identityStatus": "unverified",
+   "identityDivergence": "unverified",
+   "fallbackDetected": true,
+   "fallbackReason": "Launch without a valid route",
+   "override": false,
+   "quotaSnapshot": "unknown",
+   "policyVersion": {
+    "frontier": "aa-generalist-2026-10-29/v1",
+    "strategyFingerprint": null
+   },
+   "capabilityUsed": "unknown",
+   "estimatedConsumption": "unknown",
+   "observedConsumption": "unknown",
+   "attempts": "unknown",
+   "rework": "unknown",
+   "outcome": "unknown",
+   "verdict": "unknown"
+  }
+ ]
+}

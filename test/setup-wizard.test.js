@@ -1,9 +1,11 @@
 import test from "node:test";
+import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, readlink, lstat, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { collectInstallFailures, blockedBeforeWrite } from "../src/global/global-installer.js";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { runHarnessSetup, shouldUseSetupWizard } from "../src/global/setup.js";
@@ -41,12 +43,14 @@ function createMockPrompts({
   agentValues = ["cursor", "codex"],
   componentValues = null,
   confirmValue = true,
-  cancelAt = null
+  cancelAt = null,
+  onConfirm = null
 } = {}) {
   const calls = {
     intro: [],
     notes: [],
     outro: [],
+    confirms: 0,
     cancelled: false
   };
 
@@ -90,6 +94,8 @@ function createMockPrompts({
       return resolvedComponents;
     },
     async confirm() {
+      calls.confirms += 1;
+      await onConfirm?.();
       if (cancelAt === "confirm") return CANCEL;
       return confirmValue;
     }
@@ -310,4 +316,169 @@ test("setup --dry-run --agents cursor writes nothing without wizard blocking", a
   assert.equal(cli.status, 0, cli.stderr);
   assert.match(cli.stdout, /Dry run: nothing was written/);
   assert.equal(existsSync(paths.statePath), false);
+});
+
+// MA25b: a component link conflict is found before any confirmation is asked, and again right before the apply.
+
+async function walkSignature(root) {
+  const out = [];
+  const walk = async (dir) => {
+    for (const entry of (await readdir(dir)).sort()) {
+      const path = join(dir, entry);
+      const info = await lstat(path);
+      if (info.isSymbolicLink()) out.push(`${path} -> ${await readlink(path)}`);
+      else if (info.isDirectory()) { out.push(`${path}/`); await walk(path); } else out.push(`${path} ${createHash("sha256").update(await readFile(path)).digest("hex")}`);
+    }
+  };
+  await walk(root);
+  return out;
+}
+
+async function linkedHome() {
+  const homeDir = await createFakeHome();
+  const outside = await mkdtemp(join(tmpdir(), "harness-setup-wizard-outside-"));
+  const mine = join(outside, "mine.md");
+  await writeFile(mine, "mine\n");
+  const link = join(homeDir, ".harness", "components", "orchestrator", "orchestrator.md");
+  await mkdir(dirname(link), { recursive: true });
+  await symlink(mine, link);
+  return { homeDir, outside, mine, link };
+}
+
+function captureConsole() {
+  const lines = [];
+  const original = console.log;
+  console.log = (...args) => lines.push(args.join(" "));
+  return { lines, restore: () => { console.log = original; } };
+}
+
+test("wizard with a component link conflict asks no confirmation, writes nothing and ends in the failed conflict result", async () => {
+  const { homeDir, outside, mine, link } = await linkedHome();
+  const before = [...await walkSignature(homeDir), ...await walkSignature(outside)];
+  const prompts = createMockPrompts();
+  const captured = captureConsole();
+  let outcome;
+  try {
+    outcome = await runHarnessSetup({
+      ...baseOptions,
+      homeDir,
+      interactive: true,
+      inkCapable: false,
+      runSetupWizardImpl: async (args) => runSetupWizard({ ...args, prompts })
+    });
+  } finally { captured.restore(); }
+
+  assert.equal(prompts.calls.confirms, 0, "the confirmation was never asked");
+  assert.equal(outcome.cancelled, false);
+  assert.equal(outcome.usedWizard, true);
+  const failures = collectInstallFailures(outcome.result);
+  assert.deepEqual(failures.map((failure) => failure.label), ["component files"]);
+  assert.equal(blockedBeforeWrite(outcome.result), true);
+  const text = captured.lines.join("\n");
+  assert.ok(text.includes(`Component link conflict: component orchestrator: ${link} is a symbolic link`));
+  assert.match(text, /remove or replace the link with a regular file or directory, then run kairo setup again/);
+  assert.match(text, /Nothing will be written and no confirmation is asked: setup fails on this conflict\./);
+  assert.equal(existsSync(harnessHomePaths(homeDir).statePath), false);
+  assert.equal(await readFile(mine, "utf8"), "mine\n");
+  assert.deepEqual([...await walkSignature(homeDir), ...await walkSignature(outside)], before);
+});
+
+test("wizard: a link created after the confirmation and before the apply gives the conflict outcome with nothing written", async () => {
+  const homeDir = await createFakeHome();
+  const outside = await mkdtemp(join(tmpdir(), "harness-setup-wizard-outside-"));
+  const mine = join(outside, "mine.md");
+  await writeFile(mine, "mine\n");
+  const link = join(homeDir, ".harness", "components", "orchestrator", "orchestrator.md");
+  const prompts = createMockPrompts({
+    onConfirm: async () => {
+      await mkdir(dirname(link), { recursive: true });
+      await symlink(mine, link);
+    }
+  });
+  const captured = captureConsole();
+  let outcome;
+  try {
+    outcome = await runHarnessSetup({
+      ...baseOptions,
+      homeDir,
+      interactive: true,
+      inkCapable: false,
+      runSetupWizardImpl: async (args) => runSetupWizard({ ...args, prompts })
+    });
+  } finally { captured.restore(); }
+
+  assert.equal(prompts.calls.confirms, 1, "the confirmation was asked once, before the link existed");
+  assert.deepEqual(collectInstallFailures(outcome.result).map((failure) => failure.label), ["component files"]);
+  assert.equal(blockedBeforeWrite(outcome.result), true);
+  assert.equal(outcome.result.integrations.components.conflicts[0].path, link);
+  assert.equal(existsSync(harnessHomePaths(homeDir).statePath), false);
+  assert.equal(await readFile(mine, "utf8"), "mine\n");
+  assert.deepEqual(await walkSignature(homeDir), [
+    join(homeDir, ".codex") + "/", join(homeDir, ".cursor") + "/", join(homeDir, ".harness") + "/",
+    join(homeDir, ".harness", "components") + "/", join(homeDir, ".harness", "components", "orchestrator") + "/", `${link} -> ${mine}`
+  ].sort());
+});
+
+test("wizard without a conflict asks its confirmation once and applies as before", async () => {
+  const homeDir = await createFakeHome({ withCursorConfig: true });
+  const prompts = createMockPrompts();
+  const outcome = await runHarnessSetup({
+    ...baseOptions,
+    homeDir,
+    interactive: true,
+    inkCapable: false,
+    runSetupWizardImpl: async (args) => runSetupWizard({ ...args, prompts })
+  });
+  assert.equal(prompts.calls.confirms, 1);
+  assert.equal(outcome.cancelled, false);
+  assert.deepEqual(collectInstallFailures(outcome.result), []);
+  assert.ok(existsSync(harnessHomePaths(homeDir).statePath));
+});
+
+test("the readline plan prompt of runHarnessSetup is not asked when a component is linked", async () => {
+  const { homeDir, mine } = await linkedHome();
+  const questions = [];
+  const createPrompt = () => {
+    const prompt = async (question) => { questions.push(question); return ""; };
+    prompt.close = async () => {};
+    return prompt;
+  };
+  const captured = captureConsole();
+  let outcome;
+  try {
+    outcome = await runHarnessSetup({ ...baseOptions, homeDir, interactive: true, inkCapable: true, createPrompt });
+  } finally { captured.restore(); }
+  assert.equal(questions.some((question) => /Apply this plan|Apply managed changes/.test(question)), false, questions.join("|"));
+  assert.deepEqual(collectInstallFailures(outcome.result).map((failure) => failure.label), ["component files"]);
+  assert.match(captured.lines.join("\n"), /Nothing will be written and no confirmation is asked/);
+  assert.equal(existsSync(harnessHomePaths(homeDir).statePath), false);
+  assert.equal(await readFile(mine, "utf8"), "mine\n");
+});
+
+// MA25b second correction: a skipped question is never consent. A detected conflict never reaches the apply.
+
+test("wizard: a conflict detected and then removed before the setup reacts ends cancelled, with no confirmation and nothing written", async () => {
+  const { homeDir, outside, mine, link } = await linkedHome();
+  const prompts = createMockPrompts();
+  const captured = captureConsole();
+  let outcome;
+  try {
+    outcome = await runHarnessSetup({
+      ...baseOptions,
+      homeDir,
+      interactive: true,
+      inkCapable: false,
+      runSetupWizardImpl: async (args) => {
+        const wizard = await runSetupWizard({ ...args, prompts });
+        await rm(link, { force: true }); // another process removes the link after the wizard saw it
+        return wizard;
+      }
+    });
+  } finally { captured.restore(); }
+  assert.equal(prompts.calls.confirms, 0, "no confirmation was asked");
+  assert.equal(outcome.cancelled, true, "a skipped question is never consent: nothing is applied");
+  assert.equal(existsSync(harnessHomePaths(homeDir).statePath), false);
+  assert.equal(await readFile(mine, "utf8"), "mine\n");
+  assert.equal(existsSync(join(homeDir, ".harness", "components", "sdd-core")), false, "no component was written");
+  assert.deepEqual(await walkSignature(outside), [`${join(outside, "mine.md")} ${createHash("sha256").update("mine\n").digest("hex")}`]);
 });

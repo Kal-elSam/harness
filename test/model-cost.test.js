@@ -46,23 +46,32 @@ test("S21 missing task cost preserves price fallback including invalid values", 
     assert.equal(resolveModelCost({ costPerTask, priceInputPerMTok: 2, priceOutputPerMTok: 8 }).weight, 10);
   }
 });
-test("S21 mixed pool converts price fallback using median observed task/price ratio", () => {
+// Data comparability (owner decision, priority 2) re-pins the two S21 mixed-pool tests: a measured task cost and a list
+// price scaled by the pool ratio are different quantities, so a pool where one model lacks a measured task cost is
+// ranked on list prices alone, and a model with no list price stays unknown (never a rank invented from another unit).
+test("S21 mixed pool ranks on list prices: the measured task costs are not mixed with a ratio-scaled price", () => {
   const model = (costPerTask, price) => ({ costPerTask, priceInputPerMTok: price / 2, priceOutputPerMTok: price / 2 });
   const rows = [model(1, 10), model(4, 20), model(9, 30), model(null, 20)].map(model => ({ model }));
   const weights = withQuotaCosts(rows, null).map(row => row.quotaCostWeight);
-  assert.deepEqual(weights, [1, 4, 9, 4]);
+  assert.deepEqual(weights, [10, 20, 30, 20]);
   assert.deepEqual(withQuotaCosts(rows.slice().reverse(), null).map(row => row.quotaCostWeight), weights.slice().reverse());
 });
+test("S21 a pool where every model has a measured task cost of one variant ranks on the task costs", () => {
+  const model = (costPerTask, price) => ({ costPerTask, priceInputPerMTok: price / 2, priceOutputPerMTok: price / 2 });
+  const rows = [model(1, 10), model(4, 20), model(9, 30)].map(model => ({ model }));
+  assert.deepEqual(withQuotaCosts(rows, null).map(row => row.quotaCostWeight), [1, 4, 9]);
+});
 
-test("S21 unanchored mixed costs use relative ranks rather than incompatible units", () => {
+test("S21 task-cost-only models are unknown beside list-price-only models: no relative rank is invented", () => {
   const rows = [{ model: { costPerTask: 2 } }, { model: { costPerTask: 4 } },
     { model: { priceInputPerMTok: 10, priceOutputPerMTok: 10 } },
     { model: { priceInputPerMTok: 20, priceOutputPerMTok: 20 } }];
-  assert.deepEqual(withQuotaCosts(rows, null).map(row => row.quotaCostWeight), [.5, 1, .5, 1]);
+  assert.deepEqual(withQuotaCosts(rows, null).map(row => row.quotaCostWeight), [Infinity, Infinity, 20, 40]);
+  assert.deepEqual(withQuotaCosts(rows, null).map(row => row.taskCost), Array(4).fill("unknown"));
 });
 test("S21 zero task costs and exhausted quota preserve existing semantics", () => {
   const rows = [{ model: { adapterId: "codex", costPerTask: 0 } },
-    { model: { priceInputPerMTok: 2, priceOutputPerMTok: 2 } }];
+    { model: { costPerTask: 3 } }];
   assert.equal(withQuotaCosts(rows, null)[0].quotaCostWeight, 0);
   assert.equal(withQuotaCosts(rows, { codex: { quotaRemainingPercent: 0 } })[0].quotaCostWeight, Infinity);
 });

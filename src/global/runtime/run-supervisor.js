@@ -1,5 +1,6 @@
 import { assertDelegatedWriteAdmission } from "./delegated-write-admission.js";
 import { spawn } from "node:child_process";
+import { isolatedLaunchScope } from "../team/isolated-scope.js";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { RUN_STATES } from "./run-types.js";
@@ -20,12 +21,15 @@ import { consumeRunHandoff } from "./run-handoff.js";
 import { isRunCancelRequested } from "./run-cancel-signal.js";
 import { readSupervisorLock, touchSupervisorLock, writeSupervisorLock } from "./run-supervisor-lock.js";
 import { shouldPersistTranscript } from "./run-redact.js";
+import { createProviderSpawn } from "./provider-env.js";
 import {
+  ORCH_RUNTIME_ENV,
   buildOrchestratedRuntimeEnv,
   normalizeRunStrategy,
   resolveOrchestratedExtensionPath
 } from "./run-strategy.js";
 import { finalizeOrchState, RUN_STRATEGIES } from "./orchestration/index.js";
+import { directiveBindingError, exhaustionState } from "../team/launch-gate.js";
 
 async function shouldPreserveCancelledState(homeDir, runId) {
   const fresh = await readRunState(homeDir, runId);
@@ -77,6 +81,8 @@ export async function supervisePreparedRun({
   activeProcesses = null,
   resolveAdapterImpl = resolveExecutionAdapter
 }) {
+  // 03A: the isolated-home guard comes first, so a refusal leaves the handoff in place.
+  isolatedLaunchScope(homeDir);
   const handoff = await consumeRunHandoff(homeDir, runId);
   const adapter = resolveAdapterImpl(handoff.agentId);
   // A caller-supplied timeoutMs always wins; otherwise the adapter's own
@@ -110,13 +116,17 @@ export async function supervisePreparedRun({
   });
 
   let launchCwd = handoff.cwd;
+  // The admission result of a strict write run: Claude's launch is built only from the record it carries (srt whole-process).
+  let writeAdmission = null;
+  const launchRole = metadata.role ?? null;
   try {
     const preflight = await adapter.preflight({ cwd: handoff.cwd, permissions: handoff.permissions ?? [],
-      requireVerifiedWriteContainment: handoff.requireVerifiedWriteContainment === true });
+      requireVerifiedWriteContainment: handoff.requireVerifiedWriteContainment === true, role: launchRole, model: handoff.model ?? null });
     if (handoff.requireVerifiedWriteContainment === true) {
       const admission = assertDelegatedWriteAdmission(handoff.agentId, { cwd: handoff.cwd, permissions: handoff.permissions ?? [],
-        writeContainment: preflight?.writeContainment });
+        writeContainment: preflight?.writeContainment, launch: { role: launchRole, model: handoff.model ?? null } });
       launchCwd = admission.root ?? launchCwd;
+      writeAdmission = admission;
     }
   } catch (error) {
     metadata = transitionRunState(metadata, RUN_STATES.FAILED, { error: error.message });
@@ -126,29 +136,93 @@ export async function supervisePreparedRun({
     }), { captureTranscript: shouldPersistTranscript(captureTranscript) });
     throw error;
   }
-  const launch = adapter.buildLaunch({
-    task: handoff.task,
-    cwd: launchCwd,
-    model: handoff.model,
-    permissions: handoff.permissions ?? [],
-    requireVerifiedWriteContainment: handoff.requireVerifiedWriteContainment === true,
-    profile: handoff.profile ?? null,
-    strategy,
-    extensionPath
-  });
+  // MA1: the directive admitted at the gate is revalidated with the same rule at the last moment before the spawn. An expired or inconsistent
+  // directive, or a pair other than the admitted one, means no provider process and a typed refusal.
+  const admission = handoff.admission;
+  // MA2: a degraded X7 launch (corrupt contract, no directive) is still bound by a confirmed current exhaustion of the provider about to run.
+  if (admission?.kind === "degraded") {
+    const exhausted = await exhaustionState({ homeDir, projectRoot: admission.projectRoot, provider: handoff.agentId });
+    if (exhausted === "marker") {
+      const message = "Launch refused (a confirmed exhaustion of the provider is current) at spawn: nothing was launched.";
+      const refusal = Object.assign(new Error(message), { code: "LAUNCH_REFUSED", reason: "DIRECTIVE_INVALID_AT_SPAWN" });
+      metadata = transitionRunState(metadata, RUN_STATES.FAILED, { error: message });
+      await writeRunState(homeDir, metadata);
+      await appendRunEvent(homeDir, createRunEvent({ runId, type: "run.failed", data: { error: message } }), { captureTranscript: shouldPersistTranscript(captureTranscript) });
+      throw refusal;
+    }
+  }
+  if (admission?.directive) {
+    // MA1b: the same reader as the gate; a confirmed current exhaustion of the provider about to run means the admitted directive no longer holds.
+    // MA1d: an unreadable source does not refuse here: the admitted decision already accounts for it (P13 continuity); only reuse is blocked by it.
+    // MA1c: it is awaited FIRST, so the binding check below reads a fresh clock and nothing is awaited between that check and the spawn.
+    const exhausted = await exhaustionState({ homeDir, projectRoot: admission.projectRoot, provider: handoff.agentId });
+    const why = directiveBindingError(admission.directive, { attemptId: admission.attemptId, projectRoot: admission.projectRoot, role: admission.role,
+      originalProvider: admission.originalProvider, originalModel: admission.originalModel, provider: handoff.agentId, model: handoff.model ?? null, now: Date.now() })
+      ?? (exhausted === "marker" ? "a confirmed exhaustion of the provider is current" : undefined);
+    if (why) {
+      const message = `Launch refused (${why}) at spawn: nothing was launched.`;
+      const refusal = Object.assign(new Error(message), { code: "LAUNCH_REFUSED", reason: "DIRECTIVE_INVALID_AT_SPAWN", directive: admission.directive });
+      metadata = transitionRunState(metadata, RUN_STATES.FAILED, { error: message });
+      await writeRunState(homeDir, metadata);
+      await appendRunEvent(homeDir, createRunEvent({ runId, type: "run.failed", data: { error: message } }), { captureTranscript: shouldPersistTranscript(captureTranscript) });
+      throw refusal;
+    }
+  }
 
-  const child = spawnImpl(launch.command, launch.args, {
-    cwd: launch.cwd,
-    env: buildOrchestratedRuntimeEnv({
-      homeDir,
-      rootRunId: runId,
-      rootTaskId: metadata.lineage?.taskId,
-      cliVersion: metadata.cliVersion,
+  // The launch is built here, after every awaited admission step and right before the spawn, so the adapter's Codex trust lookup
+  // is as close to the start of the child as this code can put it.
+  let launch;
+  try {
+    launch = adapter.buildLaunch({
+      task: handoff.task,
+      cwd: launchCwd,
+      model: handoff.model,
+      permissions: handoff.permissions ?? [],
+      requireVerifiedWriteContainment: handoff.requireVerifiedWriteContainment === true,
+      role: launchRole,
+      admittedWrite: writeAdmission?.claudeWriteContainment ?? null,
+      profile: handoff.profile ?? null,
       strategy,
-      baseEnv: launch.env ?? process.env
-    }),
-    stdio: ["ignore", "pipe", "pipe"]
-  });
+      extensionPath
+    });
+  } catch (error) {
+    // A launch the adapter refuses (for example an unknown Codex trust state) fails the run with its reason; nothing is spawned.
+    metadata = transitionRunState(metadata, RUN_STATES.FAILED, { error: error.message });
+    await writeRunState(homeDir, metadata);
+    await appendRunEvent(homeDir, createRunEvent({
+      runId, type: "run.failed", data: { error: error.message }
+    }), { captureTranscript: shouldPersistTranscript(captureTranscript) });
+    throw error;
+  }
+  // The launch boundary: the environment is rebuilt through the canonical provider environment policy (allowlist, then assertion)
+  // right where the process is created, so an adapter that hands back a raw or missing env still cannot reach a billing route.
+  // The orchestrated runtime variables are kairo's own and are carried explicitly; an unknown adapter id refuses with nothing spawned.
+  let child;
+  try {
+    child = createProviderSpawn({ provider: adapter.id, kind: "exec", spawnImpl, keep: Object.values(ORCH_RUNTIME_ENV) })(launch.command, launch.args, {
+      cwd: launch.cwd,
+      env: buildOrchestratedRuntimeEnv({
+        homeDir,
+        rootRunId: runId,
+        rootTaskId: metadata.lineage?.taskId,
+        cliVersion: metadata.cliVersion,
+        strategy,
+        baseEnv: launch.env ?? process.env
+      }),
+      stdio: ["ignore", "pipe", "pipe"]
+    });
+  } catch (error) {
+    // A launch that carries a cleanup (Claude's per-run srt settings file) releases it when nothing was spawned.
+    try { launch.cleanup?.(); } catch { /* the file lives in a Kairo-owned temp directory */ }
+    if (error?.name !== "ProviderEnvPolicyError") throw error;
+    // A refused environment spawns nothing: the run fails with the names-only reason, like any launch the adapter refuses.
+    metadata = transitionRunState(metadata, RUN_STATES.FAILED, { error: error.message });
+    await writeRunState(homeDir, metadata);
+    await appendRunEvent(homeDir, createRunEvent({
+      runId, type: "run.failed", data: { error: error.message }
+    }), { captureTranscript: shouldPersistTranscript(captureTranscript) });
+    throw error;
+  }
   activeProcesses?.set(runId, child);
 
   let stdoutBuffer = "";
@@ -394,6 +468,12 @@ export async function supervisePreparedRun({
   });
 
   armIdleTimeout();
+
+  // The per-run settings file of a strict Claude launch is removed once the run has settled, whatever its outcome.
+  if (typeof launch.cleanup === "function") {
+    const release = () => { try { launch.cleanup(); } catch { /* the file lives in a Kairo-owned temp directory */ } };
+    completion.then(release, release);
+  }
 
   void serializeStateWrite(async () => {
     metadata = {

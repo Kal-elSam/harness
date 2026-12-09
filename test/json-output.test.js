@@ -87,7 +87,7 @@ test("status --json before setup reports missing and exits non-zero", async () =
 
 test("status --json after setup reports ok and exits zero", async () => {
   const homeDir = await createFakeHome();
-  await installGlobalHarness({ ...baseOptions, homeDir });
+  await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
 
   const cli = runHarness(["status", "--json"], homeDir);
   assert.equal(cli.status, 0, cli.stderr);
@@ -102,7 +102,7 @@ test("sync --dry-run --json with drift reports planned repairs and does not writ
   const homeDir = await createFakeHome();
   const paths = harnessHomePaths(homeDir);
 
-  await installGlobalHarness({ ...baseOptions, homeDir });
+  await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
   const assetPath = join(paths.root, "components", "sdd-core", "workflow.md");
   await unlink(assetPath);
   assert.equal(existsSync(assetPath), false);
@@ -121,7 +121,7 @@ test("sync --dry-run --json with drift reports planned repairs and does not writ
 
 test("doctor --json preserves detailed checks", async () => {
   const homeDir = await createFakeHome();
-  await installGlobalHarness({ ...baseOptions, homeDir });
+  await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
 
   const cli = runHarness(["doctor", "--json"], homeDir);
   assert.equal(cli.status, 0, cli.stderr);

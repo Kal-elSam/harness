@@ -25,7 +25,7 @@ function result(f, ...args) {
   return JSON.parse(p.stdout);
 }
 
-test('init previews native and wrapper Builders; researchers remain explicitly unmapped', async t => {
+test('init previews native and wrapper Builders; researchers stay unmapped because no approved seat holds the available Researcher role', async t => {
   const f = await setup(t);
   await f.put(f.home, '.claude/agents/team-builder.md', f.md('team-builder', 'sonnet'));
   await f.put(f.cwd, '.claude/agents/team-builder-codex.md', f.md('team-builder-codex', '', 'Run `codex exec "$TASK"`.'));
@@ -36,7 +36,8 @@ test('init previews native and wrapper Builders; researchers remain explicitly u
   assert.equal(out.applied, false);
   assert.deepEqual(out.roles, [{ id: 'Builder', agents: [{ name: 'team-builder', adapterId: 'claude' }, { name: 'team-builder-codex', adapterId: 'codex' }] }]);
   assert.equal(out.unmapped.length, 2);
-  assert.ok(out.unmapped.every(a => /researcher.*catalog/i.test(a.reason)));
+  // Step 4: Researcher is now a catalog role (an available responsibility), so the reason is the missing seat, not a missing role. Nothing is registered.
+  assert.ok(out.unmapped.every(a => /Role Researcher is not in the analysis-approved team/.test(a.reason)), JSON.stringify(out.unmapped));
   assert.deepEqual(await tree(f.home), before);
 });
 

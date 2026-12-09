@@ -10,9 +10,14 @@ import {
 } from "../src/global/intelligence/model-candidate-catalog.js";
 import { buildAiTeam as buildAiTeamPolicy, buildEfficientTeam as buildEfficientTeamPolicy } from "../src/global/intelligence/model-intelligence.js";
 import { LEGACY_DEFAULT_ROLE_CAPABILITIES } from "./helpers/legacy-default-team.js";
+
+// L126: the hard cap of two roles per model leaves a two-model fixture unable to seat eight roles. Tests that assert one
+// role build only that role, so the expectation is about the role and not about overflow.
+const onlyRole = name => ({ [name]: LEGACY_DEFAULT_ROLE_CAPABILITIES[name] });
 // S4 flipped the default team to the v2 roles; these fixtures pin the legacy role set so the selection mechanics they assert stay unchanged.
 const buildAiTeam = (models, eligibility, registry, capabilities = LEGACY_DEFAULT_ROLE_CAPABILITIES, options) => buildAiTeamPolicy(models, eligibility, registry, capabilities, options);
 const buildEfficientTeam = (models, eligibility, registry, options = {}) => buildEfficientTeamPolicy(models, eligibility, registry, { roleCapabilities: LEGACY_DEFAULT_ROLE_CAPABILITIES, ...options });
+import { confirmedIdentity } from "./helpers/confirmed-identity.js";
 import { createRoleAptitudeEvidenceStore } from "../src/global/intelligence/role-aptitude-evidence.js";
 import { currentProbeForRole, isRoleCapabilityVerified } from "../src/global/intelligence/role-aptitude-selection.js";
 import { ENTITLEMENT } from "../src/global/observability/claude-model-entitlement.js";
@@ -48,7 +53,8 @@ function operationalPass(store, { adapterId, modelId, role, accountKey = "defaul
     cost,
     durationMs,
     validatorId: probe.validatorId,
-    validatorVersion: probe.validatorVersion
+    validatorVersion: probe.validatorVersion,
+    identity: confirmedIdentity({ adapterId, modelId, probe })
   });
 }
 
@@ -124,7 +130,8 @@ test("synthetic pass never enables production competition", () => {
       evidenceStatus: "unscored"
     }
   ];
-  const team = buildAiTeam(models, { codex: { ok: true }, "opencode-go": { ok: true } }, null, undefined, {
+  // T38: the composition search keeps the most critical seats when the hard cap cannot seat every role, so only the asserted role is built.
+  const team = buildAiTeam(models, { codex: { ok: true }, "opencode-go": { ok: true } }, null, onlyRole("Explorer"), {
     ownedEvidenceStore: store
   });
   const explorer = team.find((e) => e.role === "Explorer");
@@ -159,13 +166,14 @@ test("owned evidence is isolated by accountKey and probe version", () => {
     scored("claude", "gpt-b", 90, 90)
   ];
   const eligibility = { codex: { ok: true }, claude: { ok: true } };
-  const teamA = buildAiTeam(models, eligibility, null, undefined, {
+  // T38: the composition search keeps the most critical seats when the hard cap cannot seat every role, so only the asserted role is built.
+  const teamA = buildAiTeam(models, eligibility, null, onlyRole("Explorer"), {
     ownedEvidenceStore: store,
     accountKey: "acct-a"
   });
   assert.equal(teamA.find((e) => e.role === "Explorer")?.primary.modelId, "gpt-a");
 
-  const teamB = buildAiTeam(models, eligibility, null, undefined, {
+  const teamB = buildAiTeam(models, eligibility, null, onlyRole("Explorer"), {
     ownedEvidenceStore: store,
     accountKey: "acct-b"
   });
@@ -184,7 +192,7 @@ test("later operational fail removes competition; later error keeps prior pass",
   const eligibility = { codex: { ok: true }, claude: { ok: true } };
   operationalPass(store, { adapterId: "codex", modelId: "gpt-pass", role: "Test Runner" });
 
-  let team = buildAiTeam(models, eligibility, null, undefined, { ownedEvidenceStore: store });
+  let team = buildAiTeam(models, eligibility, null, onlyRole("Test Runner"), { ownedEvidenceStore: store });
   assert.equal(team.find((e) => e.role === "Test Runner")?.primary.modelId, "gpt-pass");
 
   store.recordAttempt({
@@ -199,7 +207,7 @@ test("later operational fail removes competition; later error keeps prior pass",
     validatorId: probe.validatorId,
     validatorVersion: probe.validatorVersion
   });
-  team = buildAiTeam(models, eligibility, null, undefined, { ownedEvidenceStore: store });
+  team = buildAiTeam(models, eligibility, null, onlyRole("Test Runner"), { ownedEvidenceStore: store });
   assert.notEqual(team.find((e) => e.role === "Test Runner")?.decisionEvidence?.decisionType, "owned-evidence");
 
   operationalPass(store, { adapterId: "codex", modelId: "gpt-pass", role: "Test Runner" });
@@ -216,7 +224,7 @@ test("later operational fail removes competition; later error keeps prior pass",
     validatorId: probe.validatorId,
     validatorVersion: probe.validatorVersion
   });
-  team = buildAiTeam(models, eligibility, null, undefined, { ownedEvidenceStore: store });
+  team = buildAiTeam(models, eligibility, null, onlyRole("Test Runner"), { ownedEvidenceStore: store });
   assert.equal(team.find((e) => e.role === "Test Runner")?.primary.modelId, "gpt-pass");
   assert.equal(team.find((e) => e.role === "Test Runner")?.decisionEvidence?.decisionType, "owned-evidence");
 });
@@ -231,7 +239,8 @@ test("blocked provider cannot win via owned evidence", () => {
   const team = buildAiTeam(models, {
     codex: { ok: false, reason: "quota" },
     claude: { ok: true }
-  }, null, undefined, { ownedEvidenceStore: store });
+  // T38: the composition search keeps the most critical seats when the hard cap cannot seat every role, so only the asserted role is built.
+  }, null, onlyRole("Architect"), { ownedEvidenceStore: store });
   const architect = team.find((e) => e.role === "Architect");
   assert.notEqual(architect?.primary.modelId, "gpt-blocked");
 });
@@ -299,7 +308,8 @@ test("without ownedEvidenceStore, public AA path unchanged", () => {
     scored("codex", "gpt-weak", 20, 20),
     scored("claude", "claude-strong", 90, 90)
   ];
-  const team = buildAiTeam(models, { codex: { ok: true }, claude: { ok: true } });
+  // T38: the composition search keeps the most critical seats when the hard cap cannot seat every role, so only the asserted role is built.
+  const team = buildAiTeam(models, { codex: { ok: true }, claude: { ok: true } }, null, onlyRole("Explorer"));
   const explorer = team.find((e) => e.role === "Explorer");
   assert.equal(explorer.primary.modelId, "claude-strong");
   assert.notEqual(explorer.decisionEvidence?.decisionType, "owned-evidence");
@@ -320,18 +330,18 @@ test("an operational fail discards the model from the public path for that role;
   });
   const tester = team => team.find((e) => e.role === "Test Runner");
   for (const team of [
-    buildAiTeam(models, eligibility, null, undefined, { ownedEvidenceStore: store }),
-    buildEfficientTeam(models, eligibility, null, { ownedEvidenceStore: store })
+    buildAiTeam(models, eligibility, null, onlyRole("Test Runner"), { ownedEvidenceStore: store }),
+    buildEfficientTeam(models, eligibility, null, { ownedEvidenceStore: store, roleCapabilities: onlyRole("Test Runner") })
   ]) {
     assert.equal(tester(team)?.primary.modelId, "gpt-other");
     assert.notEqual(tester(team)?.fallback?.modelId, "claude-strong");
   }
   // Other roles keep the failed model: the fail is scoped to its probe's role.
-  assert.equal(buildAiTeam(models, eligibility, null, undefined, { ownedEvidenceStore: store })
+  assert.equal(buildAiTeam(models, eligibility, null, onlyRole("Explorer"), { ownedEvidenceStore: store })
     .find((e) => e.role === "Explorer")?.primary.modelId, "claude-strong");
 
   operationalPass(store, { adapterId: "claude", modelId: "claude-strong", role: "Test Runner" });
-  assert.equal(tester(buildAiTeam(models, eligibility, null, undefined, { ownedEvidenceStore: store }))?.primary.modelId, "claude-strong");
+  assert.equal(tester(buildAiTeam(models, eligibility, null, onlyRole("Test Runner"), { ownedEvidenceStore: store }))?.primary.modelId, "claude-strong");
 });
 
 // S4: v2 seats find the legacy-keyed probe evidence recorded before the migration.

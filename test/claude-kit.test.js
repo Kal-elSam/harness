@@ -64,6 +64,20 @@ test('every catalog role renders its own agent named kairo- plus the kebab-case 
   assert.match(renderKitAgent('kairo-debugger-fix').content, /root cause|Investigate|bug/i);
 });
 
+test('available responsibilities render read-only agents; only the Researcher gets the read-only web tools', () => {
+  const tools = name => renderKitAgent(name).content.split('\n').find(l => l.startsWith('tools:'));
+  assert.equal(tools('kairo-researcher'), 'tools: Read, Grep, Glob, Bash, mcp__codegraph__codegraph_explore, WebSearch, WebFetch');
+  assert.equal(tools('kairo-change-verifier'), 'tools: Read, Grep, Glob, Bash, mcp__codegraph__codegraph_explore');
+  for (const name of ['kairo-researcher', 'kairo-change-verifier']) {
+    assert.doesNotMatch(tools(name), /Edit|Write\b/, name);
+    assert.match(renderKitAgent(name).content, /Read-only\. Do NOT edit files\./, name);
+  }
+  // No other agent gained web tools.
+  for (const agent of KIT_AGENTS.filter(entry => entry.name !== 'kairo-researcher')) assert.doesNotMatch(agent.tools, /Web/, agent.name);
+  assert.equal(kitAgentForRole('Researcher'), 'kairo-researcher');
+  assert.equal(kitAgentForRole('Change Verifier'), 'kairo-change-verifier');
+});
+
 test('unchanged core agents retain bytes; test runner uses the split-role name', () => {
   const digest = name => createHash('sha256').update(renderKitAgent(name).content).digest('hex').slice(0, 16);
   assert.deepEqual(Object.fromEntries(CORE_NAMES.map(name => [name, digest(name)])), {
@@ -82,11 +96,11 @@ test('kitAgentForRole keeps the role: exact, unique suffix, otherwise none', () 
   assert.equal(kitAgentForRole(undefined), null);
 });
 
-test('parity table maps every hand-built team-* agent and keeps gentle-ai and researcher gaps explicit', () => {
+test('parity table maps every hand-built team-* agent and keeps the gentle-ai gap explicit', () => {
   const byHand = Object.fromEntries(KIT_PARITY.map(row => [row.handBuilt, row]));
   assert.deepEqual(Object.keys(byHand).sort(), [
     'team-builder', 'team-builder-codex', 'team-explorer', 'team-jd-judge-codex', 'team-plan-critic-codex',
-    'team-researcher', 'team-researcher-codex', 'team-reviewer-codex', 'team-test-runner'
+    'team-researcher', 'team-researcher-codex', 'team-reviewer-codex', 'team-test-runner', 'team-verifier'
   ]);
   assert.equal(byHand['team-builder'].kairo, 'kairo-builder');
   assert.equal(byHand['team-builder-codex'].kairo, 'kairo-builder');
@@ -95,7 +109,11 @@ test('parity table maps every hand-built team-* agent and keeps gentle-ai and re
   assert.equal(byHand['team-reviewer-codex'].kairo, 'kairo-reviewer');
   assert.equal(byHand['team-plan-critic-codex'].kairo, 'kairo-architect');
   assert.equal(byHand['team-jd-judge-codex'].kairo, null);
-  assert.equal(byHand['team-researcher'].kairo, null);
+  // Step 4: the Researcher and Change Verifier are available responsibilities with their own agents; no gap remains but gentle-ai's judge.
+  assert.equal(byHand['team-researcher'].kairo, 'kairo-researcher');
+  assert.equal(byHand['team-researcher-codex'].kairo, 'kairo-researcher');
+  assert.equal(byHand['team-verifier'].kairo, 'kairo-change-verifier');
+  assert.deepEqual(KIT_PARITY.filter(row => row.kairo === null).map(row => row.handBuilt), ['team-jd-judge-codex']);
   for (const row of KIT_PARITY.filter(r => r.kairo)) assert.ok(KIT_AGENTS.some(a => a.name === row.kairo), row.kairo);
 });
 
@@ -213,7 +231,7 @@ test('CLAUDE.md section is short, points at Kairo routing and states the context
   assert.ok(section.split('\n').length <= 16, `section has ${section.split('\n').length} lines`);
   assert.match(section, /kairo team route/);
   assert.match(section, /kairo team pacing/);
-  assert.match(section, /\[no-redirect\]/);
+  assert.doesNotMatch(section, /no-redirect|skip the rewrite/);
   assert.match(section, /CodeGraph/);
   assert.match(section, /Engram/);
   assert.match(section, /Graphify/);

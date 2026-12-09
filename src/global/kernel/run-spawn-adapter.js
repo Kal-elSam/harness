@@ -76,6 +76,8 @@ export function createRunSpawnAdapter({
       task: request.task,
       cwd: request.projectRoot,
       model: decision.model.modelId,
+      // The WorkRequest role selects the strict Claude tool set (Bash only for Debugger and Test Runner); it also reaches the launch gate.
+      role: request.role,
       permissions: [],
       allowUnsafePermissions: false,
       requireVerifiedWriteContainment: true,

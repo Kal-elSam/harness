@@ -33,6 +33,8 @@
 
 import { matchArtificialAnalysisScore } from "./model-intelligence.js";
 import { ENTITLEMENT } from "../observability/claude-model-entitlement.js";
+import { probePolicyForId } from "../catalog/hint-policy.js";
+import { catalogRowBillingGate } from "./billing-policy.js";
 
 /**
  * @typedef {"allowed"|"denied"|"unverified"|"not_applicable"} ModelEntitlementStatus
@@ -50,6 +52,7 @@ import { ENTITLEMENT } from "../observability/claude-model-entitlement.js";
  * @property {string|null} lineageKey - real, recognized model family/lineage (see LINEAGE_PARSERS) — null when the modelId doesn't match any recognized, conservative pattern. Never guessed.
  * @property {number|null} generation - a real, comparable version number within that lineage — null whenever lineageKey is null.
  * @property {"current"|"superseded"|"unknown"} lifecycle - "superseded" when a real, strictly newer generation under the SAME lineageKey is present on the SAME adapterId, or when a Cursor re-export of a Claude lineage lags a newer generation on the canonical `claude` adapter; "current" otherwise for recognized lineages; "unknown" whenever lineageKey is null. An unknown lineage NEVER excludes a candidate from anything downstream. Cursor exposing Claude Opus 5.5 must never supersede Claude's allowed Opus 5.
+ * @property {boolean} newerGenerationKnown - true when a strictly newer generation of the same lineage is present in the catalog (same adapter, or a Cursor re-export of a Claude lineage lagging the `claude` adapter), regardless of entitlement; false otherwise and whenever lineageKey is null. Lineage information only: it never changes lifecycle or any pool.
  * @property {{inputPerMTok: number, outputPerMTok: number}|null} resourceCost - real, provider-reported cost, when the provider actually reports one (OpenCode Go today) — never estimated or carried over from a different model.
  */
 
@@ -59,6 +62,17 @@ const AUTOMATIC_ENTITLEMENTS = new Set([ENTITLEMENT.ALLOWED, ENTITLEMENT.NOT_APP
 // proof (Codex/OpenCode Go/OpenCode Zen never gate on a per-model
 // entitlement map at all, whatever a caller might accidentally pass).
 const ENTITLEMENT_TRACKED_ADAPTERS = new Set(["claude", "cursor"]);
+
+// Adapters whose ONLY access proof is the per-model entitlement map: an absent
+// entry is "no evidence", never granted access. Every other adapter proves
+// availability another way (Codex account model list, Cursor pool probes, OpenCode
+// catalogs) and keeps its own rule. Claude "always needs live proof" (see resolveEntitlement).
+const ENTITLEMENT_PROOF_REQUIRED_ADAPTERS = new Set(["claude"]);
+
+/** True when an absent entitlement entry for this adapter means no access evidence. */
+export function requiresEntitlementProof(adapterId) {
+  return ENTITLEMENT_PROOF_REQUIRED_ADAPTERS.has(adapterId);
+}
 
 /**
  * Resolves per-model entitlement orthogonal to accessMode, via one central
@@ -181,7 +195,10 @@ export function stripDisplayVariant(rawDisplayName) {
 // (claude-models.js, "documented" — hand-maintained, regular naming).
 // Version "4-8" parses as generation 4.8, "5" as 5.0 — real, verified
 // against this session's live audit: opus-4-6 < opus-4-7 < opus-4-8 <
-// opus-5; sonnet-4-6 < sonnet-5; fable-5 < fable-5-1.
+// opus-5; sonnet-4-6 < sonnet-5; fable-5 < fable-5-1. An optional trailing
+// date segment of exactly eight digits (claude-haiku-4-5-20251001) is the
+// same family and generation as its undated form; any other suffix stays
+// unrecognized.
 //
 // glm-{version}[-tier]: OpenCode Go's GLM models. A tier suffix (e.g.
 // "-flash") produces a DIFFERENT lineageKey ("glm-flash") from the bare
@@ -212,7 +229,9 @@ export function stripDisplayVariant(rawDisplayName) {
 // (null) rather than inventing a lineage split.
 const EFFORT_SUFFIX_WORDS = new Set(["low", "medium", "high", "xhigh", "max", "none", "fast", "thinking"]);
 const LINEAGE_PARSERS = [
-  { pattern: /^claude-(opus|sonnet|fable|haiku)-(\d+(?:-\d+)?)$/, resolve: (m) => ({ lineageKey: `claude-${m[1]}`, generation: parseVersionToken(m[2]) }) },
+  // Stage 03A S27: the family is any lowercase word of the id, never a list written here: a family nobody has named yet resolves its lineage
+  // and generation from its own id, so its newer generation retires its older one like any other (owner decision of 2026-11-30, no models in code).
+  { pattern: /^claude-([a-z][a-z0-9]*)-(\d+(?:-\d{1,2})?)(?:-\d{8})?$/, resolve: (m) => resolveClaudeLineage(m[1], m[2]) },
   // A real, separate id ordering this session's own live integration
   // verification caught: Claude's documented catalog uses
   // "claude-{tier}-{version}" (claude-sonnet-5), but Cursor's own
@@ -226,7 +245,7 @@ const LINEAGE_PARSERS = [
   // as the same lineage's generations 4 and 5 — this is what actually
   // closes the original reported bug (an old Sonnet 4 still appearing
   // as an option once Sonnet 5 is real and accessible).
-  { pattern: /^claude-(\d+(?:\.\d+)?)-(opus|sonnet|fable|haiku)$/, resolve: (m) => ({ lineageKey: `claude-${m[2]}`, generation: parseFloat(m[1]) }) },
+  { pattern: /^claude-(\d+(?:\.\d+)?)-([a-z][a-z0-9]*)$/, resolve: (m) => resolveClaudeLineage(m[2], m[1]) },
   { pattern: /^glm-(\d+(?:\.\d+)?)(-[a-z0-9]+)?$/, resolve: (m) => resolveTieredVersion("glm", m[1], m[2]) },
   { pattern: /^gpt-(\d+(?:\.\d+)?)(-[a-z]+)?$/, resolve: (m) => resolveTieredVersion("gpt", m[1], m[2]) }
 ];
@@ -238,9 +257,12 @@ function resolveTieredVersion(base, versionToken, suffix) {
   return { lineageKey: tier ? `${base}-${tier}` : base, generation: parseFloat(versionToken) };
 }
 
-/** Turns Claude's real hyphenated minor-version token ("4-8") into a comparable number (4.8); a bare token ("5") becomes 5. */
-function parseVersionToken(token) {
-  return parseFloat(token.replace("-", "."));
+/** An unseparated multi-digit token can mean either a major or a fused major/minor. */
+function resolveClaudeLineage(family, versionToken) {
+  if (/^\d{2,}$/.test(versionToken)) return null;
+  // An effort or mode word is a variant of a model, never the name of a family.
+  if (EFFORT_SUFFIX_WORDS.has(family)) return null;
+  return { lineageKey: `claude-${family}`, generation: parseFloat(versionToken.replace("-", ".")) };
 }
 
 // A real gap this session's own live-catalog verification found AFTER
@@ -344,7 +366,28 @@ function applyLifecycle(catalog) {
       maxProvenGenerationByAdapterLineage.set(key, candidate.generation);
     }
   }
-  return catalog.map((candidate) => {
+  // Entitlement-blind maximum: lineage presence, not access proof.
+  const maxKnownGenerationByAdapterLineage = new Map();
+  for (const candidate of catalog) {
+    if (candidate.lineageKey == null) continue;
+    const key = `${candidate.adapterId}::${candidate.lineageKey}`;
+    const current = maxKnownGenerationByAdapterLineage.get(key);
+    if (current == null || candidate.generation > current) {
+      maxKnownGenerationByAdapterLineage.set(key, candidate.generation);
+    }
+  }
+  const newerGenerationKnownFor = (candidate) => {
+    if (candidate.lineageKey == null) return false;
+    const sameMax = maxKnownGenerationByAdapterLineage.get(`${candidate.adapterId}::${candidate.lineageKey}`);
+    if (sameMax != null && candidate.generation < sameMax) return true;
+    if (candidate.adapterId === "cursor" && candidate.lineageKey.startsWith("claude-")) {
+      const claudeMax = maxKnownGenerationByAdapterLineage.get(`claude::${candidate.lineageKey}`);
+      if (claudeMax != null && candidate.generation < claudeMax) return true;
+    }
+    return false;
+  };
+  return catalog.map((identity) => {
+    const candidate = { ...identity, newerGenerationKnown: newerGenerationKnownFor(identity) };
     if (candidate.lineageKey == null) return { ...candidate, lifecycle: "unknown" };
     const sameAdapterMax = maxProvenGenerationByAdapterLineage.get(
       `${candidate.adapterId}::${candidate.lineageKey}`
@@ -409,6 +452,69 @@ function resolveResourceCost(rawModel) {
   return typeof input === "number" && typeof output === "number" ? { inputPerMTok: input, outputPerMTok: output } : null;
 }
 
+// Configuration identity (slice 7, official-team-readiness T7). A configuration is
+// model plus effort: `adapterId::modelId::effort`. A key without an effort (the
+// `adapterId::modelId` form every existing store already uses) means effort
+// unspecified. Effort never creates another physical model: the physical key, which
+// the max-two-roles cap counts, stays `adapterId::modelId` (the candidateKey).
+const KEY_PART = /^[^\s:]+$/;
+const EFFORT_PART = /^[a-z][a-z0-9_-]{0,31}$/;
+
+/** `adapterId::modelId::effort`, or `adapterId::modelId` when the effort is unspecified (null). */
+export function configurationKey({ adapterId, modelId, effort = null } = {}) {
+  if (!KEY_PART.test(adapterId ?? "") || !KEY_PART.test(modelId ?? "")) throw new Error("configurationKey needs an adapterId and a modelId");
+  if (effort == null) return `${adapterId}::${modelId}`;
+  if (!EFFORT_PART.test(effort)) throw new Error(`configurationKey: invalid effort "${effort}"`);
+  return `${adapterId}::${modelId}::${effort}`;
+}
+
+/** {adapterId, modelId, effort} from a configuration key (effort null for an old two-part key), or null when malformed. */
+export function parseConfigurationKey(key) {
+  if (typeof key !== "string") return null;
+  const parts = key.split("::");
+  if (parts.length < 2 || parts.length > 3 || !parts.slice(0, 2).every((part) => KEY_PART.test(part))) return null;
+  if (parts.length === 3 && !EFFORT_PART.test(parts[2])) return null;
+  return { adapterId: parts[0], modelId: parts[1], effort: parts[2] ?? null };
+}
+
+/** The physical model identity `adapterId::modelId` of a configuration key or {adapterId, modelId}; null when malformed. */
+export function physicalModelKey(keyOrParts) {
+  const parts = typeof keyOrParts === "string" ? parseConfigurationKey(keyOrParts) : keyOrParts;
+  return parts && KEY_PART.test(parts.adapterId ?? "") && KEY_PART.test(parts.modelId ?? "") ? `${parts.adapterId}::${parts.modelId}` : null;
+}
+
+/**
+ * One configuration per effort the model lists, none unlisted. Without a list the
+ * model has the single effort-unspecified configuration.
+ * @param {{adapterId: string, modelId: string, supportedEfforts?: string[]|null}} model
+ * @returns {Array<{configurationKey: string, physicalKey: string, adapterId: string, modelId: string, effort: string|null}>}
+ */
+export function modelConfigurations({ adapterId, modelId, supportedEfforts } = {}) {
+  const efforts = Array.isArray(supportedEfforts) ? [...new Set(supportedEfforts.filter((effort) => EFFORT_PART.test(effort ?? "")))] : [];
+  const physicalKey = physicalModelKey({ adapterId, modelId });
+  return (efforts.length ? efforts : [null]).map((effort) => ({
+    configurationKey: configurationKey({ adapterId, modelId, effort }), physicalKey, adapterId, modelId, effort
+  }));
+}
+
+/**
+ * Efforts, default effort and context window a provider row declares (Codex
+ * `supportedReasoningEfforts`/`defaultReasoningEffort`/`contextWindow`, Anthropic
+ * published `efforts`/`defaultEffort`/`contextWindow`). Only the fields present are
+ * returned, so a row without them keeps the previous identity shape.
+ */
+function declaredConfiguration(rawModel) {
+  const out = {};
+  const listed = rawModel?.supportedReasoningEfforts ?? rawModel?.efforts;
+  const efforts = Array.isArray(listed) ? [...new Set(listed.filter((effort) => typeof effort === "string" && EFFORT_PART.test(effort)))] : [];
+  if (efforts.length) out.supportedEfforts = efforts;
+  const defaultEffort = rawModel?.defaultReasoningEffort ?? rawModel?.defaultEffort;
+  if (typeof defaultEffort === "string" && EFFORT_PART.test(defaultEffort)) out.defaultEffort = defaultEffort;
+  const contextWindow = Number(rawModel?.contextWindow);
+  if (Number.isSafeInteger(contextWindow) && contextWindow > 0) out.contextWindow = contextWindow;
+  return out;
+}
+
 /**
  * Builds one ModelCandidateIdentity for a single real provider model —
  * the Cursor "auto" router gets an honest, deliberately opaque identity
@@ -438,6 +544,7 @@ function buildCandidateIdentity(adapterId, rawModel, aaModels, matcher, modelEnt
   const matched = matcher(modelId, aaModels);
   const lineage = resolveLineage(modelId);
   return {
+    ...declaredConfiguration(rawModel),
     candidateKey: `${adapterId}::${modelId}`, modelId, modelName, rawDisplayName,
     adapterId, accessMode: resolveAccessMode(adapterId, modelId), entitlement, entitlementReason,
     evidenceStatus: resolveEvidenceStatus(matched),
@@ -501,19 +608,18 @@ export function buildCompleteCandidateCatalog(providerCatalogs, aaModels, deps =
 /**
  * Shared hydration for every real, scored selection candidate (from
  * scoreAvailableModels — the same real AA-matched pool buildAiTeam/
- * buildEfficientTeam already consume) that is NOT superseded, enriched
+ * buildEfficientTeam already consume), enriched
  * with its real ModelCandidateIdentity fields via a candidateKey join.
  * Deliberately does NOT recompute capability/role fit itself — that
  * stays model-intelligence.js's own job; a caller feeds this pool's
  * output straight into buildAiTeam/buildEfficientTeam/
  * bestModelPerRoleGlobal/etc. as their own `models` argument, in place
- * of raw scoreAvailableModels() output, so QUALITY/EFFICIENT TEAM
- * naturally stop considering a real, superseded old generation without
- * either team's own ranking logic needing to know why.
+ * of raw scoreAvailableModels() output.
  *
- * "current" and "unknown" lifecycle candidates are BOTH kept — an
- * unrecognized lineage never excludes a real candidate from being
- * recommended, only a PROVEN newer same-lineage successor does. Manual-
+ * Every lifecycle value ("current", "superseded", "unknown") is kept: a
+ * newer generation never retires an older one by itself — "superseded" is
+ * lineage information, and the older generation stays eligible while it is
+ * accessible. Manual-
  * only real candidates (Cursor, OpenCode Go today) are kept too.
  *
  * This is an internal, unfiltered-on-unverified building block — not a
@@ -541,7 +647,6 @@ function hydrateScoredCandidatePool(scoredAll, completeCatalog) {
     // scoreAvailableModels vs buildCompleteCandidateCatalog — defensive,
     // never excludes: an un-joined candidate is treated as lineage-
     // unknown, exactly like any other real unrecognized lineage.
-    if (identity?.lifecycle === "superseded") continue;
     const fallbackEntitlement = scored.adapterId === "claude"
       ? ENTITLEMENT.UNVERIFIED
       : ENTITLEMENT.NOT_APPLICABLE;
@@ -558,7 +663,7 @@ function hydrateScoredCandidatePool(scoredAll, completeCatalog) {
       lifecycle: identity?.lifecycle ?? "unknown",
       resourceCost: identity?.resourceCost ?? null
     };
-    // Denied entitlement is the same class as superseded for SELECTION: it is
+    // Denied entitlement excludes a candidate from SELECTION: it is
     // not a selectable candidate anywhere. It is still returned apart
     // (`denied`) so a caller can keep its benchmark evidence in a comparison
     // and report the exclusion cause; it is never part of a selection pool.
@@ -601,10 +706,10 @@ function dedupeDatedAliases(pool) {
  * an audit/evidence-only structure, never offered as a real human
  * selection surface itself (see that function's own doc for exactly
  * which UI catalogs filter it further before any human ever sees a
- * candidate from it). Denied and superseded candidates enter neither pool.
+ * candidate from it). Denied candidates enter neither pool; a superseded one is admitted like any other lifecycle value.
  * @param {Array<object>} scoredAll
  * @param {Array<ModelCandidateIdentity>} completeCatalog
- * `deniedPool` (T24) holds the verified-DENIED, non-superseded scored candidates:
+ * `deniedPool` (T24) holds the verified-DENIED scored candidates:
  * never selectable, kept only as comparison evidence and exclusion causes.
  * @returns {{recommendationPool: Array<RecommendationPoolCandidate>, manualSelectionPool: Array<RecommendationPoolCandidate>, deniedPool: Array<RecommendationPoolCandidate>}}
  */
@@ -631,6 +736,8 @@ export function buildTeamSelectionPool(scoredAll, completeCatalog) {
   // must not call this helper.
   for (const identity of completeCatalog) {
     if (seen.has(identity.candidateKey)) continue;
+    // Lifecycle is lineage information only: a superseded identity is admitted like
+    // any other lifecycle value, on its access and its own evidence.
     if (identity.entitlement === ENTITLEMENT.DENIED) continue;
     if (!AUTOMATIC_ENTITLEMENTS.has(identity.entitlement)) continue;
     pool.push({
@@ -654,6 +761,34 @@ export function buildTeamSelectionPool(scoredAll, completeCatalog) {
     });
   }
   return pool;
+}
+
+/**
+ * The lineage inventory for the generation-competitiveness policy: every NON-DENIED catalog row, a view separate from the
+ * executable pools. It holds the scored rows (verified or not, manual or automatic) joined with their identity, plus the catalog
+ * identities AA does not score (no signals: their evidence is incomplete, never imputed). A denied model is not part of it, and no
+ * row of it ever becomes a selection candidate through this view: it only lets the policy plan the evaluation of a newer generation.
+ * @param {Array<object>} scoredAll
+ * @param {Array<ModelCandidateIdentity>} completeCatalog
+ * @returns {Array<RecommendationPoolCandidate>}
+ */
+export function buildGenerationInventory(scoredAll, completeCatalog) {
+  const { pool } = hydrateScoredCandidatePool(scoredAll, completeCatalog);
+  const seen = new Set(pool.map((row) => row.candidateKey));
+  // An owner-consent (credit-billing) family is flagged from its id by the catalog layer's own fail-closed rule, never trusted to an annotation.
+  const inventory = pool.map((row) => ({ ...row, ...probePolicyForId(row.modelId) }));
+  for (const identity of completeCatalog) {
+    if (seen.has(identity.candidateKey) || identity.entitlement === ENTITLEMENT.DENIED) continue;
+    inventory.push({
+      adapterId: identity.adapterId, modelId: identity.modelId, displayName: identity.modelName ?? identity.modelId, candidateKey: identity.candidateKey,
+      modelName: identity.modelName ?? identity.modelId, accessMode: identity.accessMode ?? "manual", entitlement: identity.entitlement,
+      entitlementReason: identity.entitlementReason ?? null, evidenceStatus: identity.evidenceStatus ?? "unscored", warnings: identity.warnings ?? ["capability_unverified"],
+      lineageKey: identity.lineageKey ?? null, generation: identity.generation ?? null, lifecycle: identity.lifecycle ?? "unknown",
+      resourceCost: identity.resourceCost ?? null, intelligenceIndex: null, codingIndex: null, mathIndex: null,
+      ...probePolicyForId(identity.modelId)
+    });
+  }
+  return inventory;
 }
 
 /**
@@ -682,5 +817,7 @@ export function buildAutomaticExecutionPool(recommendationPool, eligibility) {
     candidate.accessMode === "automatic"
     && eligibility[candidate.adapterId]?.ok === true
     && AUTOMATIC_ENTITLEMENTS.has(candidate.entitlement)
+    // Billing (slice 1): only subscription_included runs automatically; an allowed entitlement never admits a blocked model.
+    && !catalogRowBillingGate(candidate)
   ));
 }

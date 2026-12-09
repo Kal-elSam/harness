@@ -10,6 +10,7 @@ import { readPendingTeamProposal, writePendingTeamProposal, strategyHash } from 
 import { harnessHomePaths } from '../src/global/paths.js';
 import { projectKeyForPath } from '../src/global/next/project-key.js';
 import { loadProjectRoleCatalog } from '../src/global/intelligence/role-catalog.js';
+import { EVIDENCE } from './helpers/synthetic-evidence.js';
 
 const classes = {
   analysis: ['Architect', 'Security Reviewer', 'Reviewer', 'Planner', 'Test Designer', 'Debugger (diagnosis)'],
@@ -129,9 +130,10 @@ test('S4 routing accepts legacy singular requests and cache role keys without re
   const before = JSON.stringify({ roles: { Tester: { pool: [] }, Debugger: { pool: [] } } });
   await writeFile(file, before);
   assert.deepEqual(Object.keys((await readRoutingInputCache(scratch, project)).roles), ['Test Repro Runner', 'Quality Lead', 'Builder', 'Technical Lead']);
-  const model = { adapterId: 'codex', modelId: 'worker', priceInputPerMTok: 1, priceOutputPerMTok: 1 };
+  // The row carries benchmark evidence the scorer qualifies: the subject is the legacy role name, not qualification (03B: an approved seat is not a qualified model).
+  const model = { adapterId: 'codex', modelId: 'worker', priceInputPerMTok: 1, priceOutputPerMTok: 1, ...EVIDENCE.qualified };
   for (const [legacy, modern] of [['Tester', 'Test Repro Runner'], ['Debugger', 'Builder']]) {
-    const route = resolveProjectRoute({ role: legacy, strategy: { status: 'active', projectTeam: [{ role: legacy, model }] }, eligibility: { codex: { ok: true } }, activeHost: 'codex' });
+    const route = resolveProjectRoute({ role: legacy, strategy: { status: 'active', projectTeam: [{ role: legacy, model }] }, eligibility: { codex: { ok: true } }, models: [model], activeHost: 'codex' });
     assert.equal(route.role, modern);
     assert.equal(route.model?.modelId, 'worker');
   }

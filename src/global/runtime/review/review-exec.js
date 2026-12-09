@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { assertProviderEnv, buildProviderEnv, createProviderSpawn } from "../provider-env.js";
 
 export const REVIEW_EXEC_ERROR_CODES = Object.freeze({
   NONZERO_EXIT: "nonzero_exit", TIMEOUT: "timeout", OUTPUT_OVERFLOW: "output_overflow",
@@ -18,9 +19,26 @@ export class ReviewExecError extends Error {
   }
 }
 
-/** Spawn without shell; stdin; capped streams; SIGTERM→SIGKILL. */
+// The launch boundary of every review and auth-status process. A caller that names its provider gets the environment rebuilt
+// from `env` through that provider's allowlist and asserted (provider-env.js). A caller that names none still cannot launch
+// with a billing route: an explicit env must be free of billing variables (names-only refusal, nothing spawned), and an
+// absent env is no longer inherited whole but built from process.env through the generic allowlist.
+function launchBoundary({ provider, kind, env, spawnImpl }) {
+  if (provider !== undefined && provider !== null) return createProviderSpawn({ provider, kind: kind ?? "exec", spawnImpl });
+  return (command, args, options) => {
+    const checked = env === undefined
+      ? buildProviderEnv({ provider: "generic", kind: kind ?? "exec", sourceEnv: process.env })
+      : assertProviderEnv({ provider: "generic", kind: kind ?? "exec", env });
+    return spawnImpl(command, args, { ...options, env: checked });
+  };
+}
+
+/**
+ * Spawn without shell; stdin; capped streams; SIGTERM→SIGKILL.
+ * provider/kind (provider-env.js ids) select the environment policy applied at the spawn itself.
+ */
 export function runBoundedProcess({
-  command, args = [], cwd, env, stdin = null, spawnImpl = spawn,
+  command, args = [], cwd, env, stdin = null, spawnImpl = spawn, provider, kind,
   timeoutMs = REVIEW_EXEC_LIMITS.DEFAULT_TIMEOUT_MS,
   terminationGraceMs = REVIEW_EXEC_LIMITS.TERMINATION_GRACE_MS,
   killGraceMs = REVIEW_EXEC_LIMITS.KILL_GRACE_MS,
@@ -34,7 +52,7 @@ export function runBoundedProcess({
   return new Promise((resolve, reject) => {
     let child;
     try {
-      child = spawnImpl(command, args, { cwd, env, shell: false, stdio: ["pipe", "pipe", "pipe"] });
+      child = launchBoundary({ provider, kind, env, spawnImpl })(command, args, { cwd, env, shell: false, stdio: ["pipe", "pipe", "pipe"] });
     } catch (error) {
       reject(new ReviewExecError(`Failed to spawn "${command}": ${error.message}`, {
         code: REVIEW_EXEC_ERROR_CODES.SPAWN_FAILED, details: { command }

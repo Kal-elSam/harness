@@ -59,7 +59,9 @@ export function createDefaultReaders({ homeDir, deps = {} } = {}) {
       });
       return models.map((model) => {
         const evidence = resolved[model.id];
-        return { ...evidence, modelId: model.id, label: model.displayName, catalogued: !evidence.probedAt };
+        // A fresh probe timeout is unverified (never access) but not "never tested": expose it as a short reason code.
+        const timedOut = evidence.evidenceState === "probe_timeout";
+        return { ...evidence, ...(timedOut ? { reason: "probe_timeout" } : {}), modelId: model.id, label: model.displayName, catalogued: !evidence.probedAt };
       });
     },
     // Pool-level only: there is no cache-only Cursor model catalog (listing

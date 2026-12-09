@@ -30,6 +30,15 @@ export const GENTLE_OWNED_ACTORS = Object.freeze([
   "review-refuter", "jd-judge-a", "jd-judge-b", "jd-fix-agent"
 ]);
 export const isGentleOwnedActor = name => GENTLE_OWNED_ACTORS.includes(name);
+/**
+ * The one derivation of the agent name `kairo team roles sync` generates for a role id
+ * (lowercase kebab, no prefix), or null when nothing usable is left. Generation uses it, and so does the registration
+ * that makes the router recognize a generated file: a name is recognized only once sync registered it in `.kairo/roles.json`.
+ */
+export function generatedAgentName(id) {
+  const slug = String(id ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  return slug || null;
+}
 /** Claude kit agent name of a catalog role: kairo- plus the role id in kebab case. */
 export const kairoAgentName = role => `kairo-${String(role).trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "")}`;
 export const WORK_ROLE_ALIASES = Object.freeze({
@@ -37,7 +46,9 @@ export const WORK_ROLE_ALIASES = Object.freeze({
   "team-test-runner": "Test Repro Runner", "team-test-designer": "Quality Lead", "kairo-debugger": "Builder", "team-explorer": "Explorer",
   "team-reviewer-codex": "Reviewer", "team-plan-critic-codex": "Technical Lead",
   "kairo-builder": "Builder", "kairo-explorer": "Explorer", "kairo-tester": "Test Repro Runner", "kairo-test-runner": "Test Repro Runner",
-  "kairo-reviewer": "Reviewer", "kairo-architect": "Technical Lead", "kairo-deliverer": "Deliverer"
+  "kairo-reviewer": "Reviewer", "kairo-architect": "Technical Lead", "kairo-deliverer": "Deliverer",
+  // Available responsibilities (step 4): the hand-built host agents resolve to their catalog role. team-researcher-codex stays unclaimed.
+  "team-researcher": "Researcher", "team-verifier": "Change Verifier"
 });
 
 const CAPABILITY_IDS = new Set(Object.values(ROLE_REGISTRY).flatMap(entry => [...entry.capabilities.required, ...entry.capabilities.optional]));

@@ -1,0 +1,11 @@
+{
+  "schema": "kairo.routing-input-cache/v2",
+  "eligibility": {
+    "harbor": {
+      "ok": true
+    },
+    "meadow": {
+      "ok": true
+    }
+  }
+}

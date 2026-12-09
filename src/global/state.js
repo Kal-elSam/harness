@@ -18,10 +18,15 @@ export async function readGlobalState(statePath) {
   }
 }
 
-export async function writeGlobalState(statePath, state) {
+/** The exact text `writeGlobalState` writes for a state. */
+export function serializeGlobalState(state) {
   const normalized = normalizeGlobalState(state) ?? state;
+  return `${JSON.stringify(normalized, null, 2)}\n`;
+}
+
+export async function writeGlobalState(statePath, state) {
   await mkdir(dirname(statePath), { recursive: true });
-  await writeFile(statePath, `${JSON.stringify(normalized, null, 2)}\n`, "utf8");
+  await writeFile(statePath, serializeGlobalState(state), "utf8");
 }
 
 export function createGlobalState({

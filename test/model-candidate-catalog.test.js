@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  buildAutomaticExecutionPool, buildCompleteCandidateCatalog, buildRecommendationPool, buildScoredCandidatePools,
+  buildAutomaticExecutionPool, buildCompleteCandidateCatalog, buildGenerationInventory, buildRecommendationPool, buildScoredCandidatePools,
   resolveLineage, stripDisplayVariant, stripLineageSuffixes
 } from "../src/global/intelligence/model-candidate-catalog.js";
 import { buildAiTeam, scoreAvailableModels } from "../src/global/intelligence/model-intelligence.js";
@@ -305,7 +305,7 @@ test("REGRESSION: Cursor exposing Claude Opus/Sonnet 5.5 must not supersede Clau
   const keys = pool.map((c) => c.candidateKey);
   assert.ok(keys.includes("claude::claude-opus-5"), "allowed Claude Opus 5 must stay in the recommendation pool");
   assert.ok(keys.includes("claude::claude-sonnet-5"), "allowed Claude Sonnet 5 must stay in the recommendation pool");
-  assert.ok(!keys.includes("claude::claude-opus-4-8"), "Claude's own superseded 4.x still exits the pool");
+  assert.ok(keys.includes("claude::claude-opus-4-8"), "Claude's own superseded 4.x stays in the pool: lifecycle is lineage information, not exclusion");
 });
 
 test("REGRESSION: cataloged Claude Opus/Sonnet 5.5 with no entitlement must stay unverified and must not supersede allowed Opus/Sonnet 5", () => {
@@ -352,7 +352,7 @@ test("REGRESSION: cataloged Claude Opus/Sonnet 5.5 with no entitlement must stay
   assert.ok(!keys.includes("claude::claude-sonnet-5-5"));
 });
 
-test("buildRecommendationPool excludes only real superseded candidates — current and unknown both stay recommendable", () => {
+test("buildRecommendationPool admits every lifecycle value — superseded, current and unknown all stay recommendable while accessible", () => {
   const aa = [
     { slug: "claude-opus-4-6", name: "Claude Opus 4.6", intelligenceIndex: 40, codingIndex: 40 },
     { slug: "claude-opus-5", name: "Claude Opus 5", intelligenceIndex: 55, codingIndex: 55 },
@@ -373,7 +373,7 @@ test("buildRecommendationPool excludes only real superseded candidates — curre
   });
   const pool = buildRecommendationPool(scoredAll, catalog);
   const keys = pool.map((c) => c.candidateKey);
-  assert.ok(!keys.includes("claude::claude-opus-4-6"), "the real, strictly older opus generation must be excluded");
+  assert.ok(keys.includes("claude::claude-opus-4-6"), "the real, strictly older opus generation stays: superseded is lineage information");
   assert.ok(keys.includes("claude::claude-opus-5"), "the real current generation stays");
   // kimi-k2.7-code has no recognized lineage (unknown) — must NOT be excluded.
   assert.ok(keys.includes("opencode-go::kimi-k2.7-code"));
@@ -454,7 +454,7 @@ test("buildAutomaticExecutionPool includes a real, named Cursor model once eligi
   assert.deepEqual(automaticPool.map((c) => c.candidateKey), ["cursor::gpt-5.3-codex"]);
 });
 
-test("INTEGRATION: feeding the Recommendation Pool into buildAiTeam as its `models` argument keeps a real superseded generation from ever winning a role, with no change to buildAiTeam's own ranking logic", () => {
+test("INTEGRATION: feeding the Recommendation Pool into buildAiTeam as its `models` argument lets a real superseded generation compete on its own evidence, with no change to buildAiTeam's own ranking logic", () => {
   const aa = [
     { slug: "claude-opus-4-6", name: "Claude Opus 4.6", intelligenceIndex: 90, codingIndex: 90 },
     { slug: "claude-opus-5", name: "Claude Opus 5", intelligenceIndex: 60, codingIndex: 60 }
@@ -475,17 +475,18 @@ test("INTEGRATION: feeding the Recommendation Pool into buildAiTeam as its `mode
   const recommendationPool = buildRecommendationPool(scoredAll, catalog);
   const eligibility = { claude: { ok: true } };
 
-  // Raw scoredAll (no lifecycle filtering) would let the real, higher-
-  // scoring but strictly older opus-4-6 win on capability alone.
+  // The older opus-4-6 scores higher; lifecycle no longer hides it.
   // S21 keeps frontier models off cell leads; this fixture pins lifecycle filtering, so it uses a registry without that restriction.
   const mechanics = { roleCatalog: { registry: Object.fromEntries(Object.entries(ROLE_REGISTRY).map(([role, entry]) => [role, { ...entry, cellLead: false }])) } };
-  const teamFromRawScored = buildAiTeam(scoredAll, eligibility, undefined, undefined, mechanics);
+  // T38: two Claude models hold at most four roles under the hard cap, and the composition search keeps the most critical seats;
+  // the lifecycle assertion is about the Technical Lead, so only that role is built.
+  const techLeadOnly = { "Technical Lead": ROLE_REGISTRY["Technical Lead"].capabilities };
+  const teamFromRawScored = buildAiTeam(scoredAll, eligibility, undefined, techLeadOnly, mechanics);
   assert.equal(teamFromRawScored.find((t) => t.role === "Technical Lead").primary.modelId, "claude-opus-4-6");
 
-  // The Recommendation Pool already excluded it — buildAiTeam's own
-  // ranking never needs to know why; it just never sees the option.
-  const teamFromPool = buildAiTeam(recommendationPool, eligibility, undefined, undefined, mechanics);
-  assert.equal(teamFromPool.find((t) => t.role === "Technical Lead").primary.modelId, "claude-opus-5");
+  // The Recommendation Pool keeps it: the newer generation gets no automatic priority.
+  const teamFromPool = buildAiTeam(recommendationPool, eligibility, undefined, techLeadOnly, mechanics);
+  assert.equal(teamFromPool.find((t) => t.role === "Technical Lead").primary.modelId, "claude-opus-4-6");
 });
 
 test("Codex/Cursor/OpenCode-Go get entitlement not_applicable and stay in automatic when eligible", () => {
@@ -601,7 +602,7 @@ test("buildScoredCandidatePools excludes denied Claude from both recommendation 
   assert.deepEqual(pools.deniedPool.map((c) => [c.candidateKey, c.entitlement, c.entitlementReason]), [["claude::claude-fable-5-1", ENTITLEMENT.DENIED, "Credits required"]]);
 });
 
-test("buildScoredCandidatePools keeps a superseded denied candidate out of every pool, including the evidence-only denied pool", () => {
+test("buildScoredCandidatePools keeps a superseded denied candidate out of the selection pools and records it in the evidence-only denied pool", () => {
   const aa = [
     { slug: "claude-opus-4-8", name: "Claude Opus 4.8", intelligenceIndex: 50, codingIndex: 50 },
     { slug: "claude-opus-5", name: "Claude Opus 5", intelligenceIndex: 60, codingIndex: 60 }
@@ -611,7 +612,7 @@ test("buildScoredCandidatePools keeps a superseded denied candidate out of every
     modelEntitlement: { claude: { "claude-opus-4-8": { status: ENTITLEMENT.DENIED, reason: "x" }, "claude-opus-5": { status: ENTITLEMENT.ALLOWED, reason: null } } }
   });
   const pools = buildScoredCandidatePools(scoreAvailableModels(providerCatalogs, aa), catalog);
-  assert.deepEqual(pools.deniedPool, [], "a superseded generation is out for lifecycle reasons, denied or not");
+  assert.deepEqual(pools.deniedPool.map((c) => c.modelId), ["claude-opus-4-8"], "denied evidence is kept as comparison evidence whatever the lifecycle");
   assert.deepEqual(pools.manualSelectionPool.map((c) => c.modelId), ["claude-opus-5"]);
 });
 
@@ -628,4 +629,43 @@ test("S28 automatic candidates collapse dated AA aliases deterministically witho
     assert.ok(pools.manualSelectionPool.some(model => model.modelId === ids[0]), "explicit overrides retain the exact dated CLI id");
     assert.ok(catalog.some(model => model.modelId === ids[0]));
   }
+});
+
+test("buildGenerationInventory holds every non-denied row (unverified and unscored included) without ever widening the executable pools", () => {
+  const providerCatalogs = [{ adapterId: "claude", models: [{ id: "claude-opus-4-6" }, { id: "claude-opus-5-5" }, { id: "claude-opus-4-7" }, { id: "claude-unscored-9" }] }];
+  const aaModels = [{ name: "Claude Opus 4.6", slug: "claude-opus-4-6", intelligenceIndex: 70, codingIndex: 70 }, { name: "Claude Opus 5.5", slug: "claude-opus-5-5", intelligenceIndex: 80, codingIndex: 80 },
+    { name: "Claude Opus 4.7", slug: "claude-opus-4-7", intelligenceIndex: 75, codingIndex: 75 }];
+  const modelEntitlement = { claude: { "claude-opus-4-6": { status: ENTITLEMENT.ALLOWED }, "claude-opus-4-7": { status: ENTITLEMENT.DENIED }, "claude-opus-5-5": { status: ENTITLEMENT.UNVERIFIED } } };
+  const catalog = buildCompleteCandidateCatalog(providerCatalogs, aaModels, { modelEntitlement });
+  const scored = aaModels.map((model) => ({ adapterId: "claude", modelId: model.slug, intelligenceIndex: model.intelligenceIndex, codingIndex: model.codingIndex, priceInputPerMTok: 1, priceOutputPerMTok: 5 }));
+  const inventory = buildGenerationInventory(scored, catalog);
+  const byId = Object.fromEntries(inventory.map((row) => [row.modelId, row]));
+  assert.deepEqual(Object.keys(byId).sort(), ["claude-opus-4-6", "claude-opus-5-5", "claude-unscored-9"], "a denied model is not part of the inventory");
+  assert.equal(byId["claude-opus-5-5"].entitlement, ENTITLEMENT.UNVERIFIED, "unverified access is kept as the fact it is");
+  assert.equal(byId["claude-opus-5-5"].generation, 5.5);
+  assert.equal(byId["claude-opus-5-5"].priceInputPerMTok, 1, "scored rows keep their signals");
+  assert.equal(byId["claude-unscored-9"].intelligenceIndex, null, "an unscored row has no signals: never imputed");
+  const { recommendationPool } = buildScoredCandidatePools(scored, catalog);
+  assert.deepEqual(recommendationPool.map((row) => row.modelId), ["claude-opus-4-6"], "the inventory is a separate view: the executable pool still holds only verified access");
+});
+
+test("a fused Claude generation stays unknown in both catalog id orders", () => {
+  for (const id of ["claude-sonnet-35", "claude-35-sonnet", "claude-sonnet-35-20251001", "claude-35-sonnet-thinking"]) {
+    assert.equal(resolveLineage(id), null, id);
+  }
+});
+
+test("an accessible compact Claude id cannot mark an actual generation superseded", () => {
+  const compact = "claude-sonnet-35";
+  const current = "claude-sonnet-5-5";
+  const models = [compact, current].map(id => ({ id }));
+  const catalog = buildCompleteCandidateCatalog([{ adapterId: "claude", models }], [], {
+    modelEntitlement: { claude: Object.fromEntries(models.map(({ id }) => [id, { status: ENTITLEMENT.ALLOWED }])) }
+  });
+  const byId = Object.fromEntries(catalog.map(row => [row.modelId, row]));
+  assert.equal(byId[compact].modelId, compact);
+  assert.equal(byId[compact].entitlement, ENTITLEMENT.ALLOWED);
+  assert.equal(byId[compact].lifecycle, "unknown");
+  assert.equal(byId[current].lifecycle, "current");
+  assert.equal(byId[current].newerGenerationKnown, false);
 });

@@ -19,13 +19,14 @@ import {
 } from "../src/global/intelligence/role-aptitude-probes.js";
 import { validateProbeAttempt } from "../src/global/intelligence/role-aptitude-validators.js";
 
-const ROLES = ["Explorer", "Architect", "Builder", "Debugger (fix)", "Test Runner", "Reviewer", "Test Designer", "Debugger (diagnosis)"];
+// Nine since step 4: the Researcher (an available responsibility) has its own probe; Change Verifier has none and is not aliased.
+const ROLES = ["Explorer", "Architect", "Builder", "Debugger (fix)", "Test Runner", "Reviewer", "Test Designer", "Debugger (diagnosis)", "Researcher"];
 
-test("suite lists eight distinct role probes with unique ids", () => {
+test("suite lists nine distinct role probes with unique ids", () => {
   const probes = listRoleAptitudeProbes();
   assert.equal(ROLE_APTITUDE_SUITE_ID, "role-aptitude/v1");
   assert.equal(ROLE_APTITUDE_SUITE_VERSION, "1");
-  assert.equal(probes.length, 8);
+  assert.equal(probes.length, 9);
   const ids = probes.map((p) => p.probeId);
   assert.equal(new Set(ids).size, ids.length);
   assert.deepEqual(probes.map((p) => p.role).sort(), [...ROLES].sort());
@@ -75,6 +76,7 @@ test("role editable paths match probe permissions", () => {
   assert.deepEqual(byRole.Explorer.editablePaths, []);
   assert.deepEqual(byRole.Architect.editablePaths, []);
   assert.deepEqual(byRole.Reviewer.editablePaths, []);
+  assert.deepEqual(byRole.Researcher.editablePaths, []);
   assert.ok(isEditablePath(byRole.Builder, "src/compute-total.js"));
   assert.equal(isEditablePath(byRole.Builder, "test/compute-total.test.js"), false);
   assert.ok(isEditablePath(byRole["Debugger (fix)"], "src/index-of.js"));
@@ -154,7 +156,7 @@ test("S4 v2 seats resolve to the legacy probe, legacy and own-probe roles resolv
   for (const role of ROLES) assert.equal(probeForRole(role).probeId, byRole[role].probeId, `${role} keeps its own probe`);
   assert.equal(probeForRole("Builder").probeId, byRole.Builder.probeId, "Builder is not remapped to a specialty probe");
   assert.equal(probeForRole("Documenter"), null);
-  assert.equal(listRoleAptitudeProbes().length, 8, "no duplicate probes are listed for v2 seats");
+  assert.equal(listRoleAptitudeProbes().length, 9, "no duplicate probes are listed for v2 seats");
 });
 
 test("S4 validators grade a probe whose role is a v2 seat with the legacy validator", async () => {

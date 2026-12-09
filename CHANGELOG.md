@@ -5,6 +5,55 @@ Historical entries below may reference the legacy `@kal-elsam/harness` package n
 
 ## Unreleased
 
+### Changed
+
+- `sdd-core` is no longer enabled by default: a default install selects the orchestrator only, and `--components orchestrator,sdd-core` still installs it. Existing installs keep their saved component list.
+- `install` and `setup` run without a component selection keep the saved selection of an existing install instead of resetting it to the defaults; the catalog defaults apply only to a new install, and an explicit `--components` or `--no-default-components` is honored as before.
+
+- The guided setup wizard starts its component checklist from the saved selection of an existing install, so confirming it unchanged keeps the install as it was.
+- `kairo sync --dry-run` (text and `--json`) and `kairo diff` list the pending SDD operations and the records the applied run writes, and `kairo sync --yes` reports what it did to the SDD files and names the receipt; exit codes are unchanged.
+- `install`, `setup`, `sync` and `upgrade` report an existing SDD file kept unmodified because of a conflict, with the commands to inspect or resolve it (`sync --json`: `sdd.conflicts`).
+
+### Added
+
+- `kairo components retire sdd-core (--dry-run | --yes) [--json]`: an explicit, idempotent migration that stops Kairo from managing `sdd-core` in an existing install. It removes the component from the saved list and its section from the managed blocks, deletes only the skill files and assets whose hash still matches the recorded one, backs everything up first, and keeps modified, adopted and untracked files. Setup, sync and upgrade never run it; selecting `sdd-core` again with `install --components` brings it back.
+
+## 0.37.0-beta.1 — 2026-11-10 (Kairo Runtime)
+
+Pre-release for a pilot. Not validated on real hosts.
+
+### Added
+
+- Routing and core hook: launch directives (`kairo.launch-directive/v1`) negotiated through `kairo team route`, `team exec` and the service route; per-task review admission with split teams and Reviewer independence, inactive until enabled with `kairo team admission activate`; a known-Reviewer snapshot that lets the router deny a Reviewer launch while the core is unreachable; routing and launch traces that record requested and observed model identity, Codex provider evidence, directive facts and enforcement.
+- Context budget and diagnosis: `kairo doctor` includes a static context diagnosis; Kairo's own static context footprint is measured and held to a budget.
+- Panel: the Claude Code Kairo pane shows quota age, remaining labels, relevant providers, verifiable roles, wait reasons and a verdict count, and names the plan state.
+- Onboarding and Artificial Analysis key: `kairo aa-key` stores and checks your own Artificial Analysis key.
+- Guided setup and change preview: `kairo setup` walks through detect, configure, review and verify, and previews every file it will create, modify, replace or keep before writing.
+- Documentation: guides for intelligence, the gentle-ai companion boundary, MCP servers (global and per project), the Kairo pane and the context budget now ship in the package.
+
+### Changed
+
+- Core hook: launch refusal happens at spawn only on confirmed provider exhaustion; auxiliary model prompts skip on confirmed exhaustion of the originating project; directive reuse is bound to role and original pair and revalidated with a fresh clock before spawn.
+
+### Fixed
+
+- Installer hardening: setup never writes through component links and fails when a step fails; `upgrade` and `sync` fail on a linked component and stop before asking; `doctor` flags links.
+- A corrupt contract no longer runs as inactive on run start, `team exec` or the service.
+- A missing project is classified only when Git exits 128 with non-repository text.
+- A linked review through a manually assigned seat with no capability evaluation runs under the new row `P12u`: it is recorded with no governance credit and the task stays unverified; callers that cannot apply the row (older plugins) get the existing `P9` denial. `team exec`, run launches and the service route declare it.
+- Without Artificial Analysis data you can assign models with verified access by hand: `kairo team assign --role ROLE --model MODEL [--yes]` (preview by default) records an explicit capability acknowledgement, `kairo team approve` accepts that seat for its own model, `kairo team show` lists empty seats and roles without a seat with the assignable models, routing and trace mark the seat capability unverified, and `kairo team rebuild` keeps still-valid manual assignments and reports the ones it cannot keep. Verified access, approved assignment, verified capability and verified result stay separate.
+- Confirmations of `setup`, `sync` and `upgrade` apply only on `y`, `yes` or an empty line; any other answer, the end of input and an interrupt cancel and write nothing.
+- The package no longer declares the unused `ansi-escapes` dependency and no longer ships `scripts/fixtures`.
+- Relative links in the published documents resolve to published files or to the public repository.
+- The update checks (`update` and `updates`) order prerelease versions correctly, so a user on `0.37.0-beta.1` is told that `0.37.0` exists.
+- `upgrade` prints a setup command pinned to the running version when the registry latest is older (or unknown for a prerelease), instead of an `@latest` command that would run an older setup, and notes that setup installs the Claude Code kit.
+- The documentation of what `setup` detection runs now lists the host commands and network requests that the preview and `--dry-run` really make.
+- A filesystem write that throws in `setup`, `upgrade --yes` or `sync --yes` (for example `EACCES`) is now reported as a failed step with the applied and not applied lists, the backups and the recovery commands, exits with code 1 and is recorded as failed, instead of printing only the raw error.
+- fix(aa): read the documented free endpoint, reuse the snapshot for 6 hours, pause 1 hour after a failed request, and correct the documented limit to 100 requests per 24 hours
+- fix(team): roles sync agent names are recognized by team route; name clashes reported as name-conflict
+- fix(router): deny launches of agents with no authorized route (P17 NO_AUTHORIZED_ROUTE) when governance is active and the task is linked; per-agent unrouted notice otherwise
+- fix(setup): setup states why no analyst is available and names the verification step with its consumption instead of running it; approve and show explain blocked seats
+
 ## 0.36.0 — 2026-10-23 (Kairo Runtime)
 
 Kairo is now the cost and quota layer for gentle-ai: gentle-ai defines how the team works, Kairo decides who does the work and at what cost.

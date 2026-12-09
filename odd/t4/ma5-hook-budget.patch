@@ -1,0 +1,252 @@
+diff --git a/integrations/claude-code/kairo-router/hooks/register.test.ts b/integrations/claude-code/kairo-router/hooks/register.test.ts
+index c22782515..e86a0593c 100644
+--- a/integrations/claude-code/kairo-router/hooks/register.test.ts
++++ b/integrations/claude-code/kairo-router/hooks/register.test.ts
+@@ -69,7 +69,9 @@ test('routes to the Codex agent without setting a non-Claude model', async ($, o
+   expect(result.deny).toBeUndefined()
+   expect(w.calls).toEqual([{ ...agent(), subagent_type: 'team-builder-codex' }])
+   expect(w.processes).toHaveLength(4)
+-  expect(w.processes[0]).toMatchObject({ argv: ['kairo', 'team', 'route', '--agent', 'team-builder', '--cwd', '/tmp/project', '--json', '--host', 'claude-code', '--admission-contract', '1'], init: { timeoutMs: 2000 } })
++  expect(w.processes[0]).toMatchObject({ argv: ['kairo', 'team', 'route', '--agent', 'team-builder', '--cwd', '/tmp/project', '--json', '--host', 'claude-code', '--admission-contract', '1'], init: { timeoutMs: expect.any(Number) } })
++  // One launch deadline (1800 ms in total) is split between the reads, so a read never asks for more than the 2000 ms host budget.
++  expect((w.processes[0].init as { timeoutMs: number }).timeoutMs).toBeLessThanOrEqual(1800)
+ })
+ 
+ test('sets routed Claude model even when the agent name stays the same', async ($, on) => {
+diff --git a/integrations/claude-code/kairo-router/hooks/register.ts b/integrations/claude-code/kairo-router/hooks/register.ts
+index fbf8c0b74..b10dceb79 100644
+--- a/integrations/claude-code/kairo-router/hooks/register.ts
++++ b/integrations/claude-code/kairo-router/hooks/register.ts
+@@ -343,6 +343,24 @@ async function bounded<T>(run: () => Promise<T>, ms = 2000): Promise<T> {
+   } finally { clearTimeout(timer) }
+ }
+ 
++/**
++ * One deadline for a whole launch operation (F13). Total 1800 ms: the host's hook budget is 2000 ms, and the 200 ms left over is the margin
++ * for the controlled finish (classify the failed read, toast, trace, host launch). Every read of the launch draws from what is left of it,
++ * so two slow reads can no longer add up to twice the budget, and the last read gets only the remainder.
++ */
++const LAUNCH_BUDGET_MS = 1800
++/** The negotiated route read may take at most this much, so the status read that classifies a failed one still has 400 ms (X2 versus X3 depends on it). */
++const NEGOTIATED_READ_CAP_MS = 1400
++const tick = (): number => typeof performance !== 'undefined' ? performance.now() : Date.now()
++type LaunchBudget = { remaining: () => number }
++function launchBudget(): LaunchBudget { const end = tick() + LAUNCH_BUDGET_MS; return { remaining: () => end - tick() } }
++/** Runs one read with the remaining budget as both its transport deadline and its race deadline; an exhausted budget is a timeout. */
++async function within<T>(budget: LaunchBudget | undefined, run: (timeoutMs: number) => Promise<T>, capMs = 2000): Promise<T> {
++  const ms = budget ? Math.min(capMs, Math.floor(budget.remaining())) : capMs
++  if (ms <= 0) throw new Error('accounting or route timed out')
++  return bounded(() => run(ms), ms)
++}
++
+ async function readPacing($: EngineInterface, cwd?: string): Promise<Pacing | undefined> {
+   try {
+     const ran = await bounded(() => $.process.run(['kairo', 'team', 'pacing', '--json', '--no-wait', ...(cwd ? ['--cwd', cwd] : [])], { timeoutMs: 2000 }))
+@@ -399,9 +417,9 @@ async function notice($: EngineInterface, text: string): Promise<boolean> {
+ }
+ 
+ /** Kairo's verdict on an agent launch; undefined (allow) on any failure, so a missing Kairo never blocks work. */
+-async function agentDenial($: EngineInterface, agent: string | undefined, cwd?: string): Promise<string | undefined> {
++async function agentDenial($: EngineInterface, agent: string | undefined, cwd?: string, budget?: LaunchBudget): Promise<string | undefined> {
+   try {
+-    const ran = await bounded(() => $.process.run(['kairo', 'team', 'check-agent', '--agent', agent ?? '', ...(cwd ? ['--cwd', cwd] : []), '--json'], { timeoutMs: 2000 }))
++    const ran = await within(budget, timeoutMs => $.process.run(['kairo', 'team', 'check-agent', '--agent', agent ?? '', ...(cwd ? ['--cwd', cwd] : []), '--json'], { timeoutMs }))
+     if (ran.timedOut || ran.exitCode !== 0) return undefined
+     const verdict = JSON.parse(ran.stdout)
+     return verdict?.allowed === false && typeof verdict.reason === 'string' && verdict.reason ? verdict.reason : undefined
+@@ -739,6 +757,7 @@ export const register: Register = (on, options = {}) => {
+     const newTraceId = newRandomId
+     // Allocate before constructing a wrapper so hook and executor share identity. It is also this launch's attempt id.
+     const launchTraceId = newTraceId()
++    let budget = launchBudget()
+     const location = cwd ? ['--cwd', cwd] : []
+     const taskId = taskMarker(e.prompt)
+     const clockNow = async (): Promise<number> => {
+@@ -755,12 +774,12 @@ export const register: Register = (on, options = {}) => {
+         handover: extra.handover, cached: cachedRestrictions(protocol, now) })
+       let reply: Reply | undefined
+       try {
+-        reply = await bounded(() => $.process.run(['kairo', 'team', 'route', '--agent', e.subagent_type as string, ...location, '--json', '--host', 'claude-code',
+-          '--launch-protocol', LAUNCH_DIRECTIVE_V1, '--launch-facts', JSON.stringify(facts)], { timeoutMs: 2000 }))
++        reply = await within(budget, timeoutMs => $.process.run(['kairo', 'team', 'route', '--agent', e.subagent_type as string, ...location, '--json', '--host', 'claude-code',
++          '--launch-protocol', LAUNCH_DIRECTIVE_V1, '--launch-facts', JSON.stringify(facts)], { timeoutMs }), NEGOTIATED_READ_CAP_MS)
+       } catch { reply = undefined }
+       // The project key is the core's, asked once per session and only when a directive needs it. Without it no directive is accepted.
+       if (protocol.projectKey === undefined && claimsDirective(reply)) {
+-        try { protocol.projectKey = projectKeyFromStatus(await bounded(() => $.process.run(['kairo', 'team', 'admission', 'status', '--json', ...location, '--launch-protocol', LAUNCH_DIRECTIVE_V1], { timeoutMs: 2000 }))) } catch { /* stays unknown */ }
++        try { protocol.projectKey = projectKeyFromStatus(await within(budget, timeoutMs => $.process.run(['kairo', 'team', 'admission', 'status', '--json', ...location, '--launch-protocol', LAUNCH_DIRECTIVE_V1], { timeoutMs }))) } catch { /* stays unknown */ }
+       }
+       // Freshness is judged after the reply, with the clock as it is now, not as it was before the request.
+       const answeredAt = await clockNow()
+@@ -773,7 +792,7 @@ export const register: Register = (on, options = {}) => {
+       let text: unknown
+       try {
+         const path = snapshotPath(await $.env.get('HARNESS_HOME'), await $.env.get('HOME'))
+-        if (path) text = await bounded(() => $.fs.read(path) as Promise<string>)
++        if (path) text = await within(budget, () => $.fs.read(path) as Promise<string>)
+       } catch { text = undefined }
+       return judgeSnapshot(text, { cwd, agent: e.subagent_type as string, now })
+     }
+@@ -782,7 +801,7 @@ export const register: Register = (on, options = {}) => {
+       if (classified.state === 'envelope_inactive') return { kind: 'legacy' }
+       const olderCore = classified.state === 'protocol_unsupported'
+       let status: Reply | undefined
+-      try { status = await bounded(() => $.process.run(['kairo', 'team', 'admission', 'status', '--json', ...location, ...(olderCore ? [] : ['--launch-protocol', LAUNCH_DIRECTIVE_V1])], { timeoutMs: 2000 })) } catch { status = undefined }
++      try { status = await within(budget, timeoutMs => $.process.run(['kairo', 'team', 'admission', 'status', '--json', ...location, ...(olderCore ? [] : ['--launch-protocol', LAUNCH_DIRECTIVE_V1])], { timeoutMs })) } catch { status = undefined }
+       const state = stage1(classified.state, fileStateFromStatus(status, !olderCore), cachedDirectiveCurrent(protocol, now))
+       // A launch the core already classified admission-bound for this task and agent stays a task-marked reviewer while that directive is current (it can only restrict).
+       const reviewer = taskId !== undefined && ((e.subagent_type ?? '').startsWith('review-') || admissionRemembered(protocol, admissionKey, now))
+@@ -845,7 +864,7 @@ export const register: Register = (on, options = {}) => {
+       return next(e)
+     }
+     if (options.enforceAgents !== false) {
+-      const denial = await agentDenial($, e.subagent_type, cwd)
++      const denial = await agentDenial($, e.subagent_type, cwd, budget)
+       if (denial) { trace(() => ({ source: 'hook', agent: e.subagent_type, routingDecision: { kind: 'denied', reason: denial }, effectiveLaunch: { evidence: 'unknown' } })); return { deny: denial } }
+     }
+     if (e.subagent_type) {
+@@ -883,11 +902,11 @@ export const register: Register = (on, options = {}) => {
+     let routeError: string | undefined
+     const readRoute = async (provider?: string): Promise<Route> => {
+       if (!e.subagent_type) throw new Error('Agent has no subagent_type')
+-      const ran = await bounded(() => $.process.run([
++      const ran = await within(budget, timeoutMs => $.process.run([
+         'kairo', 'team', 'route', '--agent', e.subagent_type, ...location, '--json', '--host', 'claude-code', ...(provider ? ['--provider', provider] : []),
+         // The capability only declares that this hook can honor admission; the core decides from its own project file.
+         ...taskArgs, '--admission-contract', '1',
+-      ], { timeoutMs: 2000 }))
++      ], { timeoutMs }))
+       reply = {}
+       if (ran.timedOut) throw new Error('route timed out')
+       if (ran.exitCode !== 0) throw new Error(`route exited ${ran.exitCode}: ${ran.stdout || ran.stderr}`)
+@@ -1223,6 +1242,8 @@ export const register: Register = (on, options = {}) => {
+       else void observe(route, input, transcript, launchTraceId).then(observed => traceOutcome(launchTraceId, foregroundOutcome(original), () => recordOutcome(route!, input.subagent_type, launchTraceId, status, undefined, { alias, observed }))).catch(() => {})
+       return original
+     }
++    // The handover is a new operation after the host ran the launch: it gets its own full budget, not what the first launch left.
++    budget = launchBudget()
+     // Quota exhaustion and provider errors share one bounded handover; a task failure never reaches it.
+     const stopped = exhausted ?? { provider: route.provider, reason: providerFailure! }
+     const verb = exhausted ? 'stopped on quota' : 'failed with a provider error'
+diff --git a/test/core-hook/t4-ma5.test.js b/test/core-hook/t4-ma5.test.js
+new file mode 100644
+index 000000000..01a92616e
+--- /dev/null
++++ b/test/core-hook/t4-ma5.test.js
+@@ -0,0 +1,116 @@
++// MA5, F13: the hook launch operation has ONE deadline (1800 ms total, margin for a controlled finish under the 2000 ms host budget),
++// not 2000 ms per read. The delay seam is a wrapper core (scenario.kairoBin) that sleeps before it runs the REAL core, so every reply is
++// real and only its arrival is late. The hook time is the critical path of the reads that precede the host launch (route, status,
++// check-agent), taken from the runner's own per-call timings, so Node start-up and the settle wait of the runner do not count.
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import { writeFile, chmod } from 'node:fs/promises';
++import { join } from 'node:path';
++import { matrixWorld, V1, SOL, runCore, coreEnv, KAIRO_BIN } from './helpers.js';
++import { guardActiveCheckouts } from '../core-hook-t0/guard.js';
++import { drive, agentEvent, negotiated, routeArgvs } from './live/support.js';
++
++guardActiveCheckouts();
++
++const TOTAL_BUDGET_MS = 2000;
++const ENABLED = { schema: 'kairo.admission-contract/v1', contract: 1, enabled: true, activatedAt: '2026-11-06T00:00:00.000Z', coreCommit: 'fixture', pluginVersion: 'fixture' };
++const DECISION_SUBS = new Set(['route', 'status', 'check-agent']);
++
++async function inactiveWorld(label) {
++  const w = await matrixWorld(label, { team: [['Builder', SOL]] });
++  await w.setContract({ ...ENABLED, enabled: false });
++  return w;
++}
++async function activeWorld(label) {
++  const w = await matrixWorld(label, { team: [['Builder', SOL]] });
++  await w.setContract(ENABLED);
++  const act = runCore(w.dirs, ['team', 'admission', 'activate', '--cwd', w.dirs.project, '--json', '--hook-protocol', V1]);
++  assert.equal(act.status, 0, act.stderr);
++  await w.writer('codex', 'sol');
++  return w;
++}
++/** A core that answers late: sleeps DELAY_MS for the listed subcommands, then runs the real core unchanged. */
++async function delayedCore(w) {
++  const path = join(w.dirs.root, 'delayed-core.mjs');
++  await writeFile(path, `import { spawn } from 'node:child_process';
++const [, , ...args] = process.argv;
++const sub = args[1] === 'admission' ? 'status' : args[1];
++const delay = (process.env.MA5_DELAY_SUBS ?? '').split(',').includes(sub) ? Number(process.env.MA5_DELAY_MS) : 0;
++setTimeout(() => { const child = spawn(process.execPath, [${JSON.stringify(KAIRO_BIN)}, ...args], { stdio: 'inherit' }); child.on('close', code => process.exit(code ?? 1)); }, delay);
++`);
++  await chmod(path, 0o755);
++  return path;
++}
++const slow = (w, kairoBin, ms, subs) => ({ kairoBin, coreEnv: coreEnv(w.dirs, { MA5_DELAY_MS: String(ms), MA5_DELAY_SUBS: subs.join(',') }) });
++/** Critical path of every decision read of the run, per launch (a launch starts at its negotiated route). */
++function perLaunch(out) {
++  const core = out.runs.filter(argv => !['pacing', 'routes', 'dispatch'].includes(argv[2]));
++  // Calls run one at a time in call order, so timing i belongs to call i; trailing fire-and-forget writes may still be queued at exit.
++  const launches = [];
++  core.slice(0, out.timings.length).forEach((argv, i) => {
++    if (argv[2] === 'route' && argv.includes('--launch-protocol')) launches.push(0);
++    if (DECISION_SUBS.has(argv[2] === 'admission' ? 'status' : argv[2]) && launches.length) launches[launches.length - 1] += out.timings[i].ms;
++  });
++  return launches;
++}
++const p95 = values => [...values].sort((a, b) => a - b)[Math.ceil(0.95 * values.length) - 1];
++const DOWN = [{ sub: 'route', mode: 'down' }, { sub: 'status', mode: 'down' }];
++const decided = out => out.outcomes.map(({ denied, launchedOnHost }) => ({ denied, launchedOnHost }));
++
++test('F13 (1): inactive project, both replies 1800 ms late: one deadline, the existing core-unavailable outcome, under 2000 ms', { timeout: 120_000 }, async () => {
++  const w = await inactiveWorld('ma5-1');
++  const out = drive(w, { events: [agentEvent('team-builder')], options: {}, ...slow(w, await delayedCore(w), 1800, ['route', 'status']) });
++  const [critical] = perLaunch(out);
++  console.log(`MA5 inactive-delayed-1800 criticalPathMs=${critical} reads=${routeArgvs(out).length}`);
++  assert.ok(critical < TOTAL_BUDGET_MS, `the hook spent ${critical} ms on its reads, over the ${TOTAL_BUDGET_MS} ms total (was 3612 ms with a deadline per read)`);
++  const reference = drive(await inactiveWorld('ma5-1ref'), { events: [agentEvent('team-builder')], options: {}, faults: DOWN });
++  assert.deepEqual(decided(out), decided(reference), 'the same controlled outcome as a core that is down');
++});
++
++test('F13 (1b): inactive project, two replies each 900 ms late: the second read gets only what is left, total stays under 2000 ms', { timeout: 120_000 }, async () => {
++  const w = await inactiveWorld('ma5-1b');
++  const out = drive(w, { events: [agentEvent('team-builder')], options: {}, ...slow(w, await delayedCore(w), 900, ['route', 'status']) });
++  const [critical] = perLaunch(out);
++  console.log(`MA5 inactive-delayed-900 criticalPathMs=${critical}`);
++  assert.ok(critical < TOTAL_BUDGET_MS, `the hook spent ${critical} ms on its reads`);
++  assert.equal(out.outcomes[0].launchedOnHost + (out.outcomes[0].denied ? 1 : 0), 1, 'the launch was decided, not lost');
++});
++
++test('F13 (2): active project, a negotiated reply that never arrives in time: the existing timeout outcome, under 2000 ms', { timeout: 120_000 }, async () => {
++  const w = await activeWorld('ma5-2');
++  const out = drive(w, { events: [agentEvent('team-builder')], options: {}, ...slow(w, await delayedCore(w), 2500, ['route']) });
++  const [critical] = perLaunch(out);
++  console.log(`MA5 active-timeout criticalPathMs=${critical}`);
++  assert.ok(critical < TOTAL_BUDGET_MS, `the hook spent ${critical} ms on its reads`);
++  const reference = drive(await activeWorld('ma5-2ref'), { events: [agentEvent('team-builder')], options: {}, faults: DOWN });
++  assert.deepEqual(decided(out), decided(reference), 'the same outcome as a core that is down');
++});
++
++test('F13 (3): fast replies decide as before and the inactive path never reads the core more than twice', { timeout: 120_000 }, async () => {
++  const w = await inactiveWorld('ma5-3');
++  const out = drive(w, { events: [agentEvent('team-builder')], options: {} });
++  assert.equal(out.outcomes[0].launchedOnHost, 1, 'launched through the legacy route');
++  const reads = routeArgvs(out);
++  console.log(`MA5 inactive-fast core reads: ${reads.length} (negotiated ${negotiated(out).length}, legacy ${reads.length - negotiated(out).length}); status reads ${out.runs.filter(a => a[2] === 'admission').length}`);
++  // The negotiated reply of an inactive project is an envelope without a route: the legacy provider and model cannot be derived from it,
++  // so the second read stays (removing it would need a new field in the core reply, backlog). It must not grow.
++  assert.equal(negotiated(out).length, 1);
++  assert.equal(reads.length, 2);
++  assert.equal(out.runs.filter(a => a[2] === 'admission').length, 0);
++  const active = drive(await activeWorld('ma5-3b'), { events: [agentEvent('team-builder')], options: {} });
++  assert.equal(active.outcomes[0].launchedOnHost, 1);
++  assert.equal(routeArgvs(active).length, 1, 'active path: one read');
++});
++
++for (const [label, make] of [['inactive', inactiveWorld], ['active', activeWorld]]) {
++  test(`F13 (4): p95 of the hook decision reads over 20 launches, ${label} normal path, is under 2000 ms`, { timeout: 300_000 }, async () => {
++    const w = await make(`ma5-p95-${label}`);
++    const out = drive(w, { events: Array.from({ length: 20 }, () => agentEvent('team-builder')), options: {} });
++    const times = perLaunch(out);
++    assert.equal(times.length, 20);
++    const measured = p95(times);
++    console.log(`MA5 p95 ${label}: ${measured} ms over ${times.length} launches (median ${[...times].sort((a, b) => a - b)[10]} ms, max ${Math.max(...times)} ms)`);
++    assert.ok(measured < TOTAL_BUDGET_MS, `p95 ${measured} ms`);
++    assert.ok(out.outcomes.every(o => o.launchedOnHost === 1), 'every launch reached the host');
++  });
++}

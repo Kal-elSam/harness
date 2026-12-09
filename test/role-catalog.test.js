@@ -35,12 +35,12 @@ const scored = () => scoreAvailableModels(
 const eligibility = { claude: { ok: true }, codex: { ok: true } };
 const opts = extra => ({ teamProviders: ["claude", "codex"], ...extra });
 
-test("catalog holds the 23 built-ins plus gentle roles with their source role recorded", () => {
+test("catalog holds the 25 built-ins plus gentle roles with their source role recorded", () => {
   withProject(undefined, root => {
     const catalog = loadProjectRoleCatalog({ projectRoot: root });
     assert.deepEqual(catalog.warnings, []);
     for (const id of Object.keys(ROLE_REGISTRY)) assert.equal(catalog.registry[id].owner, "kairo");
-    assert.equal(Object.keys(ROLE_REGISTRY).length, 23); // S21: +Frontier Authority and Delivery Coordinator
+    assert.equal(Object.keys(ROLE_REGISTRY).length, 25); // S21: +Frontier Authority and Delivery Coordinator; step 4: +Researcher and Change Verifier (available)
     assert.deepEqual(Object.keys(GENTLE_WORKFLOW_ROLES), [
       "odd-explorer", "odd-worker", "odd-verify", "review-risk", "review-resilience", "review-readability",
       "review-reliability", "review-refuter", "jd-judge-a", "jd-judge-b", "jd-fix-agent"]);
@@ -92,7 +92,7 @@ test("an invalid roles file yields warnings with field paths and intact built-in
       const catalog = loadProjectRoleCatalog({ projectRoot: root });
       assert.ok(catalog.warnings.length >= 1);
       assert.ok(!catalog.registry.X);
-      assert.equal(Object.keys(catalog.registry).length, 23 + 11);
+      assert.equal(Object.keys(catalog.registry).length, 25 + 11);
     });
   }
   withProject({ roles: [{ id: "X", description: "d", capabilities: ["telepathy"] }] }, root => {
@@ -139,7 +139,8 @@ test("selection without a catalog is unchanged by the catalog parameter", () => 
 });
 
 // S21 supersedes S3: Model A is authority-only; every routine seat uses non-frontier Model B or reports no qualified assignment.
-const SNAPSHOT = ["Explorer:model-b:-", "Builder:model-b:-", "Reviewer:model-a:-", "Technical Lead:model-b:-", "Quality Lead:undefined:-", "Test Repro Runner:model-b:-", "Frontier Authority:model-a:-", "Delivery Coordinator:model-b:-"]; // S21: cell leads never take frontier Model A; Reviewer is not a lead; Quality Lead needs a provider independent of Builder and has no non-frontier alternative.
+// T38: Model B still holds two roles; the composition search gives its second seat to Technical Lead (demanding tier, high risk) instead of Explorer (light, low risk).
+const SNAPSHOT = ["Explorer:undefined:-", "Builder:model-b:-", "Reviewer:model-a:-", "Technical Lead:model-b:-", "Quality Lead:undefined:-", "Test Repro Runner:undefined:-", "Frontier Authority:model-a:-", "Delivery Coordinator:undefined:-"]; // L126 hard cap: Model B holds two roles, the rest of its former seats are incomplete. S21: cell leads never take frontier Model A; Reviewer is not a lead; Quality Lead needs a provider independent of Builder and has no non-frontier alternative.
 
 
 test("provider agent objects preserve aliases and expose adapters per role", () => {

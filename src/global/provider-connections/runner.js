@@ -6,9 +6,15 @@
 // process cannot start. Never a shell, never a string command.
 
 import { spawn as nodeSpawn } from "node:child_process";
-import { SECRET_ENV_KEYS } from "./allowlist.js";
+import { basename } from "node:path";
+import { ProviderEnvPolicyError, createProviderSpawn, isBillingEnvKey } from "../runtime/provider-env.js";
 
 const MAX_CAPTURE_BYTES = 64 * 1024;
+
+// Binary of each fixed argv (allowlist.js) -> provider id of the canonical environment policy (runtime/provider-env.js).
+const PROVIDER_BY_BINARY = Object.freeze({ codex: "codex", claude: "claude", "cursor-agent": "cursor", opencode: "opencode" });
+// Display/session variables a vendor's interactive browser login needs on desktop Linux. Neither carries a credential.
+const INTERACTIVE_LOGIN_KEEP = Object.freeze(["BROWSER", "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"]);
 
 function classifyError(error) {
   if (error?.code === "ENOENT") return { kind: "missing" };
@@ -57,22 +63,31 @@ export function execute(runner, argv, { interactive = false, signal, timeoutMs }
   });
 }
 
+/** Copy of env without any billing or API-credential variable of the canonical policy (families, case-insensitive). */
 export function sanitizeEnv(env = process.env) {
-  const clean = { ...env };
-  for (const key of SECRET_ENV_KEYS) delete clean[key];
+  const clean = {};
+  for (const [key, value] of Object.entries(env ?? {})) if (!isBillingEnvKey(key)) clean[key] = value;
   return clean;
 }
 
 /**
  * Production runner. `interactive` inherits stdio so the vendor CLI can own
  * the terminal/browser flow; otherwise output is captured (size-capped) and
- * stdin is closed. No shell; credential env vars are stripped.
+ * stdin is closed. No shell. Every launch goes through the canonical provider environment policy: login-status kind, so no
+ * API-key or billing variable (CURSOR_API_KEY, OPENCODE_API_KEY, OPENAI_*, ANTHROPIC_*, ...) reaches the vendor CLI.
  */
 export function createSpawnRunner({ spawn = nodeSpawn, env = process.env } = {}) {
   return function spawnRunner(argv, { interactive = false } = {}) {
-    const child = spawn(argv[0], argv.slice(1), {
+    const provider = PROVIDER_BY_BINARY[basename(String(argv[0] ?? ""))];
+    if (!provider) {
+      throw new ProviderEnvPolicyError("No provider environment policy applies to this binary; nothing was launched.", { code: "provider_env_unknown_provider" });
+    }
+    const launch = createProviderSpawn({
+      provider, kind: "login-status", spawnImpl: spawn, keep: interactive ? INTERACTIVE_LOGIN_KEEP : undefined
+    });
+    const child = launch(argv[0], argv.slice(1), {
       shell: false,
-      env: sanitizeEnv(env),
+      env,
       stdio: interactive ? "inherit" : ["ignore", "pipe", "pipe"]
     });
     const done = new Promise((resolve, reject) => {

@@ -1,12 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { resolveProjectRoute } from "../src/global/team/project-router.js";
+import { resolveProjectRoute, claudeAccessFor } from "./helpers/claude-access.js";
 import { buildProviderCapacity } from "../src/global/intelligence/subscription-pressure-source.js";
 import { resolveModelCost } from "../src/global/intelligence/model-cost.js";
 const rows = [
   { adapterId: "codex", modelId: "assigned", accessMode: "automatic", intelligenceIndex: 54.4, gpqa: 1, hle: 1, priceInputPerMTok: 2, priceOutputPerMTok: 2 },
-  { adapterId: "claude", modelId: "qualified", accessMode: "automatic", intelligenceIndex: 54.3, gpqa: .95, hle: .95, priceInputPerMTok: 1, priceOutputPerMTok: 1 },
-  { adapterId: "claude", modelId: "too-weak", accessMode: "automatic", intelligenceIndex: 30, gpqa: .30, hle: .30, priceInputPerMTok: .01, priceOutputPerMTok: .01 }
+  { adapterId: "claude", modelId: "claude-opus-1-3", accessMode: "automatic", intelligenceIndex: 54.3, gpqa: .95, hle: .95, priceInputPerMTok: 1, priceOutputPerMTok: 1 },
+  { adapterId: "claude", modelId: "claude-haiku-1-2", accessMode: "automatic", intelligenceIndex: 30, gpqa: .30, hle: .30, priceInputPerMTok: .01, priceOutputPerMTok: .01 }
 ];
 const strategy = { status: "active", projectTeam: [{ role: "Explorer", model: rows[0], assignmentSource: "quality" }] };
 const args = { role: "Explorer", strategy, eligibility: { codex: { ok: true }, claude: { ok: true } }, models: rows, roleCapabilities: { Explorer: { required: ["reasoning"] } } };
@@ -27,13 +27,13 @@ test("unknown reset still reroutes exhaustion; timed 30 percent with 90 percent 
       primary: { name: "5h", remainingPercent, resetsAt }
     } }, now);
     const route = resolveProjectRoute({ ...args, providerCapacity });
-    assert.equal(route.model.modelId, "qualified");
+    assert.equal(route.model.modelId, "claude-opus-1-3");
     assert.equal(route.rerouted, true);
   }
 });
 test("exhaustion re-routes to cheapest qualified alternative and explains from/to/quota/reset", () => {
   const route = resolveProjectRoute({ ...args, providerCapacity: { codex: { quotaRemainingPercent: 0, quotaPaceFactor: 0, quotaWindows: [{ remainingPercent: 0, resetsAtIso: "2026-10-16T00:00:00Z" }] } } });
-  assert.equal(route.model.modelId, "qualified");
+  assert.equal(route.model.modelId, "claude-opus-1-3");
   assert.equal(route.rerouted, true);
   assert.equal(route.reroutedFrom.modelId, "assigned");
   assert.match(route.why, /assigned.*qualified/);
@@ -54,15 +54,15 @@ test("healthy quota leaves route unchanged; context is informational only", () =
   assert.match(route.why, /Context 73% left/);
 });
 test("pace below half sustainable burn re-routes, threshold itself remains healthy", () => {
-  assert.equal(resolveProjectRoute({ ...args, providerCapacity: { codex: { quotaRemainingPercent: 40, quotaPaceFactor: .49 } } }).model.modelId, "qualified");
+  assert.equal(resolveProjectRoute({ ...args, providerCapacity: { codex: { quotaRemainingPercent: 40, quotaPaceFactor: .49 } } }).model.modelId, "claude-opus-1-3");
   assert.equal(resolveProjectRoute({ ...args, providerCapacity: { codex: { quotaRemainingPercent: 40, quotaPaceFactor: .5 } } }).model.modelId, "assigned");
 });
 test("quota routing never bypasses entitlement and tries nonexhausted pressured alternatives before WAIT", () => {
   const providerCapacity = { codex: { quotaRemainingPercent: 0 }, claude: { quotaRemainingPercent: 10, quotaPaceFactor: .1 } };
   // S14: pressure is not exhaustion; a usable alternative is preferable to WAIT.
-  assert.equal(resolveProjectRoute({ ...args, providerCapacity }).model.modelId, "qualified");
-  assert.equal(resolveProjectRoute({ ...args, providerCapacity, modelEntitlement: { codex: { assigned: { status: "denied" } } } }).model.modelId, "qualified");
-  assert.equal(resolveProjectRoute({ ...args, providerCapacity: { codex: { quotaRemainingPercent: 0 } }, modelEntitlement: { claude: { qualified: { status: "denied" } } } }).decision, "WAIT_FOR_PROJECT_TEAM");
+  assert.equal(resolveProjectRoute({ ...args, providerCapacity }).model.modelId, "claude-opus-1-3");
+  assert.equal(resolveProjectRoute({ ...args, providerCapacity, modelEntitlement: { codex: { assigned: { status: "denied" } } } }).model.modelId, "claude-opus-1-3");
+  assert.equal(resolveProjectRoute({ ...args, providerCapacity: { codex: { quotaRemainingPercent: 0 } }, modelEntitlement: { claude: { "claude-opus-1-3": { status: "denied" } } } }).decision, "WAIT_FOR_PROJECT_TEAM");
 });
 test("quota notice does not bypass an unavailable assigned provider's existing gate", () => {
   const route = resolveProjectRoute({ ...args, models: [rows[0]], eligibility: { codex: { ok: false, reason: "CLI unavailable" } }, providerCapacity: { codex: { quotaRemainingPercent: 0 } } });
@@ -77,19 +77,20 @@ test("service forwards live quota into preview explanation shown by conversation
     readPlan: async () => ({ status: {} }), readProjectStrategy: async () => ({ ...strategy, roleCapabilities: args.roleCapabilities })
   });
   service.snapshot = async () => ({ modelIntelligence: { eligibility: args.eligibility, scoredAll: rows,
-    providerCapacity: { codex: { quotaRemainingPercent: 0 } } } });
+    providerCapacity: { codex: { quotaRemainingPercent: 0 } }, modelEntitlement: { claude: claudeAccessFor(rows) } } });
   const preview = await service.planExecution({ cwd: "/repo", taskId: "task", role: "Explorer" });
   // Only capability-qualified alternatives may execute; price cannot rescue the .30 peer.
-  assert.equal(preview.model, "qualified");
-  assert.notEqual(preview.model, "too-weak");
+  assert.equal(preview.model, "claude-opus-1-3");
+  assert.notEqual(preview.model, "claude-haiku-1-2");
   assert.equal(preview.rerouted, true);
-  assert.match(preview.why, /assigned.*qualified.*0%/);
+  assert.match(preview.why, /assigned.*claude-opus-1-3.*0%/);
 });
 
 test("reroute prefers qualified known healthy quota over cheaper unknown quota", () => {
   const extra = { ...rows[1], adapterId: "opencode-go", modelId: "unknown-cheap", priceInputPerMTok: .01, priceOutputPerMTok: .01 };
-  const options = { ...args, models: [...rows, extra], eligibility: { ...args.eligibility, "opencode-go": { ok: true } }, providerCapacity: { codex: { quotaRemainingPercent: 0 }, claude: { quotaRemainingPercent: 90 } } };
-  assert.equal(resolveProjectRoute(options).model.modelId, "qualified");
+  // 03B-L1: the default team providers exclude opencode-go, so the test names it.
+  const options = { ...args, teamProviders: ["codex", "claude", "opencode-go"], models: [...rows, extra], eligibility: { ...args.eligibility, "opencode-go": { ok: true } }, providerCapacity: { codex: { quotaRemainingPercent: 0 }, claude: { quotaRemainingPercent: 90 } } };
+  assert.equal(resolveProjectRoute(options).model.modelId, "claude-opus-1-3");
   assert.equal(resolveProjectRoute({ ...options, models: [rows[0], rows[2], extra] }).model.modelId, "unknown-cheap");
 });
 test("unknown-quota assignment keeps its provider and model", () => {
@@ -101,13 +102,13 @@ test("unknown-quota assignment keeps its provider and model", () => {
 test("known-exhausted assignment still yields to a qualified known healthy provider", () => {
   const route = resolveProjectRoute({ ...args, providerCapacity: { codex: { quotaRemainingPercent: 0 }, claude: { quotaRemainingPercent: 90 } } });
   assert.equal(route.model.adapterId, "claude");
-  assert.equal(route.model.modelId, "qualified");
+  assert.equal(route.model.modelId, "claude-opus-1-3");
   assert.equal(route.rerouted, true);
 });
 test("quota fallback checks the full qualified band beyond a narrowed pool", () => {
   const route = resolveProjectRoute({ ...args, pool: [rows[0]], ledger: [], providerCapacity: { codex: { quotaRemainingPercent: 0 } } });
   // S1/S14: a narrowed cohort cannot hide an otherwise qualified same-band alternative.
-  assert.equal(route.model.modelId, "qualified");
+  assert.equal(route.model.modelId, "claude-opus-1-3");
   assert.equal(route.rerouted, true);
 });
 test("entitlement substitution ranks eligible substitutes by quota, not catalog order", () => {

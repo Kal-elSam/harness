@@ -1,4 +1,5 @@
 import { spawn as defaultSpawn } from "node:child_process";
+import { createProviderSpawn } from "../runtime/provider-env.js";
 
 // Claude Code's `/usage` is a local_command — intercepted client-side before
 // it reaches the model, so `claude -p "/usage" --output-format json` returns
@@ -52,12 +53,13 @@ export function parseClaudeUsageText(text) {
 export async function readClaudeUsage({
   spawn = defaultSpawn,
   cwd = process.cwd(),
-  env = process.env,
+  env,
   timeoutMs = DEFAULT_TIMEOUT_MS
 } = {}) {
   let child;
   try {
-    child = spawn("claude", ["-p", "/usage", "--output-format", "json"], {
+    // Launch boundary: the environment is rebuilt from env (default: a copy of process.env) through the claude/usage allowlist.
+    child = createProviderSpawn({ provider: "claude", kind: "usage", spawnImpl: spawn })("claude", ["-p", "/usage", "--output-format", "json"], {
       cwd,
       env,
       stdio: ["ignore", "pipe", "pipe"]

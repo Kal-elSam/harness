@@ -1,0 +1,9 @@
+# Claude Developer Platform
+
+> Offline fixture of the page index (official-team-readiness T2). Not a copy of the live file.
+
+## Docs
+
+- [Models overview](https://platform.claude.com/docs/en/about-claude/models/overview.md): Choose a model.
+- [Model deprecations](https://platform.claude.com/docs/en/about-claude/model-deprecations.md): Retired and deprecated models.
+- [Elsewhere](https://example.com/docs/en/about-claude/models/overview.md): A page of another origin is never used.

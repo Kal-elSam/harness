@@ -1,8 +1,7 @@
-import { spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { harnessHomePaths } from "../paths.js";
 import { projectKeyForPath } from "../next/project-key.js";
-import { defaultDeps, listFeatureDocs, pickFeature, tryGit, writeCheckpoint } from "./continue.js";
+import { defaultDeps, listFeatureDocs, pickFeature, spawnEngram, tryGit, writeCheckpoint } from "./continue.js";
 
 const TRIGGERS = new Set(["commit", "delegate", "compact"]);
 export const THROTTLE_MS = 60000;
@@ -75,7 +74,7 @@ function reserve(deps, paths, head = null) {
 export function runCheckpointTrigger(options = {}, overrides = {}) {
   try {
     // A hook must stay quick: the Engram save gets a short timeout here.
-    const deps = { ...defaultDeps(), engram: args => spawnSync("engram", args, { encoding: "utf8", timeout: 4000 }), ...overrides };
+    const deps = { ...defaultDeps(), engram: args => spawnEngram(args, 4000), ...overrides };
     if (!TRIGGERS.has(options.trigger)) return 0;
     if (options.trigger === "commit" && options.command !== undefined && !mentionsCommit(options.command)) return 0;
     const cwd = options.cwd ?? process.cwd();

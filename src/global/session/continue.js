@@ -1,9 +1,11 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { resolveHomeDir, harnessHomePaths } from "../paths.js";
+import { resolveHomeDir, harnessHomePaths, realToolRefusal } from "../paths.js";
 import { projectKeyForPath } from "../next/project-key.js";
 import { resolveActiveHost } from "../hosts/active-host.js";
+import { createProviderSpawnSync } from "../runtime/provider-env.js";
+import { effectiveLaunchBilling } from "../intelligence/effective-model.js";
 
 const DONE_WORDS = /\b(done|complete|completed|closed)\b/i;
 const DONE_TOKEN = /^(done|complete|completed|closed)$/i;
@@ -44,6 +46,14 @@ export function parseBranch(markdown) {
   return match ? match[1].replace(/[.,;]+$/, "") : null;
 }
 
+// The default engram launch of the session flows. Under test it refuses to reach a real engram binary (paths.js realToolRefusal)
+// and returns the refusal the way spawnSync reports a launch error; outside tests it is the plain spawnSync.
+export function spawnEngram(args, timeout) {
+  const refusal = realToolRefusal("engram");
+  if (refusal) return { pid: 0, output: [null, "", ""], stdout: "", stderr: "", status: null, signal: null, error: refusal };
+  return spawnSync("engram", args, { encoding: "utf8", timeout });
+}
+
 export function defaultDeps() {
   return {
     homeDir: resolveHomeDir(),
@@ -54,7 +64,7 @@ export function defaultDeps() {
     stderr: text => process.stderr.write(text),
     git: (args, cwd) => execFileSync("git", args, { cwd, encoding: "utf8", timeout: 2000, stdio: ["ignore", "pipe", "ignore"] }).trim(),
     spawn: (command, args, opts) => spawnSync(command, args, opts),
-    engram: args => spawnSync("engram", args, { encoding: "utf8", timeout: 15000 }),
+    engram: args => spawnEngram(args, 15000),
     fs: { readdirSync, readFileSync, statSync, mkdirSync, writeFileSync, renameSync, unlinkSync }
   };
 }
@@ -189,7 +199,36 @@ export function runContinue(options = {}, overrides = {}) {
     deps.stdout(`Start a fresh ${hostId} session and paste the prompt above (the positional prompt is unverified for ${hostId}).\n`);
     return 0;
   }
-  const result = deps.spawn(command, [prompt], { stdio: "inherit", cwd: root });
+  // Billing (correction batch L8): the effective model of the session is resolved and validated before the launch, then passed
+  // explicitly. Claude: the explicit model, else ANTHROPIC_MODEL or the Claude settings model, through alias remaps. Codex: the
+  // explicit model, else the Codex config model, else the account catalog default, listed in the account catalog. An unresolvable
+  // or blocked model refuses the launch; another model is never chosen in its place.
+  const billing = effectiveLaunchBilling({ provider: hostId, model: typeof options.model === "string" ? options.model : null, inherit: true, env: deps.env, cwd: root });
+  if (billing.gate) {
+    deps.stderr(`kairo continue: launch refused: ${billing.gate.message}\n`);
+    deps.stderr(`Nothing was started. Set an included model explicitly (the Claude settings "model" or ANTHROPIC_MODEL for claude, the Codex config "model" for codex) and run kairo continue again.\n`);
+    return 1;
+  }
+  const modelArgs = billing.model ? ["--model", billing.model] : [];
+  // The host session is the user's own interactive session, so its environment cannot be enumerated (editor, git and terminal
+  // variables): denylist mode of the canonical policy. Every billing or API-credential variable and every other known secret
+  // (GH_TOKEN, NPM_TOKEN, AWS_*, ...) is removed at the point the process is created, and the host keeps running on its
+  // subscription login. The caller's environment is never mutated. Two explicit `keep` entries, each with its reason:
+  //  - SSH_AUTH_SOCK, SSH_AGENT_PID: the session runs git over ssh for the user.
+  //  - CLAUDE_CODE_OAUTH_TOKEN, only when the host is claude: it is a Claude process that may be authenticated by that token
+  //    (`claude setup-token`). Chosen over routing it as provider claude/exec because that allowlist would drop the editor, git
+  //    and terminal variables of an interactive session; the token stays out of a codex or gentle-shell host.
+  const keep = ["SSH_AUTH_SOCK", "SSH_AGENT_PID", ...(hostId === "claude" ? ["CLAUDE_CODE_OAUTH_TOKEN"] : [])];
+  const launch = createProviderSpawnSync({ provider: "generic", kind: "exec", spawnImpl: deps.spawn, keep,
+    denylistReason: "interactive host session inherits the user's shell environment, which cannot be enumerated; billing variables and secrets are removed" });
+  let result;
+  try {
+    result = launch(command, [...modelArgs, prompt], { stdio: "inherit", cwd: root, env: deps.env });
+  } catch (error) {
+    if (error?.name !== "ProviderEnvPolicyError") throw error;
+    deps.stderr(`kairo continue: ${error.message}\n`);
+    return 1;
+  }
   if (result?.error) {
     deps.stderr(`kairo continue: cannot start ${command}: ${result.error.message}\n`);
     return 1;

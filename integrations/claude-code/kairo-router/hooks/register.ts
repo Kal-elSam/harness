@@ -1,10 +1,13 @@
 import type { Register, EngineInterface } from 'claude-code'
 import { PANE, registerPane, setPane } from './pane'
+import { COVERAGE_INCOMPLETE, judgeSnapshot, snapshotPath } from './reviewer-snapshot'
+import { LAUNCH_DIRECTIVE_V1, bridgeMetadata, admissionRemembered, applyDirective, cachedDirectiveCurrent, claimsDirective, projectKeyFromStatus, rememberAdmission, cachedRestrictions, classifyReply, fileStateFromStatus, launchFacts, learnDirective, newSessionState, restrictionKnown, stage1, stage2, statusAnswered, transportDenial } from './launch-protocol'
+import type { Classified, Directive, Reply, SessionState, Target } from './launch-protocol'
 
-type Route = { priceBandExclusions?: Array<{ provider: string, modelId: string }>, role?: string, decision: string, provider: string, targetAgent?: string, targetModel: string, displayName?: string, distribution?: { targets?: Record<string, number>, deficits?: Record<string, number>, excludedForPressure?: string[] }, admission?: { candidates?: Array<{ provider?: string, modelId?: string, admitted?: boolean }> } }
+type Route = { effort?: string, forwardRole?: string, excludedProviders?: string[], exhaustedProviders?: string[], admissionContract?: string, taskId?: string, priceBandExclusions?: Array<{ provider: string, modelId: string }>, role?: string, decision: string, provider: string, targetAgent?: string, targetModel: string, displayName?: string, distribution?: { targets?: Record<string, number>, deficits?: Record<string, number>, excludedForPressure?: string[] }, admission?: { candidates?: Array<{ provider?: string, modelId?: string, admitted?: boolean }> } }
 
 type ProviderPacing = { tier: string | null, expectedDeadTimeMs: number | null, windows: Array<{ name?: string, remainingPercent?: number, resetsAt?: string | null, tier?: string, expectedDeadTimeMs?: number }> }
-type Pacing = { stale?: boolean, generatedAt?: string, providers: Record<string, ProviderPacing>, preferredProvider?: string | null, nextWriter: string | null, writerCounts?: { claude: number, codex: number } }
+type Pacing = { stale?: boolean, generatedAt?: string, quotaObservedAt?: string | null, providers: Record<string, ProviderPacing>, preferredProvider?: string | null, nextWriter: string | null, writerCounts?: { claude: number, codex: number } }
 const gentleActors = new Set(['review-risk', 'review-resilience', 'review-readability', 'review-reliability', 'review-refuter', 'jd-judge-a', 'jd-judge-b', 'jd-fix-agent'])
 const constrained = (p?: ProviderPacing) => p?.tier === 'CONSERVE' || p?.tier === 'CRITICAL'
 /** The model an agent definition runs: the `codex exec -m` worker for Codex-backed agents, else the frontmatter model. */
@@ -18,7 +21,18 @@ export function modelFromAgentDefinition(text: string, codexBacked: boolean): st
   return head ? /^model:[ \t]*(\S+)[ \t]*$/m.exec(head)?.[1] : undefined
 }
 const vendor = (name: string) => name.endsWith('-codex') ? 'codex' : 'claude'
-const bypass = (e: { subagent_type?: string, prompt?: string }) => gentleActors.has(e.subagent_type ?? '') || /\[[^\]]*\bno-redirect\b[^\]]*\]/i.test(e.prompt ?? '')
+/** The task id an exact `Kairo-Task-Id: ID` prompt line carries; distinct markers are one invalid id. The core validates it. */
+function taskMarker(prompt: string | undefined): string | undefined {
+  const markers = new Set([...(prompt ?? '').matchAll(/^Kairo-Task-Id: ([^\s]+)\r?$/gm)].map(match => match[1]))
+  return markers.size > 1 ? 'invalid:multiple-task-markers' : markers.values().next().value
+}
+/** The provider an agent launch reaches when nothing rewrites it: a transport wrapper names its own provider, any other agent its vendor. */
+const agentProvider = (name: string | undefined) => /^kairo-(codex|opencode|opencode-go|opencode-zen|cursor|gemini)$/.exec(name ?? '')?.[1] ?? vendor(name ?? '')
+/**
+ * How long a route response keeps a linked Reviewer's admission state usable when a later route read fails (S100).
+ * Short on purpose: the state is hook memory of one response, never authority beyond a retry of the same launch.
+ */
+export const ADMISSION_STATE_TTL_MS = 120_000
 
 // A provider failure that says nothing about the task itself: server, connection or gateway errors.
 const providerErrorPattern = /UnknownError|Unexpected server error|Internal server error|overloaded_error|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|socket hang up|fetch failed|connection (?:error|refused|reset|closed)|service unavailable|bad gateway|gateway timeout/i
@@ -39,9 +53,18 @@ export function claudeModelAlias(modelId: string): 'sonnet' | 'opus' | 'haiku' |
 }
 
 /** Whether the orchestrator's explicit Claude model is qualified for the role per the route's own candidate pool. undefined means the route gives no proof either way. */
-export function explicitModelVerdict(model: string, route: Route): { keep: true } | { keep: false, why: string, reason?: 'price-band' } | undefined {
+export function explicitModelVerdict(model: string, route: Route): { keep: true } | { keep: false, why: string, reason?: 'price-band' | 'excluded-provider' } | undefined {
   const wanted = model.toLowerCase()
   const matches = (id: string) => id.toLowerCase().includes(wanted) || wanted.includes(id.toLowerCase())
+  // Per-task admission (S100): a model of an excluded provider is never kept, so an explicit model cannot skip an exclusion
+  // that applies to this launch. Only Claude models reach this guard, so only a Claude exclusion matters.
+  if (route.excludedProviders?.includes('claude')) {
+    return { keep: false, reason: 'excluded-provider', why: `explicit model ${model} is not eligible for this task: claude wrote for it and cannot review it independently; using the routed model ${route.targetModel}` }
+  }
+  // A provider the Router confirmed exhausted (only listed under an active contract) is not an explicit model's to take either.
+  if (route.exhaustedProviders?.includes('claude')) {
+    return { keep: false, reason: 'excluded-provider', why: `explicit model ${model} is not eligible now: the Router confirmed claude exhausted; using the routed model ${route.targetModel}` }
+  }
   // Kairo classifies these against the full catalog with roleAllowsPriceBand.
   // A manual launch override cannot undo that role policy, even with quota left.
   if (route.priceBandExclusions?.some(row => row.provider === 'claude' && matches(row.modelId))) {
@@ -60,7 +83,7 @@ export function explicitModelVerdict(model: string, route: Route): { keep: true 
 
 /** Pacing may reduce Claude effort, but only Kairo chooses the provider. */
 export function decidePacingRewrite(e: { subagent_type?: string, prompt?: string, model?: string }, pacing?: Pacing): { model?: string } {
-  if (!pacing || !e.subagent_type || bypass(e)) return {}
+  if (!pacing || !e.subagent_type || gentleActors.has(e.subagent_type)) return {}
   return vendor(e.subagent_type) === 'claude' && constrained(pacing.providers.claude) && /opus/i.test(e.model ?? '') ? { model: 'sonnet' } : {}
 }
 
@@ -68,8 +91,17 @@ const orchestratorWriteDeny = 'The orchestrator does not write files. Delegate t
 
 const orchestratorDeliveryDeny = 'The orchestrator does not deliver. Delegate push, PR and release work to the Deliverer role with the Agent tool.'
 
+const orchestratorAdmissionDeny = 'The orchestrator does not change the admission contract. Ask the user to run kairo team admission enable or disable in their own terminal.'
+
+/**
+ * The admission guard reads the command text (heredoc bodies removed), never the wrapper chain: options such as `env -u X` or
+ * `nice -n 5` cannot hide the tokens, which are also found inside quotes passed to a shell. A commit message or an echo that
+ * quotes `team admission enable|disable` is denied too; that is accepted. `status` is not matched.
+ */
+const admissionTokens = /\bteam\s+admission\s+(?:enable|disable)\b/
+
 /** Recognize common shell writes and delivery commands, not arbitrary program side effects or a shell sandbox. */
-function bashMatchesGuard(command: string, guard: 'write' | 'delivery'): boolean {
+function bashMatchesGuard(command: string, guard: 'write' | 'delivery' | 'admission'): boolean {
   // Keep quoted operators inside words; only unquoted operators are shell syntax.
   // Heredoc bodies are data: drop them (and their terminator) so their text is never scanned as shell syntax.
   const lines = command.replace(/\\\r?\n/g, '').split('\n')
@@ -87,6 +119,9 @@ function bashMatchesGuard(command: string, guard: 'write' | 'delivery'): boolean
       } else n = lines.length
     }
   }
+  // Quote characters and backslashes are deleted so concatenations such as te'am' or dis"able" still read as the tokens.
+  // Variable expansion and encoded commands are deliberately not parsed: this is an operational control (S100).
+  if (guard === 'admission') return admissionTokens.test(kept.join('\n').replace(/['"\\]/g, '').replace(/\s+/g, ' '))
   const tokens = kept.join('\n').match(/(?:[^\s"'<>|;&()]+|'[^']*'|"(?:\\.|[^"\\])*"|\\.)+|&?>>?|<>|<<-?|[|;&()\n]/g) ?? []
   const word = (token: string) => token.replace(/'([^']*)'|"((?:\\.|[^"\\])*)"/g, (_, single, double) => single ?? double)
   const scratch = (path: string) => {
@@ -158,19 +193,64 @@ const dead = (ms: number | null) => {
   const minutes = Math.ceil(ms / 60000), hours = Math.floor(minutes / 60)
   return hours ? `${hours}h${minutes % 60 ? ` ${minutes % 60}m` : ''}` : `${minutes}m`
 }
-const localReset = (iso?: string | null, now?: string) => {
+const localReset = (iso?: string | null, now?: string | number) => {
   if (!iso) return 'unknown'
   const date = new Date(iso)
   return date.toDateString() === new Date(now ?? Date.now()).toDateString()
     ? date.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }).toLowerCase()
     : date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
 }
-export function pacingContext(pacing: Pacing): string {
+// A window with no valid reset time says so in these words in the pane and in the Pacing line.
+const RESET_UNAVAILABLE = 'Reset time unavailable'
+const resetPhrase = (iso: string | null | undefined, now: string | number | undefined, prefix: string) =>
+  iso && Number.isFinite(Date.parse(iso)) ? ` (${prefix}${localReset(iso, now)})` : ` (${RESET_UNAVAILABLE})`
+const windowLabel = (name?: string) => /week/i.test(name ?? '') ? 'week' : /session|5h/i.test(name ?? '') ? '5h' : name
+// A provider with no quota data is listed only when it is relevant (M17 increment 2). Both sources carry the same facts:
+// the pacing snapshot (preferredProvider, nextWriter, the providers readPacing requires) and the plan rows (provider, why).
+// Relevant, in any of these cases:
+//   - the plan did not load (plan is undefined): relevance cannot be judged, so every provider with no data is listed;
+//   - claude or codex (the pacing validation requires both);
+//   - the preferred provider;
+//   - the provider of the next writer (team-builder is claude, team-builder-codex is codex);
+//   - a plan row names it as provider, whatever its decision;
+//   - its name, taken from the closed set of provider keys of the snapshot, is a whole token in the reason (why) of a row
+//     that is not ROUTED (the producer's waiting row has provider null and says "opencode-go confirmed exhausted").
+// Every other provider with no data, with a loaded plan that does not point at it, is noise and is not listed.
+// A token is whole when no letter, digit, underscore or hyphen touches it, so "opencode-go." counts and "xopencode-go" does not.
+function relevantProviders(pacing: Pacing, plan?: { rows?: Array<{ provider?: string | null, decision?: string, why?: string }> }): Set<string> {
+  const keys = Object.keys(pacing.providers)
+  if (plan === undefined) return new Set(keys)
+  const names = new Set(['claude', 'codex'])
+  if (pacing.preferredProvider) names.add(pacing.preferredProvider)
+  if (pacing.nextWriter) names.add(vendor(pacing.nextWriter))
+  const reasons: string[] = []
+  for (const row of Array.isArray(plan?.rows) ? plan.rows : []) {
+    const provider = usable(row?.provider)
+    if (provider) names.add(provider)
+    if (row?.decision !== 'ROUTED' && typeof row?.why === 'string') reasons.push(row.why)
+  }
+  for (const key of keys) {
+    const token = new RegExp(`(^|[^A-Za-z0-9_-])${key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^A-Za-z0-9_-])`, 'i')
+    if (reasons.some(why => token.test(why))) names.add(key)
+  }
+  return names
+}
+/** The pane's provider lines: quota remaining per window with the short local reset, or "data unavailable" for a relevant provider. */
+export function quotaLines(pacing: Pacing, plan?: TeamPlan): string[] {
+  const relevant = relevantProviders(pacing, plan)
+  // Reset text is read against the snapshot's own time, as in the Pacing line; an invalid time falls back to the clock.
+  const asOf = pacing.generatedAt && Number.isFinite(Date.parse(pacing.generatedAt)) ? pacing.generatedAt : undefined
+  return Object.entries(pacing.providers).flatMap(([name, p]) => p.windows.length
+    ? [`${name}: ${p.windows.map(w => `${windowLabel(w.name)} ${w.remainingPercent}% remaining${resetPhrase(w.resetsAt, asOf, 'resets ')}`).join(', ')}`]
+    : relevant.has(name) ? [`${name}: data unavailable`] : [])
+}
+export function pacingContext(pacing: Pacing, plan?: TeamPlan): string {
   const sides = Object.entries(pacing.providers).filter(([, p]) => p.windows.length).map(([name, p]) =>
-    `${name}: ${p.windows.map(w => `${/week/i.test(w.name ?? '') ? 'week' : /session|5h/i.test(w.name ?? '') ? '5h' : w.name} ${w.remainingPercent}% (resets ${localReset(w.resetsAt, pacing.generatedAt)})`).join(', ')} - ${p.expectedDeadTimeMs ? `would sit unused about ${dead(p.expectedDeadTimeMs)}` : 'no expected idle time'}`)
-  const unknown = Object.entries(pacing.providers).filter(([, p]) => !p.windows.length).map(([name]) => name)
+    `${name}: ${p.windows.map(w => `${windowLabel(w.name)} ${w.remainingPercent}% left${resetPhrase(w.resetsAt, pacing.generatedAt, 'resets ')}`).join(', ')} - ${p.expectedDeadTimeMs ? `would sit unused about ${dead(p.expectedDeadTimeMs)}` : 'no expected idle time'}`)
+  const relevant = relevantProviders(pacing, plan)
+  const unknown = Object.entries(pacing.providers).filter(([name, p]) => !p.windows.length && relevant.has(name)).map(([name]) => name)
   if (unknown.length) sides.push(`No quota data: ${unknown.join(', ')}`)
-  return `Pacing: ${sides.join(' | ')}; next writer ${pacing.nextWriter ?? 'unknown'}.`
+  return `Pacing: ${sides.join(' | ')}; ${pacing.nextWriter ? `next writer ${pacing.nextWriter}` : 'No writer selected'}.`
 }
 export function pacingBand(pacing: Pacing): string | undefined {
   const cap = (name: string) => name.charAt(0).toUpperCase() + name.slice(1)
@@ -255,6 +335,48 @@ function backgroundLaunch(value: unknown, requested?: boolean): { agentId?: stri
   return agentId ? { agentId } : undefined
 }
 
+/**
+ * The agent id a finished foreground Agent result reports for itself, when it does.
+ * Subagent output precedes the host trailer and may quote other ids, so only the last
+ * `agentId:` line counts, and only when nothing but the trailer's own parenthetical (and an
+ * optional usage block) follows it. Anything less certain stays unverified.
+ * The trailer shape comes from the existing test fixtures; it was not confirmed against a real host run.
+ */
+function reportedAgentId(value: unknown): string | undefined {
+  const direct = (value as { agentId?: unknown, result?: { agentId?: unknown } } | undefined)
+  const id = direct?.agentId ?? direct?.result?.agentId
+  if (typeof id === 'string' && id) return id
+  const text = resultText(value)
+  let last: RegExpMatchArray | undefined
+  for (const match of text.matchAll(/^[ \t]*agentId:[ \t]*([^\s)]+)/gim)) last = match
+  if (!last) return undefined
+  const rest = text.slice((last.index ?? 0) + last[0].length)
+  return /^(?:[ \t]*\([^\n]*\))?[ \t]*(?:\n\s*<usage>[\s\S]*?<\/usage>)?\s*$/.test(rest) ? last[1] : undefined
+}
+
+/** Models named by the assistant messages of a subagent transcript, in order. Never api-request lines, never meta files. */
+function transcriptModels(text: string): string[] {
+  const models: string[] = []
+  for (const line of text.split('\n')) {
+    if (!line.includes('"model"')) continue
+    try {
+      const row = JSON.parse(line)
+      const model = row?.type === 'assistant' || row?.message?.role === 'assistant' ? row?.message?.model : undefined
+      if (typeof model === 'string' && model && !model.startsWith('<')) models.push(model)
+    } catch { /* A partial or foreign line is not evidence. */ }
+  }
+  return models
+}
+
+/** Few distinct models run in one subagent; the cap keeps argv and the trace payload bounded however long the transcript is. */
+const MAX_OBSERVED_MODELS = 8
+/** Distinct model ids, most frequent first (ties keep first-seen order), at most MAX_OBSERVED_MODELS. */
+function distinctByFrequency(models: string[]): string[] {
+  const counts = new Map<string, number>()
+  for (const model of models) counts.set(model, (counts.get(model) ?? 0) + 1)
+  return [...counts].sort((a, b) => b[1] - a[1]).slice(0, MAX_OBSERVED_MODELS).map(([model]) => model)
+}
+
 /** Bound even a process transport that fails to settle its own timeout. */
 async function bounded<T>(run: () => Promise<T>, ms = 2000): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -268,7 +390,7 @@ async function bounded<T>(run: () => Promise<T>, ms = 2000): Promise<T> {
 
 async function readPacing($: EngineInterface, cwd?: string): Promise<Pacing | undefined> {
   try {
-    const ran = await bounded(() => $.process.run(['kairo', 'team', 'pacing', '--json', '--no-wait', ...(cwd ? ['--cwd', cwd] : [])], { timeoutMs: 2000 }))
+    const ran = await bounded(() => runKairo($, ['team', 'pacing', '--json', '--no-wait', ...(cwd ? ['--cwd', cwd] : [])], { timeoutMs: 2000 }))
     if (ran.timedOut || ran.exitCode !== 0) return undefined
     const value = JSON.parse(ran.stdout)
     const valid = value?.ok === true && value.providers?.claude && value.providers?.codex
@@ -283,36 +405,127 @@ async function readPacing($: EngineInterface, cwd?: string): Promise<Pacing | un
   } catch { return undefined }
 }
 
-type PlanRow = { cell?: { id: string, name: string } | null, seatKind?: 'lead' | 'worker', role: string, provider: string | null, modelId: string | null, displayName: string | null, decision: string, waitUntil?: string | null, why?: string, independence?: string }
+type PlanRow = { cell?: { id: string, name: string } | null, seatKind?: 'lead' | 'worker', role: string, provider: string | null, modelId: string | null, displayName: string | null, decision: string, waitUntil?: string | null, why?: string, independence?: string, launchDenial?: string }
 type TeamPlan = { rows: PlanRow[], fingerprint: string, orchestrator?: { role: string, model: string, permission: string } }
-async function readPlan($: EngineInterface, cwd?: string): Promise<TeamPlan | undefined> {
+// What the routes command said: a plan, "none" (it answered status none with no rows: no team or plan configured), or
+// "unavailable" (it failed, timed out, printed malformed output, or answered something that fits neither case).
+type PlanRead = { plan: TeamPlan, state: 'plan' } | { plan?: undefined, state: 'none' | 'unavailable' }
+async function readPlan($: EngineInterface, cwd?: string): Promise<PlanRead> {
+  const unavailable = { state: 'unavailable' } as const
   try {
-    const ran = await bounded(() => $.process.run(['kairo', 'team', 'routes', '--json', ...(cwd ? ['--cwd', cwd] : [])], { timeoutMs: 2000 }))
-    if (ran.timedOut || ran.exitCode !== 0) return undefined
+    const ran = await bounded(() => runKairo($, ['team', 'routes', '--json', ...(cwd ? ['--cwd', cwd] : [])], { timeoutMs: 2000 }))
+    if (ran.timedOut || ran.exitCode !== 0) return unavailable
     const plan = JSON.parse(ran.stdout)
-    if (typeof plan?.fingerprint !== 'string' || !plan.fingerprint || !Array.isArray(plan.rows) || !plan.rows.length || !plan.rows.every((r: any) => r && typeof r.role === 'string' && (r.provider === null || typeof r.provider === 'string') && (r.modelId === null || typeof r.modelId === 'string') && (r.displayName === null || typeof r.displayName === 'string') && typeof r.decision === 'string')) return undefined
-    return plan
-  } catch { return undefined }
+    if (plan?.status === 'none' && Array.isArray(plan.rows) && plan.rows.length === 0) return { state: 'none' }
+    if (plan?.status === 'none') return unavailable
+    if (typeof plan?.fingerprint !== 'string' || !plan.fingerprint || !Array.isArray(plan.rows) || !plan.rows.length || !plan.rows.every((r: any) => r && typeof r.role === 'string' && (r.provider === null || typeof r.provider === 'string') && (r.modelId === null || typeof r.modelId === 'string') && (r.displayName === null || typeof r.displayName === 'string') && typeof r.decision === 'string')) return unavailable
+    // A model recommendation is not evidence that Claude Code can launch its native target.
+    await Promise.all(plan.rows.filter((row: PlanRow) => row.decision === 'ROUTED').map(async (row: PlanRow) => {
+      try {
+        const routed = await bounded(() => runKairo($, ['team', 'route', '--role', row.role, '--host', 'claude-code', ...(cwd ? ['--cwd', cwd] : []), '--json'], { timeoutMs: 2000 }))
+        if (routed.timedOut || routed.exitCode !== 0) return
+        const route = JSON.parse(routed.stdout)
+        if (route.decision !== 'ROUTED' || route.provider !== row.provider) return
+        const native = typeof route.targetAgent === 'string' && route.targetAgent.trim() ? route.targetAgent
+          : row.provider === 'claude' ? `kairo-${row.role.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')}`
+          : `kairo-${row.provider}`
+        row.launchDenial = await agentDenial($, native, cwd)
+      } catch { /* Preserve the existing fail-open behavior when Kairo is unavailable. */ }
+    }))
+    if (plan.rows.some((row: PlanRow) => row.launchDenial)) plan.fingerprint += JSON.stringify(plan.rows.map((row: PlanRow) => row.launchDenial ?? null))
+    return { plan, state: 'plan' }
+  } catch { return unavailable }
 }
-function planTable(plan: TeamPlan): string {
-  const renderRow = (row: PlanRow) => {
-    const when = row.waitUntil && Number.isFinite(Date.parse(row.waitUntil)) ? new Date(row.waitUntil).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'unknown'
-    return `${row.role} | ${row.displayName || row.modelId || 'unknown'} (${row.provider || 'unknown'}) | ${row.decision === 'ROUTED' ? (row.independence === 'builder-provider' || row.why?.includes('Not provider-independent:') ? 'routed (not independent)' : 'routed') : row.decision.startsWith('WAIT') ? `waiting until ${when}` : row.decision.toLowerCase()}`
+// Table cells are separated by pipes and rows by newlines: no cell text may carry either, or any control character.
+const cleanCell = (text: unknown): string => typeof text === 'string' ? text.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029|]+/g, ' ').replace(/\s+/g, ' ').trim() : ''
+// Blank text and the placeholders a producer may print for a missing value count as absent.
+const usable = (text: unknown): string => {
+  const value = cleanCell(text)
+  return /^(unknown|null|undefined)$/i.test(value) ? '' : value
+}
+// A reason is shown as one line: first line, cleaned, cut by code points (never splits an emoji). The model-bound context
+// and the session notice keep 60; the pane, which costs the model nothing, passes PANE_REASON_CHARS. The producer's
+// blocked-route text is "No role-compatible model is available for <role>. <band note>" (project-router.js): a 22 character
+// role plus the 84 character note "All Builders must use codex; the other provider ..." is about 150, so the pane's 160
+// keeps the cause (the note) that a 60 character cut dropped after the role name.
+const MAX_REASON_CHARS = 60
+const PANE_REASON_CHARS = 160
+function oneLineReason(why: unknown, max = MAX_REASON_CHARS): string {
+  const first = typeof why === 'string' ? why.split(/\r\n|\r|\n/).find(line => cleanCell(line)) ?? '' : ''
+  const text = cleanCell(first)
+  // A reason that is only a placeholder word, or carries the phrase "waiting until unknown", counts as absent.
+  if (/^(unknown|null|undefined|none|n\/a)$/i.test(text) || /waiting until unknown/i.test(text)) return ''
+  const chars = Array.from(text)
+  return chars.length > max ? `${chars.slice(0, max - 3).join('')}...` : chars.join('')
+}
+// Decisions the core emits (src/global/team/routing-input-cache.js, project route decisions, execution-router.js).
+// Any other value is free text and is never echoed.
+const KNOWN_DECISIONS = new Set(['ROUTED', 'STALE', 'ERROR', 'NOT_ROUTED', 'ADMISSION_UNAVAILABLE', 'MANUAL_HANDOFF', 'NO_PROVIDER_AVAILABLE'])
+const roleName = (row: PlanRow): string => {
+  const role = cleanCell(row.role)
+  return role.toLowerCase() === 'unknown' ? '' : role
+}
+// Pane rows for the plan state (OD-MVP-M17 final adjustment). The diagnostic command reads the team state and is for the pane only.
+export const PLAN_NOT_CONFIGURED = 'Plan not configured'
+export const NO_ELIGIBLE_ROUTES = 'No eligible routes'
+const PLAN_DIAGNOSTIC = 'kairo team onboarding --json'
+export function planTable(plan: TeamPlan, reasonChars = MAX_REASON_CHARS): string {
+  // One line per row, or null when the row has no usable role.
+  const renderRow = (row: PlanRow): string | null => {
+    const role = roleName(row)
+    if (!role) return null
+    const name = usable(row.displayName) || usable(row.modelId)
+    const provider = usable(row.provider)
+    const target = name && provider ? `${name} (${provider})` : name || provider || 'not assigned'
+    const decision = typeof row.decision === 'string' ? row.decision.trim() : ''
+    const reason = () => oneLineReason(row.why, reasonChars) || 'No information'
+    const state = row.launchDenial ? `unlaunchable: ${oneLineReason(row.launchDenial, reasonChars)}`
+      : decision === 'ROUTED' ? (row.independence === 'builder-provider' || row.why?.includes('Not provider-independent:') ? 'routed (not independent)' : 'routed')
+      : /^WAIT(_[A-Z_]+)?$/.test(decision)
+        ? (row.waitUntil && Number.isFinite(Date.parse(row.waitUntil))
+          ? `waiting until ${new Date(row.waitUntil).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`
+          : `waiting: ${reason()}`)
+        : KNOWN_DECISIONS.has(decision) ? decision.toLowerCase() : reason()
+    return `${role} | ${target} | ${state}`
   }
-  const lines = [`Master Orchestrator (${plan.orchestrator?.model || 'session model'})`, 'Team tree | Model (provider) | Now']
-  const cells = new Map<string, { name: string, rows: PlanRow[] }>()
-  const other: PlanRow[] = []
+  // The routes command emits one freshly evaluated row per approved role, in team order (team-plan.js routeRow,
+  // team-routes-view.js), not history, so recency is never inferred. Only an exact duplicate (same cell, same
+  // rendered line) is drawn once; rows for one role that differ are all kept, in producer order.
+  const seen = new Set<string>()
+  const drawn: Array<{ row: PlanRow, line: string }> = []
   for (const row of plan.rows) {
-    if (!row.cell?.id || !row.cell.name) { other.push(row); continue }
-    if (!cells.has(row.cell.id)) cells.set(row.cell.id, { name: row.cell.name, rows: [] })
-    cells.get(row.cell.id)!.rows.push(row)
+    const line = renderRow(row)
+    if (line === null) continue
+    const key = `${row.cell?.id ?? ''}\u0000${line}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    drawn.push({ row, line })
+  }
+  const lines = [`Master Orchestrator (${usable(plan.orchestrator?.model) || 'session model'})`, 'Team tree | Model (provider) | Now']
+  const cells = new Map<string, { name: string, rows: Array<{ row: PlanRow, line: string }> }>()
+  const other: Array<{ row: PlanRow, line: string }> = []
+  for (const item of drawn) {
+    const { row } = item
+    if (!row.cell?.id || !row.cell.name) { other.push(item); continue }
+    if (!cells.has(row.cell.id)) cells.set(row.cell.id, { name: cleanCell(row.cell.name), rows: [] })
+    cells.get(row.cell.id)!.rows.push(item)
   }
   for (const cell of cells.values()) {
     lines.push(cell.name)
-    for (const row of [...cell.rows.filter(row => row.seatKind === 'lead'), ...cell.rows.filter(row => row.seatKind !== 'lead')]) lines.push(`  ${renderRow(row)}`)
+    for (const { line } of [...cell.rows.filter(i => i.row.seatKind === 'lead'), ...cell.rows.filter(i => i.row.seatKind !== 'lead')]) lines.push(`  ${line}`)
   }
-  if (other.length) lines.push('Other', ...other.map(row => `  ${renderRow(row)}`))
+  if (other.length) lines.push('Other', ...other.map(i => `  ${i.line}`))
   return lines.join('\n')
+}
+// Static sentences of the per-prompt router context, exported so the context budget can measure them.
+export const PLAN_TABLE_SENTENCE = 'Inline steps run as Orchestrator (session model); delegated steps must use these rows.'
+export const PLAN_REMINDER = 'Before the first implementation step, show Step | Role | Model (provider) | Inline or delegated. Resolve delegated models with kairo team route --role ROLE; inline steps read Orchestrator (session model).'
+// The pane shows a count and the command that lists the pending verdicts, never the agent names.
+export function verdictsLine(count: number): string {
+  return count ? `Verdicts: ${count} pending (list: kairo team verdict --pending)` : 'Verdicts: 0 pending'
+}
+export function pendingVerdictReminder(count: number): string {
+  return `Kairo: ${count} delegated ${count === 1 ? 'result waits' : 'results wait'} for a verdict; after verifying, run kairo team verdict --agent NAME --result pass or fail.`
 }
 async function notice($: EngineInterface, text: string): Promise<boolean> {
   try {
@@ -321,20 +534,261 @@ async function notice($: EngineInterface, text: string): Promise<boolean> {
   } catch { return false }
 }
 
-/** Kairo's verdict on an agent launch; undefined (allow) on any failure, so a missing Kairo never blocks work. */
+/** The parent of an Agent call: the Claude session, its transcript and the tool_use id of the call (Slice 1 continuation, L11). */
+type ParentCall = { sessionId?: string, transcriptPath?: string, toolUseId?: string }
+
+const nonEmpty = (value: unknown): string | undefined => typeof value === 'string' && value.trim() ? value : undefined
+
+/** The session id of an event: its own `session_id` field when it carries one, else the engine session. undefined when neither answers. */
+async function sessionIdOf($: EngineInterface, e: unknown): Promise<string | undefined> {
+  const own = nonEmpty((e as { session_id?: unknown } | undefined)?.session_id)
+  if (own) return own
+  try { return nonEmpty(await bounded(async () => $.session.id(), 1000)) } catch { return undefined }
+}
+
+/**
+ * The parent of this Agent call, so the core can read the exact parent message when the launch inherits the parent model. The tool_use id
+ * comes from the event; the session id and transcript path from the event when it carries them (the PreToolUse fields), else from the
+ * engine session ($.session.id, $.session.info). A missing part is left out: the core then cannot identify the parent and blocks an
+ * inherited launch. Bounded and never throwing.
+ */
+async function parentCall($: EngineInterface, e: unknown): Promise<ParentCall> {
+  const event = (e ?? {}) as { tool_use_id?: unknown, session_id?: unknown, transcript_path?: unknown }
+  const toolUseId = nonEmpty(event.tool_use_id)
+  if (!toolUseId) return {}
+  let sessionId = nonEmpty(event.session_id)
+  let transcriptPath = nonEmpty(event.transcript_path)
+  // $ is always spelled $.noun.event(...) at the call site: the mod compiler refuses $.session bound to a local (S8). An engine without
+  // these events throws inside the async callback, which the catch turns into a missing part, as before.
+  if (!sessionId) { try { sessionId = nonEmpty(await bounded(async () => $.session.id(), 1000)) } catch { sessionId = undefined } }
+  if (!transcriptPath) { try { transcriptPath = nonEmpty(((await bounded(async () => $.session.info(), 1000)) as { transcriptPath?: unknown } | undefined)?.transcriptPath) } catch { transcriptPath = undefined } }
+  return { sessionId, transcriptPath, toolUseId }
+}
+
+/** Why check-agent gave no usable verdict: an availability problem of Kairo, never a billing decision (owner decision L12). */
+type Unavailable = { cause: 'timeout' | 'missing' | 'incompatible' | 'nonzero' | 'invalid' | 'error', detail?: string }
+
+/**
+ * The core's verdict on one Agent launch (kairo team check-agent): its name, and the billing of the model it would run. The core resolves
+ * the effective model (the explicit model, else the agent definition's model, else CLAUDE_CODE_SUBAGENT_MODEL, else the parent model it
+ * reads from the exact parent message) and applies the central billing policy; the hook only relays the answer. `billing` is the billing
+ * refusal alone, so a caller that does not enforce agent names still honors it. `unavailable` says why no usable answer came back; the
+ * caller denies the launch then (L12: no fail-open, no retry that drops a flag, no silent fallback).
+ * The launch's execution id lets the core answer `authorityRequired` (Stage 02 Unit 6): the project's launch authority is active and this
+ * native launch carries a grant, taken at the launch boundary (kairo team grant-agent) and settled when it stops (kairo team settle-agent).
+ */
+async function agentLaunchVerdict($: EngineInterface, agent: string | undefined, cwd: string | undefined, model: string | undefined, parent: ParentCall = {}, executionId?: string): Promise<{ denial?: string, billing?: string, unavailable?: Unavailable, authorityRequired?: boolean }> {
+  const parentArgs = parent.sessionId && parent.transcriptPath && parent.toolUseId
+    ? ['--session-id', parent.sessionId, '--transcript-path', parent.transcriptPath, '--tool-use-id', parent.toolUseId] : []
+  let ran: { exitCode?: number | null, stdout: string, stderr?: string, timedOut?: boolean }
+  try {
+    ran = await bounded(() => runKairo($, ['team', 'check-agent', '--agent', agent ?? '', ...(cwd ? ['--cwd', cwd] : []), ...(model ? ['--model', model] : []), ...parentArgs,
+      ...(executionId ? ['--execution-id', executionId] : []), '--json'], { timeoutMs: 2000 }))
+  } catch (error) {
+    const text = String((error as { message?: unknown })?.message ?? error)
+    if ((error as { code?: unknown })?.code === 'ENOENT' || /ENOENT|not found/i.test(text)) return { unavailable: { cause: 'missing', detail: oneLineReason(text) } }
+    return { unavailable: /timed out/i.test(text) ? { cause: 'timeout' } : { cause: 'error', detail: oneLineReason(text) } }
+  }
+  if (ran.timedOut) return { unavailable: { cause: 'timeout' } }
+  if (ran.exitCode === 127) return { unavailable: { cause: 'missing', detail: oneLineReason(ran.stderr) } }
+  if (ran.exitCode !== 0) {
+    // check-agent itself always exits 0; a non-zero exit is the CLI refusing the call, typically an older core without the parent flags.
+    const option = /Unknown option "([^"]+)"/.exec(String(ran.stderr ?? ''))?.[1]
+    return { unavailable: option ? { cause: 'incompatible', detail: option } : { cause: 'nonzero', detail: `exited with code ${ran.exitCode}${ran.stderr ? `: ${oneLineReason(ran.stderr)}` : ''}` } }
+  }
+  let verdict: any
+  try { verdict = JSON.parse(ran.stdout) } catch { return { unavailable: { cause: 'invalid' } } }
+  if (!verdict || typeof verdict !== 'object' || Array.isArray(verdict) || typeof verdict.allowed !== 'boolean') return { unavailable: { cause: 'invalid' } }
+  const billing = verdict.code === 'billing_blocked' && typeof verdict.reason === 'string' && verdict.reason ? verdict.reason
+    : verdict.billing?.code === 'billing_blocked' && typeof verdict.billing.message === 'string' && verdict.billing.message ? verdict.billing.message : undefined
+  const authorityRequired = verdict.allowed === true && verdict.authority?.state === 'required' && typeof executionId === 'string' && verdict.authority.executionId === executionId
+  return { denial: verdict.allowed === false && typeof verdict.reason === 'string' && verdict.reason ? verdict.reason : undefined, billing, ...(authorityRequired ? { authorityRequired } : {}) }
+}
+
+/** The deny text of an availability block: its cause and the fix, worded apart from a billing block ("Kairo billing denied ..."). */
+export function availabilityDenial(unavailable: Unavailable): string {
+  const head = 'Kairo is unavailable, so this Agent launch was blocked (not a billing decision): kairo team check-agent'
+  const why = {
+    timeout: ['did not answer within 2 seconds', 'check that `kairo team check-agent --agent NAME --json` answers quickly (run `kairo doctor`), then retry'],
+    missing: [`could not be started${unavailable.detail ? ` (${unavailable.detail})` : ''}`, 'make sure the kairo CLI is installed and on PATH for Claude Code (`kairo --version`), then retry'],
+    incompatible: [`does not support the option ${unavailable.detail ?? 'it was given'}: the installed Kairo core is older than this kairo-router plugin`, 'update the Kairo core to the version that ships this plugin (`kairo upgrade`), then retry'],
+    nonzero: [unavailable.detail ?? 'failed', 'run the same command by hand or `kairo doctor` to see the error, then retry'],
+    invalid: ['answered with no valid verdict (no JSON object with a boolean `allowed`)', 'update the Kairo core so the core and the plugin match (`kairo upgrade`), or run `kairo doctor`'],
+    error: [`could not run${unavailable.detail ? ` (${unavailable.detail})` : ''}`, 'run `kairo doctor`, then retry'],
+  }[unavailable.cause]
+  return `${head} ${why[0]}. Nothing was launched and no other model was used. Fix: ${why[1]}.`
+}
+
 async function agentDenial($: EngineInterface, agent: string | undefined, cwd?: string): Promise<string | undefined> {
   try {
-    const ran = await bounded(() => $.process.run(['kairo', 'team', 'check-agent', '--agent', agent ?? '', ...(cwd ? ['--cwd', cwd] : []), '--json'], { timeoutMs: 2000 }))
+    const ran = await bounded(() => runKairo($, ['team', 'check-agent', '--agent', agent ?? '', ...(cwd ? ['--cwd', cwd] : []), '--json'], { timeoutMs: 2000 }))
     if (ran.timedOut || ran.exitCode !== 0) return undefined
     const verdict = JSON.parse(ran.stdout)
     return verdict?.allowed === false && typeof verdict.reason === 'string' && verdict.reason ? verdict.reason : undefined
   } catch { return undefined }
 }
 
+/** One spelling for a path: forward slashes, resolved against `cwd`, with `.`, `..` and repeated separators collapsed. */
+function collapsePath(path: string, cwd?: string): string {
+  const slashed = path.trim().replace(/\\/g, '/')
+  const absolute = slashed.startsWith('/') || /^[a-z]:\//i.test(slashed)
+  const joined = !absolute && cwd ? `${cwd.replace(/\\/g, '/')}/${slashed}` : slashed
+  const out: string[] = []
+  for (const part of joined.split('/')) {
+    if (part === '' || part === '.') continue
+    if (part === '..') { if (out.length && out[out.length - 1] !== '..') out.pop(); else if (!absolute) out.push('..'); continue }
+    out.push(part)
+  }
+  return (joined.startsWith('/') ? '/' : '') + out.join('/')
+}
+const REGISTRY_FILE = 'docs/decisions/registry.json'
+/** True for any spelling of the decision registry file (case-insensitive: macOS and Windows volumes fold case). */
+function isRegistryPath(path: string | undefined, cwd?: string): boolean {
+  if (!path) return false
+  const normalized = collapsePath(path, cwd).toLowerCase()
+  return normalized === REGISTRY_FILE || normalized.endsWith(`/${REGISTRY_FILE}`)
+}
+
+// macOS spells the same directory with and without its /private prefix; only these three aliases are folded.
+const aliasRoot = (path: string) => path.replace(/^\/private(?=\/(?:tmp|var|etc)(?:\/|$))/, '')
+/** True when the absolute, collapsed `target` is `top` or inside it. */
+function within(target: string, top: string): boolean {
+  const a = aliasRoot(target), b = aliasRoot(top)
+  return a === b || a.startsWith(b === '/' ? '/' : `${b}/`)
+}
+/** True when `path` (resolved against `base`) is `root` or inside it, by lexical comparison. The physical check follows. */
+function insideRoot(path: string, root: string, base?: string): boolean {
+  if (!root.startsWith('/')) return false
+  return within(collapsePath(path, base), collapsePath(root))
+}
+/**
+ * The two reads the write policy check needs, passed in so the check holds no engine handle: `kairo` runs a Kairo command (the hook binds
+ * it to runKairo, so a managed router uses its bound runtime), `run` runs a plain process (the hook binds it to $.process.run).
+ */
+export type PolicyPorts = {
+  kairo: (args: string[], init: { timeoutMs: number }) => Promise<any>
+  run: (argv: string[], init: { timeoutMs: number }) => Promise<any>
+}
+/**
+ * The physical spelling of an absolute path: `realpath` of its nearest existing ancestor, with the missing tail appended and collapsed
+ * (a component that does not exist is not a link, so its `..` collapses lexically). The path is handed over as spelled, `..` included,
+ * so a symbolic link followed by `..` resolves as the kernel resolves it. undefined (deny) when no ancestor resolves, a read fails for any
+ * reason other than a missing component, a read times out, or the answer is not absolute.
+ */
+async function physicalPath(run: PolicyPorts['run'], path: string): Promise<string | undefined> {
+  let head = path.replace(/\/+$/, '') || '/'
+  const tail: string[] = []
+  for (let depth = 0; depth < 64; depth++) {
+    const ran = await bounded(() => run(['realpath', '--', head], { timeoutMs: 2000 }))
+    if (ran.timedOut) return undefined
+    if (ran.exitCode === 0) {
+      const real = String(ran.stdout ?? '').replace(/\r?\n$/, '')
+      if (!real.startsWith('/')) return undefined
+      return collapsePath([real, ...tail].join('/'))
+    }
+    // Climb only past a component realpath reports as missing: a missing component is not a link. Any other failure (permission,
+    // symbolic link loop, I/O, not a directory, an unrecognized or localized message) refuses.
+    if (!/: No such file or directory\s*$/.test(String(ran.stderr ?? ''))) return undefined
+    if (head === '/') return undefined
+    const cut = head.lastIndexOf('/')
+    tail.unshift(head.slice(cut + 1))
+    head = cut <= 0 ? '/' : head.slice(0, cut)
+  }
+  return undefined
+}
+/** `path` made absolute against `base`, with forward slashes, and NOT collapsed (see physicalPath). */
+const spelledPath = (path: string, base: string) => {
+  const slashed = path.trim().replace(/\\/g, '/')
+  return slashed.startsWith('/') ? slashed : `${base.replace(/\\/g, '/')}/${slashed}`
+}
+/**
+ * Whether the main session may write at THIS call, through one of the four structured edit tools. One bounded
+ * `kairo team routes --json --cwd <session cwd>` read per write, through the `kairo` port (runKairo, like every other Kairo read), answered by the core's
+ * policy (orchestratorWrites). Nothing is cached and no earlier answer is ever reused. The write passes only when ALL hold: the process
+ * did not time out and exited with 0; its stdout is a JSON object that is not an error answer (a success answer has no `ok` field; the
+ * error path prints `ok: false` and exits 1, and carries orchestratorWrites only as a diagnostic that never authorizes);
+ * orchestratorWrites says direct with a non-empty reason, a non-empty projectKey (the canonical project identity, shared by linked
+ * worktrees) and an absolute projectRoot (the physical checkout where writes are authorized); the session cwd and the edit target are
+ * inside projectRoot, both lexically and physically (symbolic links resolved through the nearest existing ancestor). Paths are compared
+ * against projectRoot, never against the key. Anything else denies. Exported for tests of the enabled path only: the hook reaches it
+ * solely through directWritesAllowed, which refuses first while DIRECT_WRITES_ENABLED is false.
+ */
+export async function directPolicyPermits(ports: PolicyPorts, cwd: string | undefined, target: { path: string | undefined }): Promise<boolean> {
+  if (!cwd) return false
+  try {
+    const ran = await bounded(() => ports.kairo(['team', 'routes', '--json', '--cwd', cwd], { timeoutMs: 2000 }))
+    if (ran.timedOut || ran.exitCode !== 0) return false
+    const answer = JSON.parse(ran.stdout)
+    if (answer === null || typeof answer !== 'object' || Array.isArray(answer) || 'ok' in answer) return false
+    const policy = answer.orchestratorWrites
+    if (policy === null || typeof policy !== 'object' || Array.isArray(policy) || policy.mode !== 'direct') return false
+    if (typeof policy.reason !== 'string' || !policy.reason.trim()) return false
+    if (typeof policy.projectKey !== 'string' || !policy.projectKey) return false
+    if (typeof policy.projectRoot !== 'string' || !policy.projectRoot.startsWith('/')) return false
+    if (typeof target.path !== 'string' || !target.path.trim()) return false
+    if (!insideRoot(cwd, policy.projectRoot) || !insideRoot(target.path, policy.projectRoot, cwd)) return false
+    const root = await physicalPath(ports.run, policy.projectRoot)
+    if (!root) return false
+    const here = await physicalPath(ports.run, spelledPath(cwd, '/'))
+    if (!here || !within(here, root)) return false
+    const there = await physicalPath(ports.run, spelledPath(target.path, cwd))
+    return Boolean(there) && within(there as string, root)
+  } catch { return false }
+}
+/**
+ * B1, enforced in the hook itself: direct mode is disabled until its guarantees are proven. While this is false no main-session write
+ * passes, whatever the core answers (an older core may still answer direct), and no policy or path process is started. Only the Owner
+ * flips it, in code; no profile, option, environment or core answer can.
+ */
+const DIRECT_WRITES_ENABLED: boolean = false
+/**
+ * Session id -> the cwd recorded at that session's own MAIN session start: the one scope the write guard authorizes against for writes of
+ * that session. Keyed per session, so a later main session start never replaces an earlier session's scope. Bounded to 64 sessions; an
+ * absent id or cwd records nothing and an unknown id has no scope.
+ */
+export class SessionScopes {
+  private readonly scopes = new Map<string, string>()
+  record(id: string | undefined, cwd: unknown): void {
+    if (!id || typeof cwd !== 'string' || !cwd) return
+    this.scopes.delete(id)
+    this.scopes.set(id, cwd)
+    if (this.scopes.size > 64) this.scopes.delete(this.scopes.keys().next().value as string)
+  }
+  get(id: string | undefined): string | undefined { return id ? this.scopes.get(id) : undefined }
+}
+/** The one gate the main-session write guard calls. */
+async function directWritesAllowed($: EngineInterface, cwd: string | undefined, target: { path: string | undefined }): Promise<boolean> {
+  if (!DIRECT_WRITES_ENABLED) return false
+  return directPolicyPermits({ kairo: (args, init) => runKairo($, args, init), run: (argv, init) => $.process.run(argv, init) }, cwd, target)
+}
+
+/** Supplemental launch acknowledgement; the core owns matching, provenance and remedy text. */
+async function decisionDenial($: EngineInterface, prompt: string | undefined, cwd?: string): Promise<string | undefined> {
+  const lines = (prompt ?? '').split(/\r?\n/)
+  const heading = lines.findIndex(line => /^\s*#{1,6}\s+Allowed edit surfaces\s*$/i.test(line))
+  if (heading < 0) return undefined
+  const surfaces: string[] = []
+  for (const line of lines.slice(heading + 1)) {
+    if (/^\s*#{1,6}\s+/.test(line)) break
+    const surface = line.trim().replace(/^[-*]\s+/, '').replace(/^`(.*)`$/, '$1').trim()
+    if (surface) surfaces.push(surface)
+  }
+  if (!surfaces.length) return undefined
+  const protectedDecision = surfaces.some(surface => { const path = collapsePath(surface).toLowerCase(); return path.startsWith('docs/decisions/') || path.includes('/docs/decisions/') })
+  const unverifiable = 'Cannot verify decision sources for docs/decisions/; restore verification before launching this writer.'
+  try {
+    const ran = await bounded(() => runKairo($, ['decisions', 'check', `--text=${prompt ?? ''}`,
+      ...surfaces.flatMap(surface => ['--surface', surface]), ...(cwd ? ['--cwd', cwd] : [])], { timeoutMs: 2000 }))
+    if (!ran.timedOut && ran.exitCode === 2) return `Decision Guard: ${ran.stdout.trim()}\nAdd the remedy line from Kairo to the delegated prompt.`
+    if (ran.timedOut || ran.exitCode !== 0) return protectedDecision ? unverifiable : undefined
+  } catch { return protectedDecision ? unverifiable : undefined }
+  return undefined
+}
+
 /** Dispatch instructions for an approved plan; the plan itself goes to Kairo on stdin. */
 async function dispatchContext($: EngineInterface, plan: string, cwd?: string): Promise<string | undefined> {
   try {
-    const ran = await bounded(() => $.process.run(['kairo', 'team', 'dispatch', ...(cwd ? ['--cwd', cwd] : []), '--json'], { timeoutMs: 3000, stdin: plan }), 3500)
+    const ran = await bounded(() => runKairo($, ['team', 'dispatch', ...(cwd ? ['--cwd', cwd] : []), '--json'], { timeoutMs: 3000, stdin: plan }), 3500)
     if (ran.timedOut || ran.exitCode !== 0) return undefined
     const value = JSON.parse(ran.stdout)
     return typeof value?.context === 'string' && value.context ? value.context : undefined
@@ -358,7 +812,7 @@ function checkpoint($: EngineInterface, gate: { busy: boolean }, trigger: 'commi
     void (async () => {
       let stdout = ''
       try {
-        for await (const piece of $.process.spawn({ argv: ['kairo', 'checkpoint', '--trigger', trigger, ...extra, ...(cwd ? ['--cwd', cwd] : [])] })) {
+        for await (const piece of spawnKairo($, ['checkpoint', '--trigger', trigger, ...extra, ...(cwd ? ['--cwd', cwd] : [])])) {
           if (onResult && piece.stream === 'stdout') stdout += piece.text
         }
       } catch { /* Checkpoints must never block or fail the host action. */ }
@@ -386,7 +840,7 @@ async function suggestFreshSession($: EngineInterface, shown: Set<string>, infli
     const usage = await bounded(() => $.session.usage())
     const percent = usage?.context?.percent
     if (typeof percent !== 'number' || !Number.isFinite(percent)) return
-    const ran = await bounded(() => $.process.run(['kairo', 'checkpoint', '--decide', ...(cwd ? ['--cwd', cwd] : [])], { timeoutMs: 2000, stdin: JSON.stringify({ ...result, contextPercent: percent }) }))
+    const ran = await bounded(() => runKairo($, ['checkpoint', '--decide', ...(cwd ? ['--cwd', cwd] : [])], { timeoutMs: 2000, stdin: JSON.stringify({ ...result, contextPercent: percent }) }))
     if (ran.timedOut || ran.exitCode !== 0) return
     const decision = JSON.parse(ran.stdout)
     if (decision?.suggest !== true || typeof decision.message !== 'string' || !decision.message) return
@@ -399,7 +853,7 @@ async function suggestFreshSession($: EngineInterface, shown: Set<string>, infli
 
 async function codegraphContext($: EngineInterface, prompt: string, cwd?: string): Promise<string | undefined> {
   try {
-    const ran = await bounded(() => $.process.run(['kairo', 'team', 'prompt-context', ...(cwd ? ['--cwd', cwd] : [])], { timeoutMs: 2000, stdin: JSON.stringify({ prompt, cwd }) }), 2500)
+    const ran = await bounded(() => runKairo($, ['team', 'prompt-context', ...(cwd ? ['--cwd', cwd] : [])], { timeoutMs: 2000, stdin: JSON.stringify({ prompt, cwd }) }), 2500)
     const text = ran.stdout.trim()
     return !ran.timedOut && ran.exitCode === 0 && text.startsWith('CodeGraph') ? text : undefined
   } catch { return undefined }
@@ -429,26 +883,112 @@ function launchLabel(route: Route, launched: { subagent_type?: string, prompt?: 
 /** Engine modes the spinner knows; with nothing real to name it shows no word, only time and tokens. */
 const spinnerModes = new Set(['thinking', 'requesting', 'responding', 'tool-input', 'tool-use'])
 
-/** Claude Code is one routing host; provider selection belongs to Kairo. */
+const newRandomId = () => globalThis.crypto?.randomUUID?.() ?? `id-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+
+/**
+ * Claude Code is one routing host; provider selection belongs to Kairo.
+ *
+ * Core-hook protocol (options.launchProtocol === true, off by default until the coordinated activation): the launch asks the
+ * core with --launch-protocol and applies the returned directive through applyDirective(), the only place that changes a launch
+ * from a decision. Every legacy decision site below (explicitModelVerdict, admissionRefusal, the excluded/exhausted rejection,
+ * nextCandidate, the pacing downgrade, the model alias fallback and the gentle-owned bypass) stays byte-identical and runs ONLY
+ * on the legacy path: protocol off, a contract_inactive envelope, a disabled contract (X1) or an older core. With a valid
+ * directive none of them runs.
+ */
+/**
+ * Runtime Convergence S6/S7: a router installed from a managed distribution carries `kairo-managed.json` next to its
+ * plugin.json and runs the BOUND runtime recorded in `<HARNESS_HOME or HOME>/.harness/managed/runtime.json`, never a `kairo`
+ * found on PATH. When that state is absent, corrupt or incompatible the router reports the state and runs nothing; it never
+ * falls back silently. A router without the identity file (the legacy marketplace install) keeps calling `kairo` as before.
+ */
+export const MANAGED_COMPATIBILITY = 'kairo.managed-runtime/v1'
+export const MANAGED_STATE_SCHEMA = 'kairo.managed-state/v1'
+export type ManagedBinding = { mode: 'legacy' }
+  | { mode: 'managed', state: 'valid', command: [string, string] }
+  | { mode: 'managed', state: 'absent' | 'corrupt' | 'incompatible', reason: string }
+const absolute = (value: unknown): value is string => typeof value === 'string' && value.startsWith('/')
+export function managedBinding(identityText: string | undefined, stateText: string | undefined): ManagedBinding {
+  if (identityText === undefined) return { mode: 'legacy' }
+  const fail = (state: 'absent' | 'corrupt' | 'incompatible', reason: string): ManagedBinding => ({ mode: 'managed', state, reason })
+  let identity: any
+  try { identity = JSON.parse(identityText) } catch { return fail('corrupt', 'the plugin identity is unreadable') }
+  if (typeof identity?.compatibility !== 'string' || !identity.compatibility) return fail('corrupt', 'the plugin identity has no compatibility')
+  if (stateText === undefined) return fail('absent', 'no managed runtime state is installed')
+  let state: any
+  try { state = JSON.parse(stateText) } catch { return fail('corrupt', 'the managed state is not valid JSON') }
+  if (typeof state?.compatibility === 'string' && state.compatibility !== identity.compatibility) {
+    return fail('incompatible', `the managed state is ${state.compatibility}, this router needs ${identity.compatibility}`)
+  }
+  if (state?.schema !== MANAGED_STATE_SCHEMA || !absolute(state.nodePath) || !absolute(state.runtimeRoot)
+    || state.cliPath !== `${state.runtimeRoot}/bin/kairo.js`) return fail('corrupt', 'the managed state is malformed')
+  return { mode: 'managed', state: 'valid', command: [state.nodePath, state.cliPath] }
+}
+export function managedBindingReport(binding: ManagedBinding): string | undefined {
+  return binding.mode === 'managed' && binding.state !== 'valid'
+    ? `Kairo managed runtime ${binding.state}: ${binding.reason}. The router does not fall back to a kairo on PATH; reinstall or roll back the managed runtime.`
+    : undefined
+}
+const managedReported = new Set<string>()
+async function readText($: EngineInterface, path: string): Promise<string | undefined> {
+  try { const text = await $.fs.read(path); return typeof text === 'string' ? text : undefined } catch { return undefined }
+}
+/** This router's binding: legacy without the identity file, else the state of the bound runtime. Both are read on every call. */
+export async function readManagedBinding($: EngineInterface): Promise<ManagedBinding> {
+  let root = ''
+  try { root = String($.plugin.root ?? '') } catch { root = '' }
+  const identityText = (await readText($, `${root}/kairo-managed.json`)) ?? (root.includes('/kairo-managed/') ? '' : undefined)
+  if (identityText === undefined) return { mode: 'legacy' }
+  let base: string | undefined
+  try { base = (await $.env.get('HARNESS_HOME')) || (await $.env.get('HOME')) } catch { base = undefined }
+  return managedBinding(identityText, base ? await readText($, `${base}/.harness/managed/runtime.json`) : undefined)
+}
+async function reportManaged($: EngineInterface, binding: ManagedBinding): Promise<string> {
+  const text = managedBindingReport(binding) ?? ''
+  if (text && !managedReported.has(text)) {
+    managedReported.add(text)
+    try { await bounded(() => $.session.append({ message: { type: 'system', content: [{ type: 'text', text }] } })) } catch { /* the failed result still carries the report */ }
+  }
+  return text
+}
+/** Runs a Kairo CLI command: `kairo ARGS` (legacy) or `NODE CLI ARGS` (managed, valid). An invalid managed state runs nothing. */
+async function runKairo($: EngineInterface, args: string[], init?: any): Promise<any> {
+  const binding = await readManagedBinding($)
+  if (binding.mode === 'legacy') return $.process.run(['kairo', ...args], init)
+  if (binding.state === 'valid') return $.process.run([...binding.command, ...args], init)
+  return { exitCode: 1, stdout: '', stderr: await reportManaged($, binding), timedOut: false }
+}
+async function* spawnKairo($: EngineInterface, args: string[]): AsyncGenerator<any> {
+  const binding = await readManagedBinding($)
+  if (binding.mode === 'legacy') { yield* $.process.spawn({ argv: ['kairo', ...args] }); return }
+  if (binding.state === 'valid') { yield* $.process.spawn({ argv: [...binding.command, ...args] }); return }
+  yield { stream: 'stderr', text: await reportManaged($, binding) }
+}
+
 export const register: Register = (on, options = {}) => {
   let pacing: Pacing | undefined
   const checkpointGate = { busy: false }
   const suggestedHeads = new Set<string>()
   const decidingHeads = new Set<string>()
-  let noRedirect = false
   let shownFingerprint: string | undefined
   let planRows: PlanRow[] = []
   const running = new Map<symbol, string>()
   // Cached in memory next to `running`: the Spinner hook runs every frame and must never do I/O.
   const spinning = new Map<symbol, string>()
-  const background = new Map<string, () => Promise<void>>()
+  const background = new Map<string, (transcript?: string) => Promise<void>>()
+  // agent_id -> transcript path from SubagentStop, so a finished foreground launch can find its own transcript.
+  const finishedTranscripts = new Map<string, string>()
+  // task+agent -> expiry of the hook's memory of an active-contract route response for a linked Reviewer (S100).
+  const admissionState = new Map<string, number>()
+  // Core-hook protocol state (kairo.launch-directive/v1): session id, bound project key, single-use attempts, cached restrictions.
+  // Only used when the hook negotiates; reset with the session.
+  let protocol: SessionState = newSessionState(newRandomId())
   const runningText = () => {
     const items = [...running.values()]
     return items.length ? items.slice(0, 3).join(' | ') + (items.length > 3 ? ` | +${items.length - 3} more` : '') : undefined
   }
 
 
-  registerPane(on)
+  registerPane(on, (iso, now) => localReset(iso, now))
   // Tools running right now, newest last: the spinner names the tool instead of "Running a tool".
   const activeTools = new Map<symbol, string>()
   let orchestratorModel: string | undefined
@@ -492,18 +1032,39 @@ export const register: Register = (on, options = {}) => {
   })
 
   for (const tool of ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'] as const) on('tool.call', { tool }, async ($, e, next) => {
-    if (e.agentId !== undefined) return next(e)
+    if (e.agentId !== undefined) {
+      if (tool !== 'NotebookEdit' && isRegistryPath((e as { file_path?: string }).file_path, cwd)) {
+        return { deny: 'Register decisions through kairo decisions add; do not write docs/decisions/registry.json directly.' }
+      }
+      return next(e)
+    }
+    // The registry is denied to the main session in both modes on every structured edit path (NotebookEdit carries notebook_path),
+    // before any policy read. The write scope is the cwd that THIS session recorded at its own main session start, never one a subagent
+    // event or another main session set; a write whose session id is unknown or unrecorded has no scope and is denied.
+    const file = tool === 'NotebookEdit' ? (e as { notebook_path?: string }).notebook_path : (e as { file_path?: string }).file_path
+    const id = await sessionIdOf($, e)
+    const scope = mainScopes.get(id)
+    if (isRegistryPath(file, scope)) return { deny: orchestratorWriteDeny }
+    if (await directWritesAllowed($, scope, { path: file })) return next(e)
     return { deny: orchestratorWriteDeny }
   })
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
     if (e.agentId === undefined) {
       if (bashMatchesGuard(e.command, 'delivery')) return { deny: orchestratorDeliveryDeny }
       if (bashMatchesGuard(e.command, 'write')) return { deny: orchestratorWriteDeny }
+      if (bashMatchesGuard(e.command, 'admission')) return { deny: orchestratorAdmissionDeny }
     }
     return next(e)
   })
   let cwd: string | undefined
+  // Session id -> the cwd of that MAIN session (a session.start without an agentId): the one scope the write guard authorizes against for
+  // writes of that session. Keyed per session, so a later main session start never replaces an earlier session's scope. Bounded.
+  const mainScopes = new SessionScopes()
   let warned = false
+  // Agent names whose "no route, launching unchanged" notice this session already showed: one notice per distinct agent name.
+  const unroutedNoticed = new Set<string>()
+  let traceFailures = 0
+  let hydrationPending = false
   let firstPrompt = true
   // Agent name -> the model its definition runs, read from the file that launches.
   const ownModels = new Map<string, string>()
@@ -511,18 +1072,24 @@ export const register: Register = (on, options = {}) => {
   let loadedVersion: Promise<string | undefined> | undefined
 
   on('session.start', async ($, e, next) => {
+    if ((e as { agentId?: string }).agentId === undefined) {
+      hydrationPending = true
+      mainScopes.record(await sessionIdOf($, e), e.cwd)
+    }
     cwd = e.cwd
     firstPrompt = true
     autoOpened = false
     try { await $.command.register({ name: 'kairo-pane', description: 'Toggle the Kairo pane' }) } catch { /* Optional UI. */ }
-    await setPane($, { quota: [], plan: [], running: [], verdicts: null })
+    await setPane($, { quota: [], quotaMeta: null, plan: [], running: [], verdicts: null })
     loadedVersion ??= readOwnVersion($)
     warned = false
+    unroutedNoticed.clear()
     pacing = undefined
     running.clear()
     spinning.clear()
     background.clear()
-    noRedirect = false
+    admissionState.clear()
+    protocol = newSessionState(newRandomId())
     shownFingerprint = undefined
     planRows = []
     return next(e)
@@ -531,27 +1098,40 @@ export const register: Register = (on, options = {}) => {
   on('classic.SubagentStop', async ($, e, next) => {
     const finish = background.get(e.agent_id)
     background.delete(e.agent_id)
-    if (finish) { try { await finish() } catch { /* Accounting must never block the host stop event. */ } }
+    if (typeof e.agent_transcript_path === 'string' && e.agent_transcript_path) {
+      finishedTranscripts.set(e.agent_id, e.agent_transcript_path)
+      if (finishedTranscripts.size > 200) finishedTranscripts.delete(finishedTranscripts.keys().next().value as string)
+    }
+    if (finish) { try { await finish(e.agent_transcript_path) } catch { /* Accounting must never block the host stop event. */ } }
     return next(e)
   })
 
   on('prompt.submit', async ($, e, next) => {
+    let brief: string | undefined
+    if (hydrationPending && (e as { agentId?: string }).agentId === undefined) {
+      try {
+        const ran = await bounded(() => runKairo($, ['context', 'hydrate', '--host', 'claude-code', ...(cwd ? ['--cwd', cwd] : [])], { timeoutMs: 2000 }))
+        if (!ran.timedOut && ran.exitCode === 0) {
+          brief = ran.stdout.trim() || undefined
+          hydrationPending = false
+        }
+      } catch { /* Keep pending so the next main prompt retries. */ }
+    }
     const shouldOnboard = firstPrompt
     firstPrompt = false
-    noRedirect = /\[[^\]]*\bno-redirect\b[^\]]*\]/i.test(e.text)
     // The spinner hook runs every frame without I/O: read the main loop's model here.
     try { orchestratorModel = await $.session.model() } catch { /* Spinner then names no model. */ }
     let context: string | undefined
     let verdicts: string | null = null
     try {
-      const ran = await bounded(() => $.process.run([
-        'kairo', 'team', 'verdict', '--pending', '--json', ...(cwd ? ['--cwd', cwd] : []),
+      const ran = await bounded(() => runKairo($, [
+        'team', 'verdict', '--pending', '--json', ...(cwd ? ['--cwd', cwd] : []),
       ], { timeoutMs: 2000 }))
       if (!ran.timedOut && ran.exitCode === 0) {
         const rows = JSON.parse(ran.stdout)
-        if (Array.isArray(rows)) verdicts = `Verdicts: ${rows.length}${rows.length ? ' — ' + rows.map((row: any) => row.agent ?? 'unknown').join(', ') : ''}`
+        if (Array.isArray(rows)) verdicts = verdictsLine(rows.length)
         if (Array.isArray(rows) && rows.length > 0) {
-          context = `Kairo: ${rows.length} delegated ${rows.length === 1 ? 'result waits' : 'results wait'} for a verdict; after verifying, run kairo team verdict --agent NAME --result pass or fail.`
+          context = pendingVerdictReminder(rows.length)
         }
       }
     } catch { /* Missing Kairo or accounting failures must not block prompts. */ }
@@ -559,34 +1139,37 @@ export const register: Register = (on, options = {}) => {
     loadedVersion ??= readOwnVersion($)
     const stale = await readStaleLoad($, loadedVersion)
     const graph = options.showCodeGraph !== false ? await codegraphContext($, e.text, cwd) : undefined
-    const plan = await readPlan($, cwd)
+    const read = await readPlan($, cwd)
+    const plan = read.plan
     let onboardingAsk: string | undefined
     if (!plan && shouldOnboard) {
       try {
-        const ran = await bounded(() => $.process.run([
-          'kairo', 'team', 'onboarding', '--json', ...(cwd ? ['--cwd', cwd] : []),
+        const ran = await bounded(() => runKairo($, [
+          'team', 'onboarding', '--json', '--record-ask', ...(cwd ? ['--cwd', cwd] : []),
         ], { timeoutMs: 2000 }))
         if (!ran.timedOut && ran.exitCode === 0) {
           const onboarding = JSON.parse(ran.stdout)
-          if (onboarding?.ok === true && ['not_git', 'no_team', 'suggested', 'stale'].includes(onboarding.state)
+          if (onboarding?.ok === true && ['not_git', 'no_team', 'default_team', 'suggested', 'stale'].includes(onboarding.state)
             && typeof onboarding.ask === 'string' && onboarding.ask.trim()) onboardingAsk = onboarding.ask
         }
       } catch { /* Onboarding advice must never block the prompt. */ }
     }
     const table = plan ? planTable(plan) : undefined
+    // The pane is the one reader that may see a longer reason: same renderer, longer cut.
+    const paneTable = plan ? planTable(plan, PANE_REASON_CHARS) : undefined
     await setPane($, {
-      quota: snapshot ? Object.entries(snapshot.providers).map(([name, p]) => p.windows.length
-        ? `${name}: ${p.windows.map(w => `${w.name} ${w.remainingPercent}% (resets ${w.resetsAt ?? 'unknown'})`).join(', ')}${snapshot.stale ? ' [stale]' : ''}`
-        : `${name}: unavailable${snapshot.stale ? ' [stale]' : ''}`) : [],
-      plan: table ? table.split('\n') : [], verdicts,
+      quota: snapshot ? quotaLines(snapshot, plan) : [],
+      quotaMeta: snapshot ? { at: typeof snapshot.quotaObservedAt === 'string' ? snapshot.quotaObservedAt : null, stale: snapshot.stale === true } : null,
+      plan: paneTable ? [...paneTable.split('\n'), ...(plan!.rows.some(row => row?.decision === 'ROUTED' && !row.launchDenial) ? [] : [NO_ELIGIBLE_ROUTES])]
+        : read.state === 'none' ? [`${PLAN_NOT_CONFIGURED} (check: ${PLAN_DIAGNOSTIC})`] : [], verdicts,
     })
     if (plan && table) {
       planRows = plan.rows
       if (plan.fingerprint !== shownFingerprint && await notice($, table)) shownFingerprint = plan.fingerprint
     }
-    const reminder = 'Before the first implementation step, show Step | Role | Model (provider) | Inline or delegated. Resolve delegated models with kairo team route --role ROLE; inline steps read Orchestrator (session model).'
-    const planContext = table ? `${table}\nInline steps run as Orchestrator (session model); delegated steps must use these rows.` : onboardingAsk ?? reminder
-    const additions = [stale, context, planContext, options.showContext !== false && snapshot ? pacingContext(snapshot) : undefined, graph].filter((s): s is string => Boolean(s))
+    const reminder = PLAN_REMINDER
+    const planContext = table ? `${table}\n${PLAN_TABLE_SENTENCE}` : onboardingAsk ?? reminder
+    const additions = [brief, stale, context, planContext, options.showContext !== false && snapshot ? pacingContext(snapshot, plan) : undefined, graph].filter((s): s is string => Boolean(s))
     return next(additions.length ? { ...e, context: [...(e.context ?? []), ...additions] } : e)
   })
 
@@ -605,7 +1188,10 @@ export const register: Register = (on, options = {}) => {
 
   // Before a compaction: the main conversation only, and never for the speculative precompute pass.
   on('session.compact', async ($, e, next) => {
-    if (e.agentId === undefined && e.trigger !== 'precompute') checkpoint($, checkpointGate, 'compact', cwd)
+    if (e.agentId === undefined && e.trigger !== 'precompute') {
+      hydrationPending = true
+      checkpoint($, checkpointGate, 'compact', cwd)
+    }
     return next(e)
   })
 
@@ -620,23 +1206,132 @@ export const register: Register = (on, options = {}) => {
   })
 
   on('tool.call', { tool: 'Agent' }, async ($, e, next) => {
-    if (gentleActors.has(e.subagent_type ?? '')) return next(e)
-    if (options.enforceAgents !== false) {
-      const denial = await agentDenial($, e.subagent_type, cwd)
-      if (denial) return { deny: denial }
+    const trace = (build: () => Record<string, unknown>) => {
+      const failed = () => {
+        traceFailures++
+        if ([1, 5, 25, 125].includes(traceFailures)) {
+          try { $.ui.toast(`kairo-router: trace recording failed (${traceFailures} failures this session)`) } catch {}
+        }
+      }
+      try {
+        const payload = build()
+        // Rows this session already failed to record are reported on the next row that does get through (T3, invariant D): a lost row
+        // is never silence. The core stores only the count; it is a fact about loss and grants nothing.
+        const reported = traceFailures > 0 ? { ...payload, persistence: { priorFailures: traceFailures } } : payload
+        void bounded(() => runKairo($, ['team', 'record-trace', '--payload', JSON.stringify(reported), ...(cwd ? ['--cwd', cwd] : [])], { timeoutMs: 2000 }))
+          .then(result => { if (result.timedOut || result.exitCode !== 0) failed() }).catch(failed)
+      } catch { failed() }
     }
-    // Only a launch that passed the deny checks is a delegation worth a checkpoint.
-    checkpoint($, checkpointGate, 'delegate', cwd)
-    const marker = /\[[^\]]*\bno-redirect\b[^\]]*\]/i
-    // [no-redirect] skips every rewrite, but the launch is still ledgered with the agent's real model.
-    const bypassed = noRedirect || Object.values(e).some(value => typeof value === 'string' && marker.test(value))
-    if (bypassed && !e.subagent_type) return next(e)
+    const newTraceId = newRandomId
+    // Allocate before constructing a wrapper so hook and executor share identity. It is also this launch's attempt id.
+    const launchTraceId = newTraceId()
     const location = cwd ? ['--cwd', cwd] : []
+    const taskId = taskMarker(e.prompt)
+    const clockNow = async (): Promise<number> => {
+      try { const at = await $.clock.now(); if (typeof at === 'number' && Number.isFinite(at)) return at } catch { /* fall back to the process clock */ }
+      return Date.now()
+    }
+    const gentleName = gentleActors.has(e.subagent_type ?? '')
+    const admissionKey = taskId === undefined || !e.subagent_type ? undefined : `${taskId}\u0000${e.subagent_type}`
+    // ---- Negotiated path (core-hook protocol). Declares facts, receives one directive, classifies, binds, never decides. ----
+    type Negotiated = { kind: 'legacy' } | { kind: 'directive', directive: Directive } | { kind: 'deny', code: string, text: string, row: string } | { kind: 'unchanged', row: string, detail: string, coverage?: string }
+    const askCore = async (attemptKind: 'initial' | 'handover', attemptId: string, extra: { model?: string, handover?: { priorProvider: string, priorModel?: string, failureCategory: string, attempt: number, budget: number } } = {}): Promise<{ classified: Classified, now: number }> => {
+      const now = await clockNow()
+      const facts = launchFacts({ agent: e.subagent_type as string, originalProvider: agentProvider(e.subagent_type), model: extra.model, sessionId: protocol.sessionId, attemptId, taskId, attemptKind,
+        handover: extra.handover, cached: cachedRestrictions(protocol, now) })
+      let reply: Reply | undefined
+      try {
+        reply = await bounded(() => runKairo($, ['team', 'route', '--agent', e.subagent_type as string, ...location, '--json', '--host', 'claude-code',
+          '--launch-protocol', LAUNCH_DIRECTIVE_V1, '--launch-facts', JSON.stringify(facts)], { timeoutMs: 2000 }))
+      } catch { reply = undefined }
+      // The project key is the core's, asked once per session and only when a directive needs it. Without it no directive is accepted.
+      if (protocol.projectKey === undefined && claimsDirective(reply)) {
+        try { protocol.projectKey = projectKeyFromStatus(await bounded(() => runKairo($, ['team', 'admission', 'status', '--json', ...location, '--launch-protocol', LAUNCH_DIRECTIVE_V1], { timeoutMs: 2000 }))) } catch { /* stays unknown */ }
+      }
+      // Freshness is judged after the reply, with the clock as it is now, not as it was before the request.
+      const answeredAt = await clockNow()
+      return { classified: classifyReply(reply, protocol, { sessionId: protocol.sessionId, attemptId, now: answeredAt }, [LAUNCH_DIRECTIVE_V1], gentleName), now: answeredAt }
+    }
+    // No valid directive: stage 1 (local state S1 to S7) then stage 2 (rows X1 to X7), from facts this hook has. The file state comes
+    // from the core's own read of the canonical contract (the hook cannot derive the project key), never from a path in the prompt.
+    const snapshotVerdict = async (now: number) => {
+      // Same precedence as the core's resolveHomeDir: HARNESS_HOME first, else HOME. An unresolvable base or an unreadable file is a doubt.
+      let text: unknown
+      try {
+        const path = snapshotPath(await $.env.get('HARNESS_HOME'), await $.env.get('HOME'))
+        if (path) text = await bounded(() => $.fs.read(path) as Promise<string>)
+      } catch { text = undefined }
+      return judgeSnapshot(text, { cwd, agent: e.subagent_type as string, now })
+    }
+    const resolveNegotiation = async (classified: Classified, now: number): Promise<Negotiated> => {
+      if (classified.state === 'valid_directive') return { kind: 'directive', directive: classified.directive }
+      if (classified.state === 'envelope_inactive') return { kind: 'legacy' }
+      const olderCore = classified.state === 'protocol_unsupported'
+      let status: Reply | undefined
+      try { status = await bounded(() => runKairo($, ['team', 'admission', 'status', '--json', ...location, ...(olderCore ? [] : ['--launch-protocol', LAUNCH_DIRECTIVE_V1])], { timeoutMs: 2000 })) } catch { status = undefined }
+      const state = stage1(classified.state, fileStateFromStatus(status, !olderCore), cachedDirectiveCurrent(protocol, now))
+      // A launch the core already classified admission-bound for this task and agent stays a task-marked reviewer while that directive is current (it can only restrict).
+      const reviewer = taskId !== undefined && ((e.subagent_type ?? '').startsWith('review-') || admissionRemembered(protocol, admissionKey, now))
+      const row = stage2(state, reviewer, restrictionKnown(protocol, agentProvider(e.subagent_type), now))
+      if (row.action === 'deny') return { kind: 'deny', code: row.code as string, text: transportDenial(row), row: row.row }
+      if (row.row === 'X1' || olderCore) return { kind: 'legacy' }
+      // Known-reviewer snapshot (S114): consulted only when nothing else decided, a task marker is present and the core could not even
+      // answer the status query. It can only deny a known Reviewer; any doubt is X7, recorded as incomplete coverage and never as a denial.
+      let coverage: string | undefined
+      if (row.row === 'X7' && taskId !== undefined && e.subagent_type && !statusAnswered(status) && classified.state !== 'envelope_corrupt') {
+        const verdict = await snapshotVerdict(now)
+        if (verdict.kind === 'deny') {
+          const snap = { row: 'XS' as const, action: 'deny' as const, code: 'ADMISSION_STATE_UNKNOWN', detail: verdict.detail }
+          return { kind: 'deny', code: snap.code, text: transportDenial(snap), row: snap.row }
+        }
+        if (verdict.kind === 'incomplete') coverage = verdict.why
+      }
+      // The coverage reason travels as a structured field (T3.4), not as a prefix of the free-text detail.
+      return { kind: 'unchanged', row: row.row, detail: `${classified.state} (${classified.detail}); ${row.detail}`, ...(coverage ? { coverage } : {}) }
+    }
+    const consume = (directive: Directive, attemptId: string, now: number) => {
+      protocol.used.add(attemptId)
+      // Attempt ids are fresh random values, so forgetting the oldest ones after a long session cannot make an old directive reusable: its window has long expired.
+      if (protocol.used.size > 512) protocol.used.delete(protocol.used.values().next().value as string)
+      learnDirective(protocol, directive, now)
+      rememberAdmission(protocol, admissionKey, directive)
+    }
+    let proto: Negotiated | undefined
+    // S122: the hook always negotiates V1. `launchProtocol` is only a test-controlled injection and can no longer opt a launch out: a core that
+    // answers a valid contract_inactive envelope is the only way to the legacy route; a transport failure follows X1 to X7 and the snapshot.
+    if (typeof e.subagent_type === 'string' && e.subagent_type) {
+      const explicit = typeof e.model === 'string' && e.model && vendor(e.subagent_type) === 'claude' ? e.model : undefined
+      const { classified, now } = await askCore('initial', launchTraceId, { model: explicit })
+      proto = await resolveNegotiation(classified, now)
+      if (proto.kind === 'directive') consume(proto.directive, launchTraceId, now)
+    }
+    const directed = proto?.kind === 'directive' || proto?.kind === 'unchanged'
+    // T3.1: the facts of the directive and what became of it, as explicit fields. They are declarations, never proof of enforcement.
+    const directiveBlock = (): Record<string, unknown> => proto?.kind === 'directive' ? { directive: { id: proto.directive.id, protocolVersion: proto.directive.stamps.protocolVersion, row: proto.directive.row,
+      action: proto.directive.action, reasonCode: proto.directive.reasonCode, traceClass: proto.directive.traceClass, credit: proto.directive.credit, attemptId: proto.directive.stamps.attemptId,
+      identityState: proto.directive.identity.state, activation: proto.directive.activation,
+      ...(proto.directive.qualification.reason ? { qualificationReason: proto.directive.qualification.reason } : {}) } } : {}
+    type Application = { result: 'applied' | 'denied_by_host' | 'refused_invalid' | 'transport', row?: string, reason?: string }
+    let application: Application | undefined
+    const denyTrace = (code: string, text: string, applied?: Application) => trace(() => ({ source: 'hook', agent: e.subagent_type, taskId, admissionContract: 1, routingDecision: { kind: 'denied', code, reason: text },
+      effectiveLaunch: { evidence: 'unknown' }, quotaSnapshot: pacing, ...directiveBlock(), ...(applied ? { application: applied } : {}) }))
+    if (proto?.kind === 'deny') { denyTrace(proto.code, proto.text, { result: 'transport', row: proto.row }); return { deny: proto.text } }
+    if (proto?.kind === 'directive' && proto.directive.action === 'deny') {
+      const applied = applyDirective(proto.directive, e, () => undefined)
+      if (applied.action === 'deny') { denyTrace(applied.code, applied.text, { result: 'denied_by_host', row: proto.directive.row }); return { deny: applied.text } }
+    }
+    // Billing (Model Intelligence slice 1, L8 and L10): before any other step, the core (kairo team check-agent) decides the billing of the
+    // model this launch would run: the explicit model, else the definition's model, else the inherited session model. It runs for every
+    // Agent launch: gentle-ai actors, Claude Code helper agents, a launch without subagent_type, and with name enforcement off. A blocked
+    // model is denied, never replaced by another one; a launch that names a model is not started while the verdict is unusable.
+    const explicitModel = typeof e.model === 'string' && e.model ? e.model : undefined
+    // An inherited launch runs the parent conversation model: the core reads it from the exact parent message of this call (L11).
+    const verdict = await agentLaunchVerdict($, e.subagent_type, cwd, explicitModel, await parentCall($, e), launchTraceId)
+    // The agent's own definition as the host loads it (the project's agents before the user's): the model it names, for launch labels.
     if (e.subagent_type) {
       ownModels.delete(e.subagent_type)
       try {
         const home = await $.env.get('HOME')
-        // Host lookup precedence: the project's agents before the user's.
         for (const dir of [cwd ? `${cwd}/.claude/agents` : undefined, home ? `${home}/.claude/agents` : undefined]) {
           if (!dir) continue
           const text = await $.fs.read(`${dir}/${e.subagent_type}.md`).catch(() => undefined)
@@ -647,17 +1342,61 @@ export const register: Register = (on, options = {}) => {
         }
       } catch { /* An unreadable definition leaves the model unconfirmed. */ }
     }
+    const billingDeny = (text: string) => {
+      trace(() => ({ source: 'hook', agent: e.subagent_type, routingDecision: { kind: 'denied', reason: text }, effectiveLaunch: { evidence: 'unknown' } }))
+      return { deny: text }
+    }
+    // L12: without a usable verdict the effective model and its billing are unverified, so every governed launch is denied, with or
+    // without a model, gentle-ai actors and host helpers included. Never retried without a flag, never allowed by default.
+    if (verdict.unavailable) return billingDeny(availabilityDenial(verdict.unavailable))
+    if (verdict.billing) return billingDeny(verdict.billing)
+    // A gentle-ai name keeps its unchanged pass-through (S97 OD-U-4): no routing, no rewrite, no accounting. The name is an
+    // unauthenticated claim, so the one fire-and-forget trace row says so: governance observable, no credit, no Reviewer status.
+    // With a directive the core already applied P3 to P12g (never a redirect); the launch is still the unchanged input. Only billing
+    // (above) applies to it; name enforcement does not.
+    if (gentleName) {
+      // Stage 02 Unit 6: the unrouted pass-through has no route that fixes the model it runs, so it cannot carry a launch grant.
+      if (verdict.authorityRequired) return billingDeny(`Kairo launch authority is active for this project and the unchanged gentle-ai pass-through of ${e.subagent_type} is not routed, so it cannot carry a launch grant; nothing was launched.`)
+      trace(() => ({ source: 'hook', agent: e.subagent_type, taskId: taskMarker(e.prompt), nameClaim: true,
+        routingDecision: { kind: 'caller_selected', code: proto?.kind === 'directive' ? proto.directive.reasonCode : 'GENTLE_NAME_CLAIM',
+          reason: proto?.kind === 'directive' ? `directive ${proto.directive.row}: launched unchanged, no credit` : 'unauthenticated gentle-ai name claim; launched unchanged, not routed, no credit' },
+        effectiveLaunch: { agent: e.subagent_type, provider: vendor(e.subagent_type ?? ''), evidence: 'unknown' },
+        ...directiveBlock(), ...(proto?.kind === 'directive' ? { application: { result: 'applied', row: proto.directive.row } } : {}) }))
+      return next(e)
+    }
+    // Name enforcement (the plugin option enforceAgents): only Kairo-routable agents may launch.
+    if (options.enforceAgents !== false && verdict.denial) return billingDeny(verdict.denial)
     const toast = (text: string) => {
       try { $.ui.toast(`kairo-router: ${text}`) } catch { /* Notifications must not block work. */ }
     }
+    const taskArgs = taskId === undefined ? [] : [`--task-id=${taskId}`]
+    // Hook-held admission memory (S100). Keyed by task and agent; filled only from an active-contract route response that
+    // names a linked Reviewer, so nothing from the prompt or the model can create it.
+    const stateKey = taskId === undefined || !e.subagent_type ? undefined : `${taskId}\u0000${e.subagent_type}`
+    const noteAdmission = async (body: any) => {
+      if (!stateKey) return
+      const linkedReviewer = body.admissionContract === 'active' && body.taskId === taskId && Array.isArray(body.excludedProviders)
+      if (!linkedReviewer) { admissionState.delete(stateKey); return }
+      admissionState.set(stateKey, (await clockNow()) + ADMISSION_STATE_TTL_MS)
+      if (admissionState.size > 64) admissionState.delete(admissionState.keys().next().value as string)
+    }
+    // The last route answer that parsed as an object; empty when the read failed, timed out or was invalid.
+    let reply: { body?: any } = {}
+    let rawRoute: any
+    let routeError: string | undefined
     const readRoute = async (provider?: string): Promise<Route> => {
       if (!e.subagent_type) throw new Error('Agent has no subagent_type')
-      const ran = await bounded(() => $.process.run([
-        'kairo', 'team', 'route', '--agent', e.subagent_type, ...location, '--json', '--host', 'claude-code', ...(provider ? ['--provider', provider] : []),
+      const ran = await bounded(() => runKairo($, [
+        'team', 'route', '--agent', e.subagent_type, ...location, '--json', '--host', 'claude-code', ...(provider ? ['--provider', provider] : []),
+        // The capability only declares that this hook can honor admission; the core decides from its own project file.
+        ...taskArgs, '--admission-contract', '1',
       ], { timeoutMs: 2000 }))
+      reply = {}
       if (ran.timedOut) throw new Error('route timed out')
       if (ran.exitCode !== 0) throw new Error(`route exited ${ran.exitCode}: ${ran.stdout || ran.stderr}`)
       const route = JSON.parse(ran.stdout)
+      if (route && typeof route === 'object' && !Array.isArray(route)) { reply = { body: route }; await noteAdmission(route) }
+      rawRoute = route
       if (route?.decision !== 'ROUTED') throw new Error(route?.why ?? route?.message ?? 'route unavailable')
       if (provider && route.provider !== provider) throw new Error('forced provider unavailable')
       return route
@@ -668,12 +1407,12 @@ export const register: Register = (on, options = {}) => {
     // only a provider change needs a transport wrapper.
     // Only while the route's model is the model that agent actually runs: a fixed-model agent
     // must never stand in for a different model the route chose.
-    const keepsAgent = (route: Route, launched = e.subagent_type) => route.provider !== 'claude'
-      && !(typeof route.targetAgent === 'string' && route.targetAgent.length > 0)
-      && typeof launched === 'string' && vendor(launched) === route.provider
-      && ownModels.get(launched) === route.targetModel
+    // G1 correction: a launched hand-built provider agent (a definition that runs `codex exec` with a model and an effort of its own) is never kept,
+    // even when its pinned model equals the routed one: its effort and its output files are its own, so the launch would not be the governed one.
+    // Every non-Claude route runs through the transport bridge with the route's model, provider, effort, role and execution id.
+    const keepsAgent = (_route: Route, _launched = e.subagent_type) => false
     let aliasWarned = false
-    const routedInput = (route: Route, prompt = e.prompt, launched = e.subagent_type) => {
+    const routedInput = (route: Route, executionId: string, prompt = e.prompt, launched = e.subagent_type) => {
       const claudeAlias = route.provider === 'claude' ? claudeModelAlias(route.targetModel) : undefined
       if (route.provider === 'claude' && !claudeAlias && !aliasWarned) {
         aliasWarned = true
@@ -681,11 +1420,18 @@ export const register: Register = (on, options = {}) => {
       }
       const { model: _own, ...rest } = e
       const mappedAgent = typeof route.targetAgent === 'string' && route.targetAgent.length > 0
-      const wrapper = route.provider !== 'claude' && !mappedAgent && !keepsAgent(route, launched)
+      // A route whose mapped agent is the governed transport bridge itself (an official seat on Codex) is a wrapper launch like any unmapped one.
+      const bridgeTarget = mappedAgent && /^kairo-(codex|opencode|opencode-go|opencode-zen|cursor|gemini)$/.test(route.targetAgent as string)
+      const wrapper = route.provider !== 'claude' && (bridgeTarget || (!mappedAgent && !keepsAgent(route, launched)))
       return {
         ...(route.provider === 'claude' ? rest : e),
         ...(mappedAgent ? { subagent_type: route.targetAgent } : wrapper ? { subagent_type: `kairo-${route.provider}` } : {}),
-        prompt: wrapper ? `kairo-model: ${route.targetModel}\n${prompt ?? ''}` : prompt,
+        // A directive redirect for a task-marked launch also names the role the core resolved: team exec decides this launch again and needs it.
+        // G1: the governed identity of the launch travels as metadata lines the transport wrapper reads, never as a default of its own: the model,
+        // the provider that wrapper serves, the effort the route chose (only a valid token, only when the route names one), the role the route
+        // resolved (with or without a task id: a delegation without a task keeps its role, so exec binds provider, model and effort to the route's
+        // authority instead of running unbound) and the execution id. `team exec` binds the model and effort again to the route's effective authority.
+        prompt: wrapper ? `${bridgeMetadata({ model: route.targetModel, provider: route.provider, effort: route.effort, role: route.forwardRole ?? (typeof route.role === 'string' && route.role.length > 0 ? route.role : undefined), executionId })}${prompt ?? ''}` : prompt,
         ...(claudeAlias ? { model: claudeAlias } : {}),
       }
     }
@@ -693,27 +1439,41 @@ export const register: Register = (on, options = {}) => {
     // original role identity so ledger validation and exhaustion handover work.
     const accountingAgent = (_route: Route, launchedName: string) =>
       launchedName.startsWith('kairo-') ? e.subagent_type : launchedName
-    const recordLaunch = (route: Route, name: string) => {
+    // The alias the Agent tool received; it never proves a version.
+    const aliasOf = (route: Route, launched: { model?: unknown }) => route.provider === 'claude' && typeof launched.model === 'string' && launched.model ? launched.model : undefined
+    const recordLaunch = (route: Route, name: string, executionId: string, alias?: string, classArgs: string[] = []) => {
       // Launch accounting must never delay or deny an Agent launch.
       try {
-        void $.process.run([
-          'kairo', 'team', 'record-launch', '--agent', accountingAgent(route, name),
-          '--adapter', route.provider, '--model', route.targetModel, ...location,
-        ], { timeoutMs: 2000 }).catch(() => {})
+        // S117 F2: the launch is attempted either way; the ledger write is judged by its exit code. A failed one is counted into the same
+        // persisted loss marker as a failed trace write (reported on the next row) and communicated; it never stops the launch, is never
+        // treated as a persisted row and never earns credit.
+        const lost = () => {
+          traceFailures++
+          if ([1, 5, 25, 125].includes(traceFailures)) {
+            try { $.ui.toast(`kairo-router: ledger recording failed (${traceFailures} recording failures this session)`) } catch {}
+          }
+        }
+        void bounded(() => runKairo($, [
+          'team', 'record-launch', '--agent', accountingAgent(route, name),
+          '--adapter', route.provider, '--model', route.targetModel, '--track-identity',
+          ...(alias ? ['--dispatched-alias', alias] : []), ...classArgs, ...taskArgs, '--execution-id', executionId, ...location,
+        ], { timeoutMs: 2000 })).then(result => { if (result.timedOut || result.exitCode !== 0) lost() }).catch(lost)
       } catch { /* Synchronous process failures must also stay silent. */ }
     }
-    const recordOutcome = async (route: Route, name: string, status: string, reason?: string) => {
-      const ran = await bounded(() => $.process.run([
-        'kairo', 'team', 'record-outcome', '--agent', accountingAgent(route, name),
+    const recordOutcome = async (route: Route, name: string, executionId: string, status: string, reason?: string, identity?: { alias?: string, observed?: string[] }) => {
+      const ran = await bounded(() => runKairo($, [
+        'team', 'record-outcome', '--agent', accountingAgent(route, name),
         '--adapter', route.provider, '--model', route.targetModel, '--status', status,
-        ...(reason ? ['--reason', reason] : []), ...location,
+        ...(reason ? ['--reason', reason] : []), '--track-identity',
+        ...(identity?.alias ? ['--dispatched-alias', identity.alias] : []),
+        ...(identity?.observed?.length ? ['--observed-model', identity.observed.join(',')] : []), ...taskArgs, '--execution-id', executionId, ...location,
       ], { timeoutMs: 2000 }))
       if (ran.timedOut || ran.exitCode !== 0) throw new Error('could not record outcome')
     }
     const detectExhaustion = async (result: unknown, route: Route) => {
       const info = exitInfo(result)
-      const ran = await bounded(() => $.process.run([
-        'kairo', 'team', 'detect-exhaustion', '--text', resultText(result), '--adapter', route.provider,
+      const ran = await bounded(() => runKairo($, [
+        'team', 'detect-exhaustion', '--text', resultText(result), '--adapter', route.provider,
         ...(typeof info.exitCode === 'number' ? ['--exit-code', String(info.exitCode)] : []),
       ], { timeoutMs: 2000 }))
       if (ran.timedOut || ran.exitCode !== 0) throw new Error('exhaustion detection unavailable')
@@ -725,14 +1485,67 @@ export const register: Register = (on, options = {}) => {
     }
     // Refresh only after a prompt established pacing; an unavailable command
     // leaves the existing project route and launch path intact.
-    if (pacing && !bypassed) pacing = await readPacing($, cwd)
+    if (pacing) pacing = await readPacing($, cwd)
+    /**
+     * A denial needs evidence (S100): an active-contract Router answer, or fresh hook-held state when the read failed.
+     * Everything else, including an inactive, stale or missing answer and a prompt statement, leaves the legacy launch.
+     */
+    const admissionRefusal = async (reaching?: string): Promise<{ code: string, text: string } | undefined> => {
+      const deny = (code: string, detail: string) => ({ code, text: `Kairo admission denied this launch (${code}): ${detail}` })
+      const body = reply.body
+      if (body) {
+        if (body.admissionContract !== 'active') return undefined
+        const decision = typeof body.decision === 'string' ? body.decision : 'unknown'
+        const linkedReviewer = taskId !== undefined && body.taskId === taskId && Array.isArray(body.excludedProviders)
+        if (linkedReviewer || decision === 'WAIT_FOR_AVAILABLE_PROVIDER') {
+          return deny(decision, typeof body.why === 'string' && body.why ? body.why : 'the Router found no eligible provider')
+        }
+        const provider = reaching ?? agentProvider(e.subagent_type)
+        if (Array.isArray(body.exhaustedProviders) && body.exhaustedProviders.includes(provider)) {
+          return deny('EXHAUSTED_PROVIDER', `the Router confirmed ${provider} exhausted and routed no eligible alternative`)
+        }
+        return undefined
+      }
+      const until = stateKey ? admissionState.get(stateKey) : undefined
+      if (until !== undefined && until > await clockNow()) {
+        return deny('ADMISSION_UNAVAILABLE', 'the Router could not be read now, and this Reviewer cannot be admitted for its task without a current decision; retry shortly')
+      }
+      return undefined
+    }
     let route: Route | undefined
     let input = e
-    if (bypassed) {
-      const name = e.subagent_type!
-      route = { role: name, decision: 'ROUTED', provider: vendor(name), targetModel: (vendor(name) === 'claude' ? e.model ?? ownModels.get(name) : ownModels.get(name)) ?? 'agent-own' }
-      recordLaunch(route, name)
-    } else try {
+    // The provider the launch would reach when the route attempt fails after naming one.
+    let intended: string | undefined
+    // A launch target from a directive. The route-shaped record only feeds the shared launch plumbing (wrapper, alias, accounting).
+    const routeOf = (target: Target): Route => ({ decision: 'ROUTED', provider: target.provider, targetAgent: target.agent ?? undefined, targetModel: target.model ?? '', ...(typeof target.effort === 'string' && target.effort ? { effort: target.effort } : {}), ...(target.role ? { forwardRole: target.role } : {}) })
+    // The launch that realizes EXACTLY the target provider and model, or undefined: no other model runs for convenience.
+    const directiveInput = (target: Target, executionId: string, prompt = e.prompt) => {
+      const wanted = routeOf(target)
+      if (!canLaunch(wanted) || (wanted.provider === 'claude' && !claudeModelAlias(wanted.targetModel))) return undefined
+      return routedInput(wanted, executionId, prompt)
+    }
+    // Expiry is judged again immediately before the launch changes: a directive that expired on the way here authorizes nothing.
+    const staleAtApply = proto?.kind === 'directive' && Date.parse(proto.directive.stamps.expiresAt) <= await clockNow()
+    if (proto?.kind === 'directive' && staleAtApply) {
+      const again = await resolveNegotiation({ state: 'malformed', detail: 'directive expired before it was applied' }, await clockNow())
+      application = { result: 'refused_invalid', row: proto.directive.row, reason: 'directive expired before it was applied' }
+      if (again.kind === 'deny') { denyTrace(again.code, again.text, application); return { deny: again.text } }
+      routeError = 'directive expired before it was applied; launched unchanged, no credit'
+    } else if (proto?.kind === 'directive') {
+      const applied = applyDirective(proto.directive, e, target => directiveInput(target, launchTraceId))
+      if (applied.action === 'deny') { denyTrace(applied.code, applied.text, { result: applied.code === 'TARGET_UNREPRESENTABLE' ? 'refused_invalid' : 'denied_by_host', row: proto.directive.row }); return { deny: applied.text } }
+      application = { result: 'applied', row: proto.directive.row }
+      if (applied.action === 'redirect') {
+        route = routeOf(applied.target); input = applied.input
+        rawRoute = { decision: proto.directive.reasonCode, provider: route.provider, targetModel: route.targetModel, why: `directive ${proto.directive.row}` }
+      }
+      else routeError = `directive ${proto.directive.row} ${proto.directive.reasonCode}: launched unchanged, no credit`
+    } else if (proto?.kind === 'unchanged') {
+      routeError = `${proto.row}: ${proto.detail}`
+      application = { result: 'transport', row: proto.row }
+      if (!warned) { warned = true; toast(`${proto.row}: ${proto.coverage ? `${COVERAGE_INCOMPLETE} (${proto.coverage}): ` : ''}${proto.detail}`) }
+    }
+    if (!directed) try {
       let selected: Route | undefined
       // The orchestrator's explicit Claude model wins while the route's pool shows it is qualified and eligible.
       if (typeof e.model === 'string' && e.model && vendor(e.subagent_type!) === 'claude') {
@@ -742,37 +1555,100 @@ export const register: Register = (on, options = {}) => {
           selected = { ...first, provider: 'claude', targetAgent: undefined, targetModel: e.model }
         } else {
           selected = first
-          if (verdict && !verdict.keep && verdict.reason === 'price-band') toast(verdict.why)
+          if (verdict && !verdict.keep && (verdict.reason === 'price-band' || verdict.reason === 'excluded-provider')) toast(verdict.why)
         }
       }
       if (!selected) selected = await readRoute()
       if (!canLaunch(selected)) throw new Error('route has no launchable provider model')
       if (gentleActors.has(selected.targetAgent ?? '')) throw new Error('gentle-ai actor is not a work route')
+      // A route that lists its own provider as excluded or confirmed exhausted is inconsistent: never launch it (S100).
+      intended = selected.provider
+      if (selected.excludedProviders?.includes(selected.provider) || selected.exhaustedProviders?.includes(selected.provider)) throw new Error(`route selected ${selected.provider}, which the Router lists as unavailable for this launch`)
       const kept = keepsAgent(selected, e.subagent_type)
-      input = routedInput(selected)
+      input = routedInput(selected, launchTraceId)
       const downgrade = !e.model && selected.provider === 'claude' && constrained(pacing?.providers.claude) && /opus/i.test(input.model ?? '') ? 'sonnet' : undefined
       if (downgrade) input = { ...input, model: downgrade }
       // A kept hand-built provider agent fixes its own model; record that, not the route's choice.
       route = { ...selected, ...(downgrade ? { targetModel: downgrade } : kept ? { targetModel: ownModels.get(e.subagent_type!) ?? 'agent-own' } : {}) }
-      recordLaunch(route, input.subagent_type)
     } catch (error) {
-      if (!warned) {
+      routeError = error instanceof Error ? error.message : String(error)
+      const refusal = await admissionRefusal(intended)
+      if (refusal) {
+        trace(() => ({ source: 'hook', role: reply.body?.role, agent: e.subagent_type, taskId, admissionContract: 1, routingDecision: { kind: 'denied', code: refusal.code, reason: refusal.text },
+          effectiveLaunch: { evidence: 'unknown' }, quotaSnapshot: pacing }))
+        return { deny: refusal.text }
+      }
+      const noticeKey = e.subagent_type ?? ''
+      if (!unroutedNoticed.has(noticeKey)) {
+        unroutedNoticed.add(noticeKey)
+        if (unroutedNoticed.size > 64) unroutedNoticed.delete(unroutedNoticed.values().next().value as string)
         warned = true
         toast(`${error instanceof Error ? error.message : String(error)}; launching unchanged`)
       }
     }
-    const launchVisible = async (selected: Route | undefined, launched: typeof e) => {
-      const label = selected && !bypassed
+    const decisionDeny = await decisionDenial($, e.prompt, cwd)
+    if (decisionDeny) return { deny: decisionDeny }
+    // Stage 02 Unit 6: launch authority on the native path. When the verdict said this project's authority is active, the launch takes its
+    // grant here (kairo team grant-agent): once the route fixed the agent, provider and model that will run, after every other deny check and
+    // immediately before the launch. A provider bridge needs none (its kairo team exec takes its own). The grant is settled exactly once
+    // when the launch stops (traceOutcome: the foreground result, or SubagentStop for a background launch). No usable answer denies.
+    const grantedIds = new Set<string>()
+    const grantLaunch = async (launched: typeof e, selected: Route | undefined, executionId: string): Promise<string | undefined> => {
+      const name = launched.subagent_type ?? ''
+      const provider = selected?.provider ?? agentProvider(name)
+      const model = selected?.targetModel ?? ((typeof launched.model === 'string' && launched.model) || ownModels.get(name) || '')
+      let answer: any
+      try {
+        const ran = await bounded(() => runKairo($, ['team', 'grant-agent', '--agent', name, '--adapter', provider, '--model', model, ...taskArgs, '--execution-id', executionId, ...location, '--json'], { timeoutMs: 2000 }))
+        if (ran.timedOut) throw new Error('did not answer within 2 seconds')
+        if (ran.exitCode !== 0) throw new Error(`exited with code ${ran.exitCode}`)
+        answer = JSON.parse(ran.stdout)
+      } catch (error) {
+        return `Kairo launch authority is active for this project and kairo team grant-agent ${oneLineReason(error instanceof Error ? error.message : String(error))}, so this launch carries no grant; nothing was launched.`
+      }
+      if (answer?.allowed === true && answer.authority?.state === 'granted' && answer.authority.executionId === executionId) { grantedIds.add(executionId); return undefined }
+      if (answer?.allowed === true && answer.authority?.state === 'not_required') return undefined
+      return answer?.allowed === false && typeof answer.reason === 'string' && answer.reason ? answer.reason
+        : 'Kairo launch authority is active for this project and kairo team grant-agent gave no valid answer, so this launch carries no grant; nothing was launched.'
+    }
+    const settleLaunch = async (executionId: string, outcome: string) => {
+      grantedIds.delete(executionId)
+      const status = outcome === 'exhausted' ? 'exhausted' : outcome === 'completed' || outcome === 'stopped' ? 'completed' : 'failed'
+      // A settlement that fails leaves the grant consumed until the core reconciles it; it never changes the launch result.
+      try { await bounded(() => runKairo($, ['team', 'settle-agent', '--execution-id', executionId, '--status', status, ...location, '--json'], { timeoutMs: 2000 })) } catch { /* reconciled later */ }
+    }
+    if (verdict.authorityRequired) {
+      const refused = await grantLaunch(input, route, launchTraceId)
+      if (refused) {
+        trace(() => ({ source: 'hook', agent: e.subagent_type, taskId, routingDecision: { kind: 'denied', code: 'LAUNCH_AUTHORITY_REFUSED', reason: refused }, effectiveLaunch: { evidence: 'unknown' } }))
+        return { deny: refused }
+      }
+    }
+    // Only a launch that passed every deny check is a delegation worth a checkpoint.
+    checkpoint($, checkpointGate, 'delegate', cwd)
+    const launchVisible = async (selected: Route | undefined, launched: typeof e, launchTraceId: string) => {
+      const label = selected
         ? `${selected.role ?? e.subagent_type ?? 'Agent'} | ${selected.displayName ?? planRows.find(row => row.role === selected.role && row.provider === selected.provider && row.modelId === selected.targetModel)?.displayName ?? selected.targetModel} (${selected.provider})`
         : e.subagent_type ?? 'Agent'
       await notice($, `▶ ${label} started`)
       if (!selected) {
-        try { return await next(launched) } finally { await notice($, `■ ${label} finished`) }
+        let deferred = false
+        try {
+          const result = await next(launched)
+          const pending = backgroundLaunch(result, launched.run_in_background)
+          if (pending?.agentId) {
+            background.set(pending.agentId, async () => {
+              await notice($, `■ ${label} finished`)
+              await traceOutcome(launchTraceId, 'stopped')
+            })
+            deferred = true
+          }
+          return result
+        } finally { if (!deferred) await notice($, `■ ${label} finished`) }
       }
       { const p = launchParts(selected, launched, ownModels)
-        // The task card shows who really runs the work; only a known role is worth the prefix,
-        // and [no-redirect] launches stay exactly as written.
-        if (!bypassed && p.role !== 'Unknown role' && typeof e.description === 'string') launched = { ...launched, description: `${p.role} · ${p.model} (${p.provider}) — ${e.description}` } }
+        // The task card shows who really runs the work; only a known role is worth the prefix.
+        if (p.role !== 'Unknown role' && typeof e.description === 'string') launched = { ...launched, description: `${p.role} · ${p.model} (${p.provider}) — ${e.description}` } }
       const token = Symbol()
       running.set(token, launchLabel(selected, launched, ownModels))
       { const p = launchParts(selected, launched, ownModels); spinning.set(token, `${p.role} · ${p.model} (${p.provider})`) }
@@ -783,60 +1659,170 @@ export const register: Register = (on, options = {}) => {
         const result = await next(launched)
         const pending = backgroundLaunch(result, launched.run_in_background)
         if (pending?.agentId) {
-          background.set(pending.agentId, async () => {
+          background.set(pending.agentId, async transcript => {
             await clear()
             await notice($, `■ ${label} finished`)
-            await recordOutcome(selected, launched.subagent_type, 'completed')
+            const observed = await observe(selected, launched, transcript, launchTraceId)
+            // Known advisory: legacy ledger 'completed' means host stop here,
+            // not worker completion; a transport child may still be running.
+            await traceOutcome(launchTraceId, 'stopped', () => recordOutcome(selected, launched.subagent_type, launchTraceId, 'completed', undefined, { alias: aliasOf(selected, launched), observed }))
           })
           deferred = true
         }
         return result
       } finally { if (!deferred) { await clear(); await notice($, `■ ${label} finished`) } }
     }
+    // Keep launch context stable even when the handover refreshes rawRoute.
+    const launchPayloads = new Map<string, Record<string, unknown>>()
+    const tracedOutcomes = new Set<string>()
+    const launchPayload = (traceId: string, decision: any, selected: Route | undefined, launched: typeof e, error?: string) => {
+      const name = launched.subagent_type
+      const actual = selected ? launchParts(selected, launched, ownModels) : undefined
+      const provider = name?.endsWith('-codex') ? vendor(name) : actual?.provider ?? (name ? vendor(name) : undefined)
+      const knownModel = actual?.model === 'Model unconfirmed' ? undefined : actual?.model
+      const actualModel = provider === 'claude' ? launched.model ?? (name ? ownModels.get(name) : undefined) : knownModel ?? (name ? ownModels.get(name) : undefined)
+      // `override` stays in the persisted row for schema stability; no launch input can set it any more.
+      // admissionContract only declares the capability; the core stamps the row from its own read of the project file.
+      return { source: 'hook', traceId, taskId, executionId: traceId, role: decision?.role, agent: e.subagent_type, override: false, admissionContract: 1,
+        // A launch that ran without a valid route is a Router decision (or silence) the host did not enforce.
+        ...(error ? { enforcement: 'not_prevented' } : {}),
+        candidates: Array.isArray(decision?.admission?.candidates) ? decision.admission.candidates.filter((c: any) => c != null).map((c: any) => ({ provider: c.provider, model: c.modelId })) : [],
+        selectedProvider: decision?.provider, selectedModel: decision?.targetModel,
+        rejectionReasons: Array.isArray(decision?.rejections) ? decision.rejections : [], selectionReason: decision?.why, strategyFingerprint: decision?.strategyFingerprint, cell: decision?.cell?.id,
+        // A directive of the operational or continuity class is that kind of row (T3.1); it is never recorded as governed or as absent.
+        routingDecision: { kind: proto?.kind === 'directive' && (proto.directive.traceClass === 'operational' || proto.directive.traceClass === 'continuity') ? proto.directive.traceClass : error ? (decision ? 'invalid' : 'absent') : 'valid', code: decision?.decision, reason: error },
+        effectiveLaunch: { agent: name, provider, model: actualModel, evidence: provider && actualModel ? 'requested' : 'unknown' },
+        quotaSnapshot: pacing, ...directiveBlock(), ...(application ? { application } : {}),
+        // T3.4: a launch the known-reviewer snapshot could not cover carries the structured reason (never a denial, never protection).
+        ...(proto?.kind === 'unchanged' && proto.coverage ? { coverage: { code: COVERAGE_INCOMPLETE, reason: proto.coverage } } : {}) }
+    }
+    const traceLaunch = (id: string, decision: any, selected: Route | undefined, launched: typeof e, error?: string, parentExecutionId?: string) => {
+      trace(() => {
+        const payload = { ...launchPayload(id, decision, selected, launched, error), parentExecutionId }
+        launchPayloads.set(id, payload)
+        return payload
+      })
+    }
+    // One outcome per started launch. Accounting remains only at its existing sites.
+    const traceOutcome = async (id: string, outcome: string, account?: () => Promise<void>) => {
+      if (tracedOutcomes.has(id)) return
+      tracedOutcomes.add(id)
+      trace(() => ({ ...(launchPayloads.get(id) ?? { executionId: id, taskId, agent: e.subagent_type }), source: 'outcome', outcome }))
+      if (grantedIds.has(id)) await settleLaunch(id, outcome)
+      if (account) await account()
+    }
+    const foregroundOutcome = (result: unknown) => {
+      const info = exitInfo(result)
+      if (info.failed) return 'failed'
+      const row = result as { result?: { isError?: boolean, is_error?: boolean }, isError?: boolean, is_error?: boolean } | undefined
+      if (info.exitCode === 0 || row?.isError === false || row?.is_error === false || row?.result?.isError === false || row?.result?.is_error === false) return 'completed'
+      return 'unknown'
+    }
+    // Only a Claude subagent's own transcript is evidence of its model. A Codex-backed agent or a kairo
+    // transport wrapper has a Claude transcript too, but that is the transport, never the worker.
+    const observe = async (selected: Route | undefined, launched: typeof e, transcript: string | undefined, launchTraceId: string): Promise<string[] | undefined> => {
+      try {
+        const name = launched.subagent_type
+        if (!selected || selected.provider !== 'claude' || !name || vendor(name) !== 'claude' || name.startsWith('kairo-') || !transcript) return undefined
+        const observation = (extra: Record<string, unknown>) => trace(() => ({ ...launchPayload(launchTraceId, rawRoute, selected, launched, routeError), source: 'observation', observedProvider: 'claude', ...extra }))
+        // A transcript path that yields no model leaves a visible, bounded unverified row: a fixed reason, never an error or a path.
+        let text: unknown
+        try { text = await bounded(() => $.fs.read(transcript)) } catch { text = undefined }
+        if (typeof text !== 'string') { observation({ identityStatus: 'unverified', identityReason: 'unreadable' }); return undefined }
+        const models = distinctByFrequency(transcriptModels(text))
+        if (!models.length) { observation({ identityStatus: 'unverified', identityReason: 'no-model' }); return undefined }
+        observation({ observedModels: models })
+        return models
+      } catch { return undefined } // Telemetry never changes a launch or its result.
+    }
+    traceLaunch(launchTraceId, rawRoute, route, input, routeError)
+    // T3.2: the ledger row says which consumers may read it and separates the provider requested, the one the Router selected and the
+    // launch attempted (adapter and model). It never names an observed provider: a launch has not run.
+    const directed2 = proto?.kind === 'directive' ? proto.directive : undefined
+    const ledgerClass = directed2 && !staleAtApply ? ({ linked: 'evidence', operational: 'operational', continuity: 'continuity' } as Record<string, string | undefined>)[directed2.routing.ledger] : undefined
+    const classArgs = ledgerClass ? ['--launch-class', ledgerClass, '--requested-provider', agentProvider(e.subagent_type), ...(route ? ['--selected-provider', route.provider] : [])] : []
+    if (route) recordLaunch(route, input.subagent_type, launchTraceId, aliasOf(route, input), classArgs)
+    // A continuity launch (P7, P13, P15) writes a distribution row too; the unchanged agent is the attempt, the directive's provider is not recorded as the one that ran.
+    else if (directed2 && !staleAtApply && directed2.action === 'keep' && directed2.routing.ledger === 'continuity' && input.subagent_type) {
+      recordLaunch({ provider: agentProvider(input.subagent_type), targetModel: (typeof input.model === 'string' && input.model) || ownModels.get(input.subagent_type) || 'agent-own' } as Route, input.subagent_type, launchTraceId, undefined, classArgs)
+    }
     // Never catch and replay a failed Agent invocation.
-    const original = await launchVisible(route, input)
-    if (!route) return original
+    let original: Awaited<ReturnType<typeof launchVisible>>
+    try { original = await launchVisible(route, input, launchTraceId) } catch (error) {
+      void traceOutcome(launchTraceId, 'failed')
+      throw error
+    }
+    if (!route) {
+      if (!backgroundLaunch(original, input.run_in_background)) void traceOutcome(launchTraceId, foregroundOutcome(original))
+      return original
+    }
     // An asynchronous launch result only confirms the start; the subagent is still working.
     if (backgroundLaunch(original, input.run_in_background)) return original
     const info = exitInfo(original)
     let exhausted: { provider: string, reason: string } | null
     try { exhausted = await detectExhaustion(original, route) } catch {
       if (!warned) { warned = true; toast('exhaustion detection unavailable; keeping original result') }
+      void traceOutcome(launchTraceId, foregroundOutcome(original))
       return original
     }
-    const providerFailure = !exhausted && !bypassed ? providerErrorReason(original, info.failed) : undefined
+    const providerFailure = !exhausted ? providerErrorReason(original, info.failed) : undefined
     if (!exhausted && !providerFailure) {
-      void recordOutcome(route, input.subagent_type, info.failed ? 'failed' : 'completed').catch(() => {})
-      return original
-    }
-    if (bypassed) {
-      void recordOutcome(route, input.subagent_type, 'exhausted', exhausted!.reason).catch(() => {})
+      const status = info.failed ? 'failed' : 'completed'
+      const alias = aliasOf(route, input)
+      const transcript = finishedTranscripts.get(reportedAgentId(original) ?? '')
+      // Without a transcript nothing is awaited: the outcome is written at once, as before.
+      if (!transcript) void traceOutcome(launchTraceId, foregroundOutcome(original), () => recordOutcome(route!, input.subagent_type, launchTraceId, status, undefined, { alias })).catch(() => {})
+      else void observe(route, input, transcript, launchTraceId).then(observed => traceOutcome(launchTraceId, foregroundOutcome(original), () => recordOutcome(route!, input.subagent_type, launchTraceId, status, undefined, { alias, observed }))).catch(() => {})
       return original
     }
     // Quota exhaustion and provider errors share one bounded handover; a task failure never reaches it.
     const stopped = exhausted ?? { provider: route.provider, reason: providerFailure! }
     const verb = exhausted ? 'stopped on quota' : 'failed with a provider error'
+    // A replacement never reaches a provider that either route excludes for this task (S100).
+    const forbidden = (candidate: Route) => [...(route!.excludedProviders ?? []), ...(candidate.excludedProviders ?? []), ...(route!.exhaustedProviders ?? []), ...(candidate.exhaustedProviders ?? [])].includes(candidate.provider)
     // Different provider first, then a different model on the same provider.
     const nextCandidate = async (): Promise<Route> => {
       const deficits = route!.distribution?.deficits ?? {}
       const providers = [...new Set(Object.keys(route!.distribution?.targets ?? {}).sort((a, b) => (deficits[b] ?? 0) - (deficits[a] ?? 0)).map(key => key.split('/')[0]))]
         .filter(provider => provider !== route!.provider)
       for (const provider of providers) {
-        try { const found = await readRoute(provider); if (canLaunch(found)) return found } catch { /* try the next provider */ }
+        try { const found = await readRoute(provider); if (canLaunch(found) && !forbidden(found)) return found } catch { /* try the next provider */ }
       }
       const same = await readRoute()
-      if (canLaunch(same) && same.provider === route!.provider && same.targetModel !== route!.targetModel) return same
-      if (canLaunch(same) && same.provider !== route!.provider) return same
+      if (canLaunch(same) && !forbidden(same) && same.provider === route!.provider && same.targetModel !== route!.targetModel) return same
+      if (canLaunch(same) && !forbidden(same) && same.provider !== route!.provider) return same
       throw new Error('no other qualified candidate')
     }
 
+    // The handover attempt has its own id before it asks, because a directive is bound to one attempt.
+    const resumedTraceId = newTraceId()
+    const retryPrompt = `Previous ${stopped.provider} provider ${verb}. Continue from the current working tree state; do not redo finished work.\n\n${e.prompt ?? ''}`
+    // Under a directive a replacement is a NEW decision (attempt kind handover). keep or deny, or a contract that allows no
+    // replacement (an independent review), means no replacement launch: a finished attempt is never re-run.
+    let directiveRetry: typeof e | undefined
+    const directiveReplacement = async (): Promise<Route> => {
+      const handover = { priorProvider: route!.provider, priorModel: route!.targetModel, failureCategory: exhausted ? 'capacity' : 'provider_error', attempt: 1, budget: 1 }
+      const { classified, now } = await askCore('handover', resumedTraceId, { handover })
+      const decided = await resolveNegotiation(classified, now)
+      if (decided.kind !== 'directive') throw new Error(decided.kind === 'deny' ? decided.text : 'no valid directive for the handover')
+      consume(decided.directive, resumedTraceId, now)
+      if (!decided.directive.attempt.replacementAllowed) throw new Error('the admission contract allows no automatic replacement for this launch')
+      const applied = applyDirective(decided.directive, e, target => directiveInput(target, resumedTraceId, retryPrompt))
+      if (applied.action === 'deny') throw new Error(applied.text)
+      if (applied.action === 'keep') throw new Error(`the Router kept the launch (${decided.directive.row}); no replacement`)
+      const replacementRoute = routeOf(applied.target)
+      if (replacementRoute.provider === route!.provider && replacementRoute.targetModel === route!.targetModel) throw new Error('the Router offered no different launch target')
+      directiveRetry = applied.input
+      return replacementRoute
+    }
     let replacement: Route
     try {
       // This marker must be durable before routing, unlike ordinary accounting.
-      await recordOutcome(route, input.subagent_type, exhausted ? 'exhausted' : 'failed', stopped.reason)
-      if (exhausted) {
+      await traceOutcome(launchTraceId, exhausted ? 'exhausted' : 'failed', () => recordOutcome(route!, input.subagent_type, launchTraceId, exhausted ? 'exhausted' : 'failed', stopped.reason))
+      if (proto?.kind === 'directive') replacement = await directiveReplacement()
+      else if (exhausted) {
         replacement = await readRoute()
-        if (!canLaunch(replacement) || replacement.provider === exhausted.provider || replacement.provider === route.provider) {
+        if (!canLaunch(replacement) || forbidden(replacement) || replacement.provider === exhausted.provider || replacement.provider === route.provider) {
           throw new Error('no different launchable provider available')
         }
       } else replacement = await nextCandidate()
@@ -844,16 +1830,28 @@ export const register: Register = (on, options = {}) => {
       toast(`${stopped.provider} ${verb}; handover unavailable (${error instanceof Error ? error.message : String(error)}); keeping original result`)
       return original
     }
-    const retry = routedInput(replacement,
-      `Previous ${stopped.provider} provider ${verb}. Continue from the current working tree state; do not redo finished work.\n\n${e.prompt ?? ''}`)
-    recordLaunch(replacement, retry.subagent_type)
-    const resumed = await launchVisible(replacement, retry)
+    const retry = directiveRetry ?? routedInput(replacement, resumedTraceId, retryPrompt)
+    // The replacement is a new launch: under an active launch authority it takes its own grant first.
+    if (verdict.authorityRequired) {
+      const refused = await grantLaunch(retry, replacement, resumedTraceId)
+      if (refused) {
+        toast(`${stopped.provider} ${verb}; handover refused by the launch authority (${oneLineReason(refused)}); keeping original result`)
+        return original
+      }
+    }
+    traceLaunch(resumedTraceId, { ...rawRoute, ...route, why: 'provider handover' }, replacement, retry, undefined, launchTraceId)
+    recordLaunch(replacement, retry.subagent_type, resumedTraceId, aliasOf(replacement, retry))
+    let resumed: Awaited<ReturnType<typeof launchVisible>>
+    try { resumed = await launchVisible(replacement, retry, resumedTraceId) } catch (error) {
+      void traceOutcome(resumedTraceId, 'failed')
+      throw error
+    }
     if (backgroundLaunch(resumed, retry.run_in_background)) return resumed
     const resumedInfo = exitInfo(resumed)
     let resumedExhaustion: { provider: string, reason: string } | null
-    try { resumedExhaustion = await detectExhaustion(resumed, replacement) } catch { return resumed }
+    try { resumedExhaustion = await detectExhaustion(resumed, replacement) } catch { void traceOutcome(resumedTraceId, foregroundOutcome(resumed)); return resumed }
     // Exactly one handover: the second result is recorded, never rerouted again.
-    void recordOutcome(replacement, retry.subagent_type, resumedExhaustion ? 'exhausted' : resumedInfo.failed ? 'failed' : 'completed', resumedExhaustion?.reason ?? (resumedInfo.failed ? providerErrorReason(resumed, true) : undefined)).catch(() => {})
+    void traceOutcome(resumedTraceId, resumedExhaustion ? 'exhausted' : foregroundOutcome(resumed), () => recordOutcome(replacement, retry.subagent_type, resumedTraceId, resumedExhaustion ? 'exhausted' : resumedInfo.failed ? 'failed' : 'completed', resumedExhaustion?.reason ?? (resumedInfo.failed ? providerErrorReason(resumed, true) : undefined))).catch(() => {})
     return resumed
   })
 }

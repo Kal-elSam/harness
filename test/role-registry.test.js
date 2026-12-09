@@ -147,8 +147,26 @@ function snapshot({ models, eligibility, profiles, scenarios }) {
 }
 
 test("S41 all team and strategy outputs equal the pre-refactor golden", () => {
+  // S13: standard-band Builder replaces the light-band seat in strategy scenarios 0/1.
+  // T12b/F3: reason-only repair restores unchanged seats to their cost-only explanations.
+  // Band reasons live outside classReason; identities, scores and coverage remain pinned.
+  // S9: expected output repinned to catalog price position; golden assertions remain exact.
   // S1/S2: golden regenerated; build roles (Builder, Test Runner) lose frontier picks/fallbacks, Builder skips project raises, and quota-volume evidence cascades to Explorer.
   // S15 intentionally changes only the host-owned orchestrator fixture field; T21 adds selection.modelRoleCap.
+  // F7 repin (explained seat by seat): the fixture pool holds claude-haiku-4-5 and claude-haiku-4-5-20251001, one physical model. Scenario 1 (Tester):
+  // the dated copy no longer escapes the scaled cap of 1 that the Explorer already used on haiku, so the seat moves to the next qualified model with
+  // room (gpt-6-luna). Scenario 2 (Tester): the same physical model keeps the second seat, now as the undated id (the diversity tiebreak that
+  // preferred the unused phantom copy is gone). Evaluated rows of a merged id also carry the additive capIdentity.
+  // F6 repin (explained seat by seat, no seat changes): every seat list of the golden keeps the same models; the only change is the additive
+  // selection.providerCapExcess trace in scenario 1 (quality and efficient), where Codex ends with four technical roles. Architect and Debugger
+  // were placed on Codex by the strict model cap repair and Tester is Codex's fourth technical seat in assignment order; none carried the trace
+  // because the greedy pass writes it only for the seat it seats beyond the target. The composition search and the band preference did not
+  // run in any golden scenario (no seat is left incomplete), so no seat moved.
+  // D3 repin (Owner decision of 2026-12-07, ratified as D3, commit 0307825f5): modelRoleCompatibility returns frontier_labor for cohort-frontier models on labor roles.
+  // Seat by seat, scenarios 0-3, quality and efficient lists: only the FALLBACK of Explorer (scenarios 0 and 3), Builder, Debugger (fix) and Test Runner (scenarios 0, 1
+  // and 3; scenario 2 seats no Test Runner fallback) moves from claude-opus-5-5 to claude-sonnet-5-5, and claude-opus-5-5 leaves those seats' evaluated pools. Every primary
+  // and every strategy seat (qualityTeam, efficientTeam, projectTeam, phase plan teams) is unchanged. The remaining leaf diffs are the additive signalSources (S15, c61d89bb1)
+  // and capIdentity, plus the reasons, retention and corroboration values that follow from the fallback change.
   const golden = JSON.parse(readFileSync(new URL("./fixtures/role-registry-golden.json", import.meta.url)));
   assert.deepEqual(snapshot(renamedGolden(golden.inputs)), renamedGolden(golden.expected));
 });

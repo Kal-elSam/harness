@@ -32,6 +32,11 @@ function innerArgs(launch) {
 for (const [name, permissions] of Object.entries(modes)) {
   for (const model of [undefined, "haiku"]) {
     test(`claude ${name} launch (${model ? "with" : "without"} --model) passes --verbose exactly once right after stream-json`, () => {
+      // Slice 1: a launch without an explicit model would inherit the host default model, so billing refuses it before any argv exists.
+      if (!model) {
+        assert.throws(() => buildClaudeLaunch({ task: TASK, cwd: REAL_CWD, model, permissions }), /blocked by billing \(unknown\)/);
+        return;
+      }
       const launch = buildClaudeLaunch({ task: TASK, cwd: REAL_CWD, model, permissions });
       const args = innerArgs(launch);
       assert.equal(args.filter((a) => a === "--verbose").length, 1);
@@ -75,7 +80,7 @@ async function runWithStub(lines, exitCode) {
     return child;
   };
   const { runId, completion } = await startRun({
-    homeDir, agentId: "claude", task: TASK, cwd: homeDir, captureTranscript: true,
+    homeDir, agentId: "claude", task: TASK, cwd: homeDir, model: "haiku", captureTranscript: true,
     resolveAdapterImpl: () => ({ ...claude, preflight: async () => ({ ok: true }) }),
     spawnImpl
   });

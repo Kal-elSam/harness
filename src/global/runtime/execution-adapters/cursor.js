@@ -1,5 +1,6 @@
 import { createExecutionAdapter, parseNdjsonLine, buildPermissionsArgs } from "./create-execution-adapter.js";
 import { isExecutableAvailable } from "../../cli-probe.js";
+import { assertProviderEnv, buildProviderEnv } from "../provider-env.js";
 
 const EXECUTABLE = "cursor-agent";
 
@@ -31,7 +32,7 @@ function checkCursorAvailability() {
   };
 }
 
-function buildCursorLaunch({ task, cwd, model, permissions = [] }) {
+function buildCursorLaunch({ task, cwd, model, permissions = [], env = process.env }) {
   const args = [
     "-p",
     "--output-format",
@@ -48,7 +49,10 @@ function buildCursorLaunch({ task, cwd, model, permissions = [] }) {
     command: EXECUTABLE,
     args,
     cwd,
-    env: process.env
+    // CURSOR_API_KEY / CURSOR_API_ENDPOINT are disabled by default (billing mode unverified): they pass only with an explicit
+    // authorization for cursor/exec (provider-env.js), which this call site does not give. The cursor-agent login session (HOME/XDG)
+    // is untouched.
+    env: assertProviderEnv({ provider: "cursor", kind: "exec", env: buildProviderEnv({ provider: "cursor", kind: "exec", sourceEnv: env }) })
   };
 }
 

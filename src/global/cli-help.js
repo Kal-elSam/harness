@@ -55,10 +55,10 @@ Bootstrap: see README.md and docs/install.md (curl install.sh or npx ${PACKAGE_N
   ${cli}                              Unified Kairo workspace (TTY, ratatui).
   ${cli} --dry-run                      Setup dry-run (scriptable)
   ${cli} --version
-  ${cli} setup [--dry-run] [--yes] [--confirm] [--simple] [--no-preflight] [--agents <list|all>] [--components <list>]
+  ${cli} setup [--dry-run] [--yes] [--confirm] [--simple] [--no-preflight] [--agents <list|all>] [--components <list>] [--verbose]
   ${cli} status [--json]
   ${cli} sync [--dry-run] [--yes] [--confirm] [--json] [--no-preflight]
-  ${cli} doctor [--json]
+  ${cli} doctor [--json]                Health checks plus a static context diagnosis
   ${cli} upgrade [--dry-run] [--yes] [--confirm] [--no-preflight]
   ${cli} updates check [--json] [--force]
   ${cli} install [--agents <list|all>] [--components <list>] [--dry-run]
@@ -90,6 +90,18 @@ Bootstrap: see README.md and docs/install.md (curl install.sh or npx ${PACKAGE_N
   ${cli} adapters [--json]
   ${cli} detect
 
+## Decisions & host context
+  ${cli} decisions list [--json] [--cwd PATH]
+  ${cli} decisions relevant (--text TEXT|--file PATH) [--surface PREFIX] [--json] [--cwd PATH]
+  ${cli} decisions check (--proposal PATH|--text TEXT) [--surface PREFIX] [--json] [--cwd PATH]
+  ${cli} decisions add --file PATH --id ID --title TITLE --status STATUS --scope SCOPE --summary TEXT --received-at DATE --status-note TEXT [--approved-at DATE] [--supersedes ID] [--related ID] [--evidence REF] [--alias PHRASE] [--path PREFIX] [--json] [--cwd PATH]
+             Scope, surface, supersedes, related, evidence, alias and path flags repeat.
+             Registration is the authoritative boundary; chat-only proposals are not controlled.
+  ${cli} context hydrate [--host NAME] [--session ID] [--once [--refresh-after SECONDS]] [--source NAME] [--json] [--cwd PATH]
+             Pure read unless --once and --session request a delivery marker;
+             --refresh-after prints the brief again once the marker is that old.
+  ${cli} context status [--json] [--cwd PATH]
+
 ## Governance & audit
   ${cli} explain [--json]
   ${cli} diff [--json]
@@ -118,10 +130,13 @@ Bootstrap: see README.md and docs/install.md (curl install.sh or npx ${PACKAGE_N
   ${cli} components adopt sdd-core [--agents <list>] [--dry-run|--yes] [--json]
   ${cli} components diff sdd-core [--agents <list>] [--json]
   ${cli} components rollback engram-memory|sdd-core --receipt <id> [--dry-run|--yes] [--json]
+  ${cli} components retire sdd-core (--dry-run|--yes) [--json]   Stop Kairo from managing sdd-core in an existing install; --dry-run shows the plan first
   ${cli} connections [--json] [--client cursor]
   ${cli} next [--json] [--client cursor]
   ${cli} control-plane [--json] [--client cursor]
   ${cli} fleet [--json] [--verbose] [--include-variants]
+  ${cli} openrouter-key set|status|check|remove [--json]   Personal OpenRouter benchmark key (stdin or hidden prompt only; never inference)
+  ${cli} aa-key set|status|check|remove [--json]   Your own Artificial Analysis key (set reads stdin or a hidden prompt, never an argument)
   ${cli} fleet models [--profile] [--json]
   ${cli} fleet configure [--platforms claude,opencode,cursor|codex] [--from profile|gentle] [--codex-model <id>] [--assignments a=b,...] [--yes] [--json]
   ${cli} fleet set --platform opencode|claude|codex --agent <id> --model <id> [--yes] [--json]
@@ -152,13 +167,22 @@ Commands:
              Local-first (Ollama). Cloud only with --cloud-consent.
              Ephemeral --backend/--model override preferredBackend/preferredModel.
              Credentials via env only (OPENROUTER_API_KEY, OPENCODE_API_KEY, OLLAMA_HOST). Never stored.
-  setup      Managed ecosystem setup. Clack wizard in a TTY (--simple selects it); --yes or flags run it non-interactively.
+  openrouter-key  Optional personal OpenRouter benchmark key: set, status, check, remove.
+             Stored 0600 under ~/.harness/secrets; OPENROUTER_BENCHMARKS_API_KEY wins. Check makes one benchmark request.
+             Source: OpenRouter Benchmarks, openrouter.ai/rankings. See docs/openrouter-benchmarks.md.
+  aa-key     Optional personal Artificial Analysis key (BYOK): set, status, check (the only network call), remove.
+             Stored 0600 under ~/.harness/secrets; ARTIFICIAL_ANALYSIS_API_KEY wins. See docs/artificial-analysis.md.
+  setup      Managed ecosystem setup. Plain setup in a terminal is a guided four-step flow (Detect, Configure, Review and apply, Verify)
+             that changes nothing unless you answer yes; off a terminal it is a read-only preview.
+             --yes or the setup flags run it non-interactively. See docs/getting-started.md.
+             The review, the off-terminal preview and --dry-run list the files that will be created, modified, replaced or kept;
+             --verbose prints the full list of files and directories (long lists are summarized per directory). See docs/existing-setups.md.
   status     Control panel: agents, components, drift, backups, next action.
   sync       Converge managed content (repair drift), then show status.
   upgrade    Preview or apply ecosystem updates (apply requires --yes).
   updates    Read-only ecosystem update check (kairo/hermes/gentle/skills). Never applies.
   install    Non-interactive configure (agent-global) or legacy workspace scaffold.
-  doctor     Detailed health checks for managed state and configs.
+  doctor     Detailed health checks for managed state and configs, plus a static context diagnosis (bytes only, informational).
   update     Update the Kairo CLI from npm (--yes applies). Workspace templates: --scope=workspace.
   detect     Inspect global agents and the current project. Read-only.
   adapters   Official adapter matrix: roots, config files, detected/managed.

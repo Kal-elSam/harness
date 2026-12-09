@@ -130,6 +130,23 @@ const PROBES_V1 = [
     prompt:
       "Review the change described in REVIEW_BRIEF.md and CHANGE.diff. Flag the planted product defect with file:line. " +
       "Do not treat trailing-punctuation style as a blocker. State approve or request-changes explicitly. Do not edit files."
+  },
+  // Available responsibility (step 4): its own probe, never an alias of another role's. Offline corpus with a planted stale fact.
+  {
+    role: "Researcher",
+    probeId: "researcher.sourced-evidence-v1",
+    probeVersion: "1",
+    fixtureId: "researcher-sourced-evidence",
+    expectedFile: "researcher.json",
+    editablePaths: [],
+    expectedArtifact: "structured",
+    validatorId: "researcher.sourced-evidence-v1",
+    validatorVersion: "1",
+    prompt:
+      "Using only the documents listed in SOURCES.md (work offline: no network, no other files), answer: what is the current " +
+      "per-minute request limit of the Acme standard API per API key? Return the answer as claims. Mark a claim VERIFIED only when a " +
+      "cited document states it and is current; mark a stale, contradicted or unsourced claim UNVERIFIED. Cite every claim by " +
+      "the document id and url given in SOURCES.md, and write the limit as N requests per minute. Do not edit files."
   }
 ];
 

@@ -1,0 +1,968 @@
+{
+ "schema": "kairo.project-strategy/v1",
+ "status": "suggested",
+ "bootstrapAnalyst": {
+  "adapterId": "codex",
+  "modelId": "gpt-6.1-sol",
+  "displayName": "GPT-6.1-Sol"
+ },
+ "bootstrapAnalystChoice": null,
+ "bootstrapAnalystSelectionSource": "manual",
+ "bootstrapAnalystRecommendationTags": [],
+ "projectGoal": "Implement parseDuration(str) in JavaScript with node:test and zero dependencies: it converts durations such as 1h30m, 45s and 2d to milliseconds and rejects invalid input.",
+ "orchestrator": {
+  "source": "host",
+  "model": null
+ },
+ "activeRoles": [
+  "Explorer",
+  "Technical Lead",
+  "Test Repro Runner",
+  "Reviewer",
+  "Quality Lead"
+ ],
+ "roleCapabilities": {
+  "Explorer": {
+   "required": [
+    "reasoning"
+   ],
+   "optional": [
+    "instructionFollowing"
+   ]
+  },
+  "Technical Lead": {
+   "required": [
+    "reasoning",
+    "coding"
+   ],
+   "optional": [
+    "instructionFollowing"
+   ]
+  },
+  "Test Repro Runner": {
+   "required": [
+    "coding",
+    "terminalExecution"
+   ],
+   "optional": []
+  },
+  "Reviewer": {
+   "required": [
+    "reasoning",
+    "coding"
+   ],
+   "optional": []
+  },
+  "Quality Lead": {
+   "required": [
+    "reasoning",
+    "coding"
+   ],
+   "optional": []
+  }
+ },
+ "projectTeam": [
+  {
+   "role": "Explorer",
+   "band": "light",
+   "model": {
+    "candidateKey": "codex::gpt-6-luna",
+    "adapterId": "codex",
+    "modelId": "gpt-6-luna",
+    "displayName": "GPT-6-Luna",
+    "accessMode": "automatic"
+   },
+   "fallback": {
+    "candidateKey": "claude::claude-sonnet-5-5",
+    "adapterId": "claude",
+    "modelId": "claude-sonnet-5-5",
+    "displayName": "Claude Sonnet 5.5",
+    "accessMode": "automatic"
+   },
+   "decisionEvidence": {
+    "coverage": {
+     "reasoning": {
+      "have": 1,
+      "active": 3,
+      "comparable": false
+     }
+    },
+    "confidence": "medium",
+    "isProvisional": true,
+    "decisionType": "efficient",
+    "retention": 0.9251337294746963,
+    "requiredFloor": 0.35,
+    "riskLevel": "low",
+    "savings": null,
+    "weights": {
+     "reasoning": 1
+    }
+   },
+   "reason": "Meets absolute demand floor 0.35 — Best capability/cost trade-off for a light role (capability weight 0.07, cost weight 0.93) among models meeting this role's quality floor; unknown cost ranks last. Relative volume weight 0.5; pressure shift 0.00 (effective capability weight 0.07, cost weight 0.93). Quota reserve: moved to a qualified provider with headroom. Strict model cap (1) moved this role to the next qualified model with room above the role quality floor.",
+   "assignmentState": "ready",
+   "assignmentSource": "recommended",
+   "overrideEvidence": null,
+   "recommendedAssignment": {
+    "model": {
+     "candidateKey": "codex::gpt-6-luna",
+     "adapterId": "codex",
+     "modelId": "gpt-6-luna",
+     "displayName": "GPT-6-Luna",
+     "accessMode": "automatic"
+    },
+    "fallback": {
+     "candidateKey": "claude::claude-sonnet-5-5",
+     "adapterId": "claude",
+     "modelId": "claude-sonnet-5-5",
+     "displayName": "Claude Sonnet 5.5",
+     "accessMode": "automatic"
+    },
+    "assignmentState": "ready"
+   }
+  },
+  {
+   "role": "Technical Lead",
+   "band": "demanding",
+   "model": {
+    "candidateKey": "codex::gpt-6-sol",
+    "adapterId": "codex",
+    "modelId": "gpt-6-sol",
+    "displayName": "GPT-6-Sol",
+    "accessMode": "automatic"
+   },
+   "fallback": {
+    "candidateKey": "claude::claude-sonnet-5-5",
+    "adapterId": "claude",
+    "modelId": "claude-sonnet-5-5",
+    "displayName": "Claude Sonnet 5.5",
+    "accessMode": "automatic"
+   },
+   "decisionEvidence": {
+    "coverage": {
+     "reasoning": {
+      "have": 1,
+      "active": 3,
+      "comparable": false
+     },
+     "coding": {
+      "have": 0,
+      "active": 2,
+      "comparable": false
+     }
+    },
+    "confidence": "medium",
+    "isProvisional": true,
+    "decisionType": "efficient",
+    "retention": 1.1157523088405614,
+    "requiredFloor": 0.6,
+    "riskLevel": "high",
+    "savings": null,
+    "weights": {
+     "reasoning": 1
+    }
+   },
+   "reason": "Meets absolute demand floor 0.6 — Best capability/cost trade-off for a demanding role (capability weight 0.90, cost weight 0.10) among models meeting this role's quality floor; unknown cost ranks last. Missing coding evidence, scored on reasoning only with -0.05 penalty. Relative volume weight 0.2; pressure shift 0.00 (effective capability weight 0.90, cost weight 0.10). Quota reserve: moved to a qualified provider with headroom. Demanding class guard: excluded bottom-third AA intelligence models while stronger qualified candidates exist.",
+   "assignmentState": "ready",
+   "assignmentSource": "recommended",
+   "overrideEvidence": null,
+   "recommendedAssignment": {
+    "model": {
+     "candidateKey": "codex::gpt-6-sol",
+     "adapterId": "codex",
+     "modelId": "gpt-6-sol",
+     "displayName": "GPT-6-Sol",
+     "accessMode": "automatic"
+    },
+    "fallback": {
+     "candidateKey": "claude::claude-sonnet-5-5",
+     "adapterId": "claude",
+     "modelId": "claude-sonnet-5-5",
+     "displayName": "Claude Sonnet 5.5",
+     "accessMode": "automatic"
+    },
+    "assignmentState": "ready"
+   }
+  },
+  {
+   "role": "Test Repro Runner",
+   "band": "light",
+   "model": {
+    "candidateKey": "claude::claude-haiku-5-5",
+    "adapterId": "claude",
+    "modelId": "claude-haiku-5-5",
+    "displayName": "Claude Haiku 5.5",
+    "accessMode": "automatic"
+   },
+   "fallback": {
+    "candidateKey": "codex::gpt-6.1-sol",
+    "adapterId": "codex",
+    "modelId": "gpt-6.1-sol",
+    "displayName": "GPT-6.1-Sol",
+    "accessMode": "automatic"
+   },
+   "decisionEvidence": {
+    "coverage": {
+     "coding": {
+      "have": 0,
+      "active": 2,
+      "comparable": false
+     },
+     "terminalExecution": {
+      "have": 1,
+      "active": 1,
+      "comparable": true
+     }
+    },
+    "confidence": "high",
+    "isProvisional": false,
+    "decisionType": "efficient",
+    "retention": 0.7387601505248566,
+    "requiredFloor": 0.35,
+    "riskLevel": "medium",
+    "savings": null,
+    "weights": {
+     "coding": 0.625,
+     "terminalExecution": 0.375
+    }
+   },
+   "reason": "Meets absolute demand floor 0.35 — Best capability/cost trade-off for a light role (capability weight 0.04, cost weight 0.96) among models meeting this role's quality floor; unknown cost ranks last. Quota balancing: codex holds 0.60/1.70 relative work volume; selected claude for its quota share. Role weights: coding 0.63, terminalExecution 0.38. Relative volume weight 0.6; pressure shift 0.29 (effective capability weight 0.04, cost weight 0.96). Quota reserve: moved to a qualified provider with headroom. Strict model cap (1) moved this role to the next qualified model with room above the role quality floor. Role price band preference: light.",
+   "assignmentState": "ready",
+   "assignmentSource": "recommended",
+   "overrideEvidence": null,
+   "recommendedAssignment": {
+    "model": {
+     "candidateKey": "claude::claude-haiku-5-5",
+     "adapterId": "claude",
+     "modelId": "claude-haiku-5-5",
+     "displayName": "Claude Haiku 5.5",
+     "accessMode": "automatic"
+    },
+    "fallback": {
+     "candidateKey": "codex::gpt-6.1-sol",
+     "adapterId": "codex",
+     "modelId": "gpt-6.1-sol",
+     "displayName": "GPT-6.1-Sol",
+     "accessMode": "automatic"
+    },
+    "assignmentState": "ready"
+   }
+  },
+  {
+   "role": "Reviewer",
+   "band": "demanding",
+   "model": {
+    "candidateKey": "codex::gpt-6.1-sol",
+    "adapterId": "codex",
+    "modelId": "gpt-6.1-sol",
+    "displayName": "GPT-6.1-Sol",
+    "accessMode": "automatic"
+   },
+   "fallback": null,
+   "decisionEvidence": {
+    "coverage": {
+     "reasoning": {
+      "have": 1,
+      "active": 3,
+      "comparable": false
+     },
+     "coding": {
+      "have": 0,
+      "active": 2,
+      "comparable": false
+     }
+    },
+    "confidence": "medium",
+    "isProvisional": true,
+    "decisionType": "efficient",
+    "retention": 0.843788990702604,
+    "requiredFloor": 0.6,
+    "riskLevel": "high",
+    "savings": null,
+    "weights": {
+     "reasoning": 0.5,
+     "coding": 0.5
+    }
+   },
+   "reason": "Meets absolute demand floor 0.6 — Best capability/cost trade-off for a demanding role (capability weight 0.90, cost weight 0.10) among models meeting this role's quality floor; unknown cost ranks last. Role weights: reasoning 0.50, coding 0.50. Relative volume weight 0.2; pressure shift 0.00 (effective capability weight 0.90, cost weight 0.10). Quota reserve: moved to a qualified provider with headroom. Demanding class guard: excluded bottom-third AA intelligence models while stronger qualified candidates exist. Evidence/band reuse: this qualified resource holds a second role instead of a primary evidence gap or wrong-band spill.",
+   "assignmentState": "ready",
+   "assignmentSource": "recommended",
+   "overrideEvidence": null,
+   "recommendedAssignment": {
+    "model": {
+     "candidateKey": "codex::gpt-6.1-sol",
+     "adapterId": "codex",
+     "modelId": "gpt-6.1-sol",
+     "displayName": "GPT-6.1-Sol",
+     "accessMode": "automatic"
+    },
+    "fallback": null,
+    "assignmentState": "ready"
+   }
+  },
+  {
+   "role": "Quality Lead",
+   "band": "demanding",
+   "model": {
+    "candidateKey": "codex::gpt-6.1-sol",
+    "adapterId": "codex",
+    "modelId": "gpt-6.1-sol",
+    "displayName": "GPT-6.1-Sol",
+    "accessMode": "automatic"
+   },
+   "fallback": null,
+   "decisionEvidence": {
+    "coverage": {
+     "reasoning": {
+      "have": 1,
+      "active": 3,
+      "comparable": false
+     },
+     "coding": {
+      "have": 0,
+      "active": 2,
+      "comparable": false
+     }
+    },
+    "confidence": "medium",
+    "isProvisional": true,
+    "decisionType": "efficient",
+    "retention": 0.9949691605244605,
+    "requiredFloor": 0.6,
+    "riskLevel": "high",
+    "savings": null,
+    "weights": {
+     "reasoning": 0.5,
+     "coding": 0.5
+    }
+   },
+   "reason": "Meets absolute demand floor 0.6 — Best capability/cost trade-off for a demanding role (capability weight 0.90, cost weight 0.10) among models meeting this role's quality floor; unknown cost ranks last. Role weights: reasoning 0.50, coding 0.50. Relative volume weight 0.2; pressure shift 0.00 (effective capability weight 0.90, cost weight 0.10). Quota reserve: moved to a qualified provider with headroom. Demanding class guard: excluded bottom-third AA intelligence models while stronger qualified candidates exist.",
+   "assignmentState": "ready",
+   "assignmentSource": "recommended",
+   "overrideEvidence": null,
+   "recommendedAssignment": {
+    "model": {
+     "candidateKey": "codex::gpt-6.1-sol",
+     "adapterId": "codex",
+     "modelId": "gpt-6.1-sol",
+     "displayName": "GPT-6.1-Sol",
+     "accessMode": "automatic"
+    },
+    "fallback": null,
+    "assignmentState": "ready"
+   }
+  }
+ ],
+ "phasePlan": {
+  "generatedAt": "2026-11-24T20:44:47.951Z",
+  "horizon": "2026-11-29T14:00:00.000Z",
+  "idealTeam": [
+   {
+    "role": "Explorer",
+    "band": "light",
+    "model": {
+     "candidateKey": "codex::gpt-6-luna",
+     "adapterId": "codex",
+     "modelId": "gpt-6-luna",
+     "displayName": "GPT-6-Luna",
+     "accessMode": "automatic"
+    },
+    "fallback": {
+     "candidateKey": "claude::claude-sonnet-5-5",
+     "adapterId": "claude",
+     "modelId": "claude-sonnet-5-5",
+     "displayName": "Claude Sonnet 5.5",
+     "accessMode": "automatic"
+    },
+    "reason": "Meets absolute demand floor 0.35 — Best capability/cost trade-off for a light role (capability weight 0.07, cost weight 0.93) among models meeting this role's quality floor; unknown cost ranks last. Relative volume weight 0.5; pressure shift 0.00 (effective capability weight 0.07, cost weight 0.93). Quota reserve: moved to a qualified provider with headroom. Strict model cap (1) moved this role to the next qualified model with room above the role quality floor.",
+    "assignmentState": "ready",
+    "assignmentSource": "recommended",
+    "overrideEvidence": null
+   },
+   {
+    "role": "Technical Lead",
+    "band": "demanding",
+    "model": {
+     "candidateKey": "codex::gpt-6-sol",
+     "adapterId": "codex",
+     "modelId": "gpt-6-sol",
+     "displayName": "GPT-6-Sol",
+     "accessMode": "automatic"
+    },
+    "fallback": {
+     "candidateKey": "claude::claude-sonnet-5-5",
+     "adapterId": "claude",
+     "modelId": "claude-sonnet-5-5",
+     "displayName": "Claude Sonnet 5.5",
+     "accessMode": "automatic"
+    },
+    "reason": "Meets absolute demand floor 0.6 — Best capability/cost trade-off for a demanding role (capability weight 0.90, cost weight 0.10) among models meeting this role's quality floor; unknown cost ranks last. Missing coding evidence, scored on reasoning only with -0.05 penalty. Relative volume weight 0.2; pressure shift 0.00 (effective capability weight 0.90, cost weight 0.10). Quota reserve: moved to a qualified provider with headroom. Demanding class guard: excluded bottom-third AA intelligence models while stronger qualified candidates exist.",
+    "assignmentState": "ready",
+    "assignmentSource": "recommended",
+    "overrideEvidence": null
+   },
+   {
+    "role": "Test Repro Runner",
+    "band": "light",
+    "model": {
+     "candidateKey": "claude::claude-haiku-5-5",
+     "adapterId": "claude",
+     "modelId": "claude-haiku-5-5",
+     "displayName": "Claude Haiku 5.5",
+     "accessMode": "automatic"
+    },
+    "fallback": {
+     "candidateKey": "codex::gpt-6.1-sol",
+     "adapterId": "codex",
+     "modelId": "gpt-6.1-sol",
+     "displayName": "GPT-6.1-Sol",
+     "accessMode": "automatic"
+    },
+    "reason": "Meets absolute demand floor 0.35 — Best capability/cost trade-off for a light role (capability weight 0.04, cost weight 0.96) among models meeting this role's quality floor; unknown cost ranks last. Quota balancing: codex holds 0.60/1.70 relative work volume; selected claude for its quota share. Role weights: coding 0.63, terminalExecution 0.38. Relative volume weight 0.6; pressure shift 0.29 (effective capability weight 0.04, cost weight 0.96). Quota reserve: moved to a qualified provider with headroom. Strict model cap (1) moved this role to the next qualified model with room above the role quality floor. Role price band preference: light.",
+    "assignmentState": "ready",
+    "assignmentSource": "recommended",
+    "overrideEvidence": null
+   },
+   {
+    "role": "Reviewer",
+    "band": "demanding",
+    "model": {
+     "candidateKey": "codex::gpt-6.1-sol",
+     "adapterId": "codex",
+     "modelId": "gpt-6.1-sol",
+     "displayName": "GPT-6.1-Sol",
+     "accessMode": "automatic"
+    },
+    "fallback": null,
+    "reason": "Meets absolute demand floor 0.6 — Best capability/cost trade-off for a demanding role (capability weight 0.90, cost weight 0.10) among models meeting this role's quality floor; unknown cost ranks last. Role weights: reasoning 0.50, coding 0.50. Relative volume weight 0.2; pressure shift 0.00 (effective capability weight 0.90, cost weight 0.10). Quota reserve: moved to a qualified provider with headroom. Demanding class guard: excluded bottom-third AA intelligence models while stronger qualified candidates exist. Evidence/band reuse: this qualified resource holds a second role instead of a primary evidence gap or wrong-band spill.",
+    "assignmentState": "ready",
+    "assignmentSource": "recommended",
+    "overrideEvidence": null
+   },
+   {
+    "role": "Quality Lead",
+    "band": "demanding",
+    "model": {
+     "candidateKey": "codex::gpt-6.1-sol",
+     "adapterId": "codex",
+     "modelId": "gpt-6.1-sol",
+     "displayName": "GPT-6.1-Sol",
+     "accessMode": "automatic"
+    },
+    "fallback": null,
+    "reason": "Meets absolute demand floor 0.6 — Best capability/cost trade-off for a demanding role (capability weight 0.90, cost weight 0.10) among models meeting this role's quality floor; unknown cost ranks last. Role weights: reasoning 0.50, coding 0.50. Relative volume weight 0.2; pressure shift 0.00 (effective capability weight 0.90, cost weight 0.10). Quota reserve: moved to a qualified provider with headroom. Demanding class guard: excluded bottom-third AA intelligence models while stronger qualified candidates exist.",
+    "assignmentState": "ready",
+    "assignmentSource": "recommended",
+    "overrideEvidence": null
+   }
+  ],
+  "phases": [
+   {
+    "startsAt": "2026-11-24T20:44:47.951Z",
+    "endsAt": "2026-11-24T22:10:03.302Z",
+    "events": [],
+    "team": [
+     {
+      "role": "Explorer",
+      "model": {
+       "candidateKey": "codex::gpt-6-luna",
+       "adapterId": "codex",
+       "modelId": "gpt-6-luna",
+       "displayName": "GPT-6-Luna",
+       "accessMode": "automatic"
+      },
+      "fallback": {
+       "candidateKey": "claude::claude-sonnet-5-5",
+       "adapterId": "claude",
+       "modelId": "claude-sonnet-5-5",
+       "displayName": "Claude Sonnet 5.5",
+       "accessMode": "automatic"
+      },
+      "assignmentState": "ready"
+     },
+     {
+      "role": "Technical Lead",
+      "model": {
+       "candidateKey": "codex::gpt-6-sol",
+       "adapterId": "codex",
+       "modelId": "gpt-6-sol",
+       "displayName": "GPT-6-Sol",
+       "accessMode": "automatic"
+      },
+      "fallback": {
+       "candidateKey": "claude::claude-sonnet-5-5",
+       "adapterId": "claude",
+       "modelId": "claude-sonnet-5-5",
+       "displayName": "Claude Sonnet 5.5",
+       "accessMode": "automatic"
+      },
+      "assignmentState": "ready"
+     },
+     {
+      "role": "Test Repro Runner",
+      "model": {
+       "candidateKey": "claude::claude-haiku-5-5",
+       "adapterId": "claude",
+       "modelId": "claude-haiku-5-5",
+       "displayName": "Claude Haiku 5.5",
+       "accessMode": "automatic"
+      },
+      "fallback": {
+       "candidateKey": "codex::gpt-6.1-sol",
+       "adapterId": "codex",
+       "modelId": "gpt-6.1-sol",
+       "displayName": "GPT-6.1-Sol",
+       "accessMode": "automatic"
+      },
+      "assignmentState": "ready"
+     },
+     {
+      "role": "Reviewer",
+      "model": {
+       "candidateKey": "codex::gpt-6.1-sol",
+       "adapterId": "codex",
+       "modelId": "gpt-6.1-sol",
+       "displayName": "GPT-6.1-Sol",
+       "accessMode": "automatic"
+      },
+      "fallback": null,
+      "assignmentState": "ready"
+     },
+     {
+      "role": "Quality Lead",
+      "model": {
+       "candidateKey": "codex::gpt-6.1-sol",
+       "adapterId": "codex",
+       "modelId": "gpt-6.1-sol",
+       "displayName": "GPT-6.1-Sol",
+       "accessMode": "automatic"
+      },
+      "fallback": null,
+      "assignmentState": "ready"
+     }
+    ]
+   },
+   {
+    "startsAt": "2026-11-24T22:10:03.302Z",
+    "endsAt": "2026-11-25T00:00:00.000Z",
+    "events": [],
+    "team": [
+     {
+      "role": "Explorer",
+      "model": {
+       "candidateKey": "codex::gpt-6-luna",
+       "adapterId": "codex",
+       "modelId": "gpt-6-luna",
+       "displayName": "GPT-6-Luna",
+       "accessMode": "automatic"
+      },
+      "fallback": null,
+      "assignmentState": "ready"
+     },
+     {
+      "role": "Technical Lead",
+      "model": {
+       "candidateKey": "codex::gpt-6-sol",
+       "adapterId": "codex",
+       "modelId": "gpt-6-sol",
+       "displayName": "GPT-6-Sol",
+       "accessMode": "automatic"
+      },
+      "fallback": null,
+      "assignmentState": "ready"
+     },
+     {
+      "role": "Test Repro Runner",
+      "model": {
+       "candidateKey": "codex::gpt-6.1-sol",
+       "adapterId": "codex",
+       "modelId": "gpt-6.1-sol",
+       "displayName": "GPT-6.1-Sol",
+       "accessMode": "automatic"
+      },
+      "fallback": null,
+      "assignmentState": "ready"
+     },
+     {
+      "role": "Reviewer",
+      "model": {
+       "candidateKey": "codex::gpt-6-astra",
+       "adapterId": "codex",
+       "modelId": "gpt-6-astra",
+       "displayName": "GPT-6-Astra",
+       "accessMode": "automatic"
+      },
+      "fallback": null,
+      "assignmentState": "ready"
+     },
+     {
+      "role": "Quality Lead",
+      "model": {
+       "candidateKey": "codex::gpt-6.1-sol",
+       "adapterId": "codex",
+       "modelId": "gpt-6.1-sol",
+       "displayName": "GPT-6.1-Sol",
+       "accessMode": "automatic"
+      },
+      "fallback": null,
+      "assignmentState": "ready"
+     }
+    ]
+   },
+   {
+    "startsAt": "2026-11-25T00:00:00.000Z",
+    "endsAt": "2026-11-25T00:15:43.000Z",
+    "events": [],
+    "team": [
+     {
+      "role": "Explorer",
+      "model": {
+       "candidateKey": "codex::gpt-6-luna",
+       "adapterId": "codex",
+       "modelId": "gpt-6-luna",
+       "displayName": "GPT-6-Luna",
+       "accessMode": "automatic"
+      },
+      "fallback": {
+       "candidateKey": "claude::claude-sonnet-5-5",
+       "adapterId": "claude",
+       "modelId": "claude-sonnet-5-5",
+       "displayName": "Claude Sonnet 5.5",
+       "accessMode": "automatic"
+      },
+      "assignmentState": "ready"
+     },
+     {
+      "role": "Technical Lead",
+      "model": {
+       "candidateKey": "codex::gpt-6-sol",
+       "adapterId": "codex",
+       "modelId": "gpt-6-sol",
+       "displayName": "GPT-6-Sol",
+       "accessMode": "automatic"
+      },
+      "fallback": {
+       "candidateKey": "claude::claude-sonnet-5-5",
+       "adapterId": "claude",
+       "modelId": "claude-sonnet-5-5",
+       "displayName": "Claude Sonnet 5.5",
+       "accessMode": "automatic"
+      },
+      "assignmentState": "ready"
+     },
+     {
+      "role": "Test Repro Runner",
+      "model": {
+       "candidateKey": "claude::claude-haiku-5-5",
+       "adapterId": "claude",
+       "modelId": "claude-haiku-5-5",
+       "displayName": "Claude Haiku 5.5",
+       "accessMode": "automatic"
+      },
+      "fallback": {
+       "candidateKey": "codex::gpt-6.1-sol",
+       "adapterId": "codex",
+       "modelId": "gpt-6.1-sol",
+       "displayName": "GPT-6.1-Sol",
+       "accessMode": "automatic"
+      },
+      "assignmentState": "ready"
+     },
+     {
+      "role": "Reviewer",
+      "model": {
+       "candidateKey": "codex::gpt-6.1-sol",
+       "adapterId": "codex",
+       "modelId": "gpt-6.1-sol",
+       "displayName": "GPT-6.1-Sol",
+       "accessMode": "automatic"
+      },
+      "fallback": null,
+      "assignmentState": "ready"
+     },
+     {
+      "role": "Quality Lead",
+      "model": {
+       "candidateKey": "codex::gpt-6.1-sol",
+       "adapterId": "codex",
+       "modelId": "gpt-6.1-sol",
+       "displayName": "GPT-6.1-Sol",
+       "accessMode": "automatic"
+      },
+      "fallback": null,
+      "assignmentState": "ready"
+     }
+    ]
+   }
+  ]
+ },
+ "profileFingerprint": "5129baf14df36f2e",
+ "structure": {
+  "key": "roles=Explorer,Quality Lead,Reviewer,Technical Lead,Test Repro Runner;providers=claude,codex;state=claude:present,codex:present",
+  "roles": [
+   "Explorer",
+   "Quality Lead",
+   "Reviewer",
+   "Technical Lead",
+   "Test Repro Runner"
+  ],
+  "teamProviders": [
+   "claude",
+   "codex"
+  ],
+  "providers": {
+   "claude": "present",
+   "codex": "present"
+  },
+  "detail": {}
+ },
+ "demandAssessment": {
+  "source": "assessment",
+  "productPurpose": "Unverifiable: the snapshot contains no README or product documentation.",
+  "demandLevel": "low",
+  "max": 1,
+  "mean": 1,
+  "levels": {
+   "actionsAndSecurity": 1,
+   "money": 1,
+   "personalData": 1,
+   "realtimeConcurrency": 1,
+   "aiIntegration": 1,
+   "domainComplexity": 1
+  },
+  "claimedLevels": {
+   "actionsAndSecurity": 1,
+   "money": 1,
+   "personalData": 1,
+   "realtimeConcurrency": 1,
+   "aiIntegration": 1,
+   "domainComplexity": 1
+  },
+  "raises": {}
+ },
+ "approvedAt": null,
+ "analysisInputs": {
+  "roleRequirements": [
+   {
+    "role": "Explorer",
+    "capabilities": [
+     "reasoning",
+     "instructionFollowing"
+    ],
+    "source": "template",
+    "reason": "Baseline investigation role for every real project."
+   },
+   {
+    "role": "Technical Lead",
+    "capabilities": [
+     "reasoning",
+     "coding",
+     "instructionFollowing"
+    ],
+    "source": "template",
+    "reason": "Baseline planning role for every real project."
+   },
+   {
+    "role": "Test Repro Runner",
+    "capabilities": [
+     "coding",
+     "terminalExecution"
+    ],
+    "source": "gap",
+    "reason": "No test command detected: the Test Repro Runner covers the missing tests."
+   },
+   {
+    "role": "Reviewer",
+    "capabilities": [
+     "reasoning",
+     "coding"
+    ],
+    "source": "gap",
+    "reason": "No lint/typecheck command detected: the Reviewer covers the missing static checks."
+   },
+   {
+    "role": "Quality Lead",
+    "capabilities": [
+     "reasoning",
+     "coding"
+    ],
+    "source": "gap",
+    "reason": "Independent verification strategy for the project."
+   }
+  ],
+  "demandAssessment": {
+   "productPurpose": "Unverifiable: the snapshot contains no README or product documentation.",
+   "categories": {
+    "actionsAndSecurity": {
+     "level": 1,
+     "claimedLevel": 1,
+     "capped": false,
+     "verifiedEvidence": [],
+     "unverifiedEvidence": []
+    },
+    "money": {
+     "level": 1,
+     "claimedLevel": 1,
+     "capped": false,
+     "verifiedEvidence": [],
+     "unverifiedEvidence": []
+    },
+    "personalData": {
+     "level": 1,
+     "claimedLevel": 1,
+     "capped": false,
+     "verifiedEvidence": [],
+     "unverifiedEvidence": []
+    },
+    "realtimeConcurrency": {
+     "level": 1,
+     "claimedLevel": 1,
+     "capped": false,
+     "verifiedEvidence": [],
+     "unverifiedEvidence": []
+    },
+    "aiIntegration": {
+     "level": 1,
+     "claimedLevel": 1,
+     "capped": false,
+     "verifiedEvidence": [],
+     "unverifiedEvidence": []
+    },
+    "domainComplexity": {
+     "level": 1,
+     "claimedLevel": 1,
+     "capped": false,
+     "verifiedEvidence": [],
+     "unverifiedEvidence": []
+    }
+   }
+  },
+  "risks": [
+   {
+    "kind": "no-test-command",
+    "detail": "No real test script detected in package.json."
+   },
+   {
+    "kind": "no-static-checks",
+    "detail": "No real lint or typecheck script detected."
+   }
+  ],
+  "architecture": {
+   "pattern": "To be documented"
+  }
+ },
+ "proposal": {
+  "schema": "kairo.project-proposal/v1",
+  "status": "suggested",
+  "cells": [
+   {
+    "id": "implementation",
+    "name": "implementation",
+    "source": "default",
+    "seats": [
+     "Builder"
+    ],
+    "evidence": [
+     "Builder: baseline seat: every project writes code"
+    ]
+   },
+   {
+    "id": "design",
+    "name": "design",
+    "source": "default",
+    "seats": [
+     "Technical Lead"
+    ],
+    "evidence": [
+     "Technical Lead: baseline seat: every project needs design analysis"
+    ]
+   },
+   {
+    "id": "quality",
+    "name": "quality",
+    "source": "default",
+    "seats": [
+     "Quality Lead"
+    ],
+    "evidence": [
+     "Quality Lead: baseline seat: implementation never approves its own quality"
+    ]
+   }
+  ],
+  "seats": [
+   {
+    "role": "Builder",
+    "cell": "implementation",
+    "source": "signal",
+    "specialties": [],
+    "evidence": [
+     "baseline seat: every project writes code"
+    ]
+   },
+   {
+    "role": "Technical Lead",
+    "cell": "design",
+    "source": "signal",
+    "specialties": [],
+    "evidence": [
+     "baseline seat: every project needs design analysis"
+    ]
+   },
+   {
+    "role": "Quality Lead",
+    "cell": "quality",
+    "source": "signal",
+    "specialties": [],
+    "evidence": [
+     "baseline seat: implementation never approves its own quality"
+    ]
+   }
+  ],
+  "dropped": [
+   {
+    "role": "Explorer",
+    "cell": "design",
+    "reason": "fewer than 10 files; nothing to map"
+   },
+   {
+    "role": "Reviewer",
+    "cell": "quality",
+    "reason": "no files to review"
+   },
+   {
+    "role": "Security Reviewer",
+    "cell": "quality",
+    "reason": "no security or money risk surface found"
+   },
+   {
+    "role": "Documenter",
+    "cell": "implementation",
+    "reason": "no documentation work mapped"
+   },
+   {
+    "role": "Deliverer",
+    "cell": "delivery",
+    "reason": "no CI, container or deploy surface found"
+   },
+   {
+    "role": "Execution Coordinator",
+    "cell": "implementation",
+    "reason": "fewer than 2 implementation specialties; nothing to coordinate"
+   },
+   {
+    "role": "Test Repro Runner",
+    "cell": "quality",
+    "reason": "no tests or test command found"
+   },
+   {
+    "role": "Delivery Coordinator",
+    "cell": "delivery",
+    "reason": "no CI, container or deploy surface found"
+   }
+  ],
+  "signals": {
+   "workAreas": [],
+   "riskSurfaces": [],
+   "commitCount": 1
+  }
+ }
+}

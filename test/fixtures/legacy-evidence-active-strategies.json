@@ -1,0 +1,406 @@
+[
+ {
+  "id": "51aca7",
+  "approvedAt": "2026-11-16",
+  "seats": [
+   {
+    "role": "Technical Lead",
+    "adapterId": "claude",
+    "modelId": "claude-opus-5-5",
+    "assignmentSource": "recommended",
+    "evidenceStatus": "scored",
+    "capabilityAcknowledged": false,
+    "hasEvidenceGap": false,
+    "hasEmbeddedOwnedEvidence": false
+   },
+   {
+    "role": "Builder",
+    "adapterId": "claude",
+    "modelId": "claude-sonnet-5-5",
+    "assignmentSource": "override",
+    "evidenceStatus": "scored",
+    "capabilityAcknowledged": false,
+    "hasEvidenceGap": false,
+    "hasEmbeddedOwnedEvidence": false
+   },
+   {
+    "role": "Security Reviewer",
+    "adapterId": "codex",
+    "modelId": "gpt-6-astra",
+    "assignmentSource": "recommended",
+    "evidenceStatus": "scored",
+    "capabilityAcknowledged": false,
+    "hasEvidenceGap": false,
+    "hasEmbeddedOwnedEvidence": false
+   },
+   {
+    "role": "Quality Lead",
+    "adapterId": "codex",
+    "modelId": "gpt-6.1-sol",
+    "assignmentSource": "override",
+    "evidenceStatus": "scored",
+    "capabilityAcknowledged": false,
+    "hasEvidenceGap": false,
+    "hasEmbeddedOwnedEvidence": false
+   },
+   {
+    "role": "Deliverer",
+    "adapterId": "claude",
+    "modelId": "claude-haiku-5-5",
+    "assignmentSource": "override",
+    "evidenceStatus": "scored",
+    "capabilityAcknowledged": false,
+    "hasEvidenceGap": false,
+    "hasEmbeddedOwnedEvidence": false
+   },
+   {
+    "role": "Explorer",
+    "adapterId": "codex",
+    "modelId": "gpt-6-luna",
+    "assignmentSource": "recommended",
+    "evidenceStatus": "scored",
+    "capabilityAcknowledged": false,
+    "hasEvidenceGap": false,
+    "hasEmbeddedOwnedEvidence": false
+   },
+   {
+    "role": "Test Repro Runner",
+    "adapterId": "claude",
+    "modelId": "claude-haiku-5-5",
+    "assignmentSource": "override",
+    "evidenceStatus": "scored",
+    "capabilityAcknowledged": false,
+    "hasEvidenceGap": false,
+    "hasEmbeddedOwnedEvidence": false
+   },
+   {
+    "role": "Reviewer",
+    "adapterId": "codex",
+    "modelId": "gpt-6.1-sol",
+    "assignmentSource": "recommended",
+    "evidenceStatus": "scored",
+    "capabilityAcknowledged": false,
+    "hasEvidenceGap": false,
+    "hasEmbeddedOwnedEvidence": false
+   },
+   {
+    "role": "Documenter",
+    "adapterId": "claude",
+    "modelId": "claude-haiku-4-5-20251001",
+    "assignmentSource": "recommended",
+    "evidenceStatus": "partial",
+    "capabilityAcknowledged": false,
+    "hasEvidenceGap": true,
+    "hasEmbeddedOwnedEvidence": false
+   }
+  ]
+ },
+ {
+  "id": "dfd018",
+  "approvedAt": "2026-10-28",
+  "seats": [
+   {
+    "role": "Architect",
+    "adapterId": "codex",
+    "modelId": "gpt-6-astra",
+    "assignmentSource": "recommended",
+    "evidenceStatus": "scored",
+    "capabilityAcknowledged": false,
+    "hasEvidenceGap": false,
+    "hasEmbeddedOwnedEvidence": false
+   },
+   {
+    "role": "Backend Builder",
+    "adapterId": "claude",
+    "modelId": "claude-sonnet-5-5",
+    "assignmentSource": "recommended",
+    "evidenceStatus": "scored",
+    "capabilityAcknowledged": false,
+    "hasEvidenceGap": false,
+    "hasEmbeddedOwnedEvidence": false
+   },
+   {
+    "role": "Security Reviewer",
+    "adapterId": "codex",
+    "modelId": "gpt-6-astra",
+    "assignmentSource": "recommended",
+    "evidenceStatus": "scored",
+    "capabilityAcknowledged": false,
+    "hasEvidenceGap": false,
+    "hasEmbeddedOwnedEvidence": false
+   },
+   {
+    "role": "Tester",
+    "adapterId": "codex",
+    "modelId": "gpt-6-luna",
+    "assignmentSource": "recommended",
+    "evidenceStatus": "scored",
+    "capabilityAcknowledged": false,
+    "hasEvidenceGap": false,
+    "hasEmbeddedOwnedEvidence": false
+   },
+   {
+    "role": "Verifier",
+    "adapterId": "claude",
+    "modelId": "claude-haiku-5-5",
+    "assignmentSource": "recommended",
+    "evidenceStatus": "scored",
+    "capabilityAcknowledged": false,
+    "hasEvidenceGap": false,
+    "hasEmbeddedOwnedEvidence": false
+   },
+   {
+    "role": "Explorer",
+    "adapterId": "codex",
+    "modelId": "gpt-6-luna",
+    "assignmentSource": "recommended",
+    "evidenceStatus": "scored",
+    "capabilityAcknowledged": false,
+    "hasEvidenceGap": false,
+    "hasEmbeddedOwnedEvidence": false
+   },
+   {
+    "role": "Debugger",
+    "adapterId": "codex",
+    "modelId": "gpt-6-astra",
+    "assignmentSource": "recommended",
+    "evidenceStatus": "scored",
+    "capabilityAcknowledged": false,
+    "hasEvidenceGap": false,
+    "hasEmbeddedOwnedEvidence": false
+   },
+   {
+    "role": "Reviewer",
+    "adapterId": "codex",
+    "modelId": "gpt-6-astra",
+    "assignmentSource": "recommended",
+    "evidenceStatus": "scored",
+    "capabilityAcknowledged": false,
+    "hasEvidenceGap": false,
+    "hasEmbeddedOwnedEvidence": false
+   },
+   {
+    "role": "DevOps",
+    "adapterId": "codex",
+    "modelId": "gpt-6.1-terra",
+    "assignmentSource": "recommended",
+    "evidenceStatus": "scored",
+    "capabilityAcknowledged": false,
+    "hasEvidenceGap": false,
+    "hasEmbeddedOwnedEvidence": false
+   },
+   {
+    "role": "Documenter",
+    "adapterId": "codex",
+    "modelId": "gpt-6-luna",
+    "assignmentSource": "recommended",
+    "evidenceStatus": "scored",
+    "capabilityAcknowledged": false,
+    "hasEvidenceGap": false,
+    "hasEmbeddedOwnedEvidence": false
+   },
+   {
+    "role": "Deliverer",
+    "adapterId": "claude",
+    "modelId": "claude-haiku-5-5",
+    "assignmentSource": "recommended",
+    "evidenceStatus": "scored",
+    "capabilityAcknowledged": false,
+    "hasEvidenceGap": false,
+    "hasEmbeddedOwnedEvidence": false
+   },
+   {
+    "role": "Planner",
+    "adapterId": "claude",
+    "modelId": "claude-sonnet-5-5",
+    "assignmentSource": "recommended",
+    "evidenceStatus": "scored",
+    "capabilityAcknowledged": false,
+    "hasEvidenceGap": false,
+    "hasEmbeddedOwnedEvidence": false
+   },
+   {
+    "role": "Refactorer",
+    "adapterId": "codex",
+    "modelId": "gpt-6.1-terra",
+    "assignmentSource": "recommended",
+    "evidenceStatus": "scored",
+    "capabilityAcknowledged": false,
+    "hasEvidenceGap": false,
+    "hasEmbeddedOwnedEvidence": false
+   }
+  ]
+ },
+ {
+  "id": "f03cf3",
+  "approvedAt": "2026-11-03",
+  "seats": [
+   {
+    "role": "Architect",
+    "adapterId": "codex",
+    "modelId": "gpt-6-astra",
+    "assignmentSource": "recommended",
+    "evidenceStatus": "scored",
+    "capabilityAcknowledged": false,
+    "hasEvidenceGap": false,
+    "hasEmbeddedOwnedEvidence": false
+   },
+   {
+    "role": "Frontend Builder",
+    "adapterId": "claude",
+    "modelId": "claude-sonnet-5-5",
+    "assignmentSource": "recommended",
+    "evidenceStatus": "scored",
+    "capabilityAcknowledged": false,
+    "hasEvidenceGap": false,
+    "hasEmbeddedOwnedEvidence": false
+   },
+   {
+    "role": "Backend Builder",
+    "adapterId": "claude",
+    "modelId": "claude-sonnet-5-5",
+    "assignmentSource": "recommended",
+    "evidenceStatus": "scored",
+    "capabilityAcknowledged": false,
+    "hasEvidenceGap": false,
+    "hasEmbeddedOwnedEvidence": false
+   },
+   {
+    "role": "Debugger",
+    "adapterId": "codex",
+    "modelId": "gpt-6-astra",
+    "assignmentSource": "recommended",
+    "evidenceStatus": "scored",
+    "capabilityAcknowledged": false,
+    "hasEvidenceGap": false,
+    "hasEmbeddedOwnedEvidence": false
+   },
+   {
+    "role": "Tester",
+    "adapterId": "codex",
+    "modelId": "gpt-6-luna",
+    "assignmentSource": "recommended",
+    "evidenceStatus": "scored",
+    "capabilityAcknowledged": false,
+    "hasEvidenceGap": false,
+    "hasEmbeddedOwnedEvidence": false
+   },
+   {
+    "role": "Reviewer",
+    "adapterId": "codex",
+    "modelId": "gpt-6-astra",
+    "assignmentSource": "recommended",
+    "evidenceStatus": "scored",
+    "capabilityAcknowledged": false,
+    "hasEvidenceGap": false,
+    "hasEmbeddedOwnedEvidence": false
+   },
+   {
+    "role": "Security Reviewer",
+    "adapterId": "codex",
+    "modelId": "gpt-6-astra",
+    "assignmentSource": "recommended",
+    "evidenceStatus": "scored",
+    "capabilityAcknowledged": false,
+    "hasEvidenceGap": false,
+    "hasEmbeddedOwnedEvidence": false
+   },
+   {
+    "role": "Planner",
+    "adapterId": "claude",
+    "modelId": "claude-haiku-4-5-20251001",
+    "assignmentSource": "recommended",
+    "evidenceStatus": "partial",
+    "capabilityAcknowledged": false,
+    "hasEvidenceGap": false,
+    "hasEmbeddedOwnedEvidence": false
+   },
+   {
+    "role": "DevOps",
+    "adapterId": "claude",
+    "modelId": "claude-sonnet-5-5",
+    "assignmentSource": "recommended",
+    "evidenceStatus": "scored",
+    "capabilityAcknowledged": false,
+    "hasEvidenceGap": false,
+    "hasEmbeddedOwnedEvidence": false
+   },
+   {
+    "role": "Documenter",
+    "adapterId": "codex",
+    "modelId": "gpt-6-luna",
+    "assignmentSource": "recommended",
+    "evidenceStatus": "scored",
+    "capabilityAcknowledged": false,
+    "hasEvidenceGap": false,
+    "hasEmbeddedOwnedEvidence": false
+   },
+   {
+    "role": "Deliverer",
+    "adapterId": "claude",
+    "modelId": "claude-haiku-5-5",
+    "assignmentSource": "recommended",
+    "evidenceStatus": "scored",
+    "capabilityAcknowledged": false,
+    "hasEvidenceGap": false,
+    "hasEmbeddedOwnedEvidence": false
+   },
+   {
+    "role": "Explorer",
+    "adapterId": "codex",
+    "modelId": "gpt-6-luna",
+    "assignmentSource": "recommended",
+    "evidenceStatus": "scored",
+    "capabilityAcknowledged": false,
+    "hasEvidenceGap": false,
+    "hasEmbeddedOwnedEvidence": false
+   },
+   {
+    "role": "Verifier",
+    "adapterId": "claude",
+    "modelId": "claude-haiku-5-5",
+    "assignmentSource": "recommended",
+    "evidenceStatus": "scored",
+    "capabilityAcknowledged": false,
+    "hasEvidenceGap": false,
+    "hasEmbeddedOwnedEvidence": false
+   },
+   {
+    "role": "Refactorer",
+    "adapterId": "codex",
+    "modelId": "gpt-6.1-terra",
+    "assignmentSource": "recommended",
+    "evidenceStatus": "scored",
+    "capabilityAcknowledged": false,
+    "hasEvidenceGap": false,
+    "hasEmbeddedOwnedEvidence": false
+   }
+  ]
+ },
+ {
+  "id": "f23d2f",
+  "approvedAt": "2026-09-19",
+  "seats": [
+   {
+    "role": "Explorer",
+    "adapterId": "cursor",
+    "modelId": "muse-spark-1.3-xhigh",
+    "assignmentSource": "recommended",
+    "evidenceStatus": "unknown",
+    "capabilityAcknowledged": false,
+    "hasEvidenceGap": false,
+    "hasEmbeddedOwnedEvidence": false
+   },
+   {
+    "role": "Architect",
+    "adapterId": "cursor",
+    "modelId": "gemini-3-flash",
+    "assignmentSource": "recommended",
+    "evidenceStatus": "unknown",
+    "capabilityAcknowledged": false,
+    "hasEvidenceGap": false,
+    "hasEmbeddedOwnedEvidence": false
+   }
+  ]
+ }
+]

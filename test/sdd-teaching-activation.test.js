@@ -13,13 +13,14 @@ import { buildSddCoreManagedSection } from "../src/global/components/sdd-core.js
 import { harnessHomePaths } from "../src/global/paths.js";
 import { saveSddReceipt } from "../src/global/integrations/sdd-receipts.js";
 import { normalizeSddState, reconcileSddStateAfterRollback } from "../src/global/integrations/sdd-state.js";
+import { tmpdir } from "node:os";
 const packageRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 const trackedOf = (r) => Object.fromEntries(r.files.filter((f) => f.afterHash).map((f) => [f.destinationPath, f.afterHash]));
 const pt = { before: [], after: ["codex"], admitted: ["codex"], rejected: [], personaChanged: true };
 test("persona: empty ids, admit/off/refresh, health, absent delete, rollback", async () => {
   assert.ok([[], null].every((personaAgentIds) => normalizeSddState({
     persona: "teaching", personaAgentIds, agentIds: ["codex"], files: [] }).persona === "off"));
-  const homeDir = mkdtempSync(join(process.cwd(), ".tmp-sdd-persona-"));
+  const homeDir = mkdtempSync(join(tmpdir(), ".tmp-sdd-persona-"));
   const paths = harnessHomePaths(homeDir);
   try {
     let tracked = trackedOf((await applySddConfigure({

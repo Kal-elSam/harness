@@ -14,7 +14,7 @@ async function world(t) {
   t.after(async () => { await rm(h.root, { recursive: true, force: true }); await rm(h.home, { recursive: true, force: true }); });
   await draftTeam(h);
   await h.service.approveProjectStrategy({ cwd: h.root });
-  const state = { entitlement: 'allowed', claudeModels: [{ id: 'claude-model' }] };
+  const state = { entitlement: 'allowed', claudeModels: [{ id: 'claude-opus-3-5' }] };
   const timestamp = new Date().toISOString();
   const service = createConversationService({ homeDir: h.home, resolveRoot: async () => h.root, enableProviderProbes: true,
     computeProjectProfile: async () => profile, listPlans: async () => [], recoverRuns: async () => {}, listRunRecords: async () => [],
@@ -25,11 +25,11 @@ async function world(t) {
     readCursorModels: async () => ({ models: [] }), readCursorAccessCache: async () => null,
     readArtificialAnalysisModels: async () => ({ models: [
       { slug: 'codex-model', name: 'Codex Model', intelligenceIndex: 50, gpqa: 0.9, hle: 0.9, codingIndex: 40 },
-      { slug: 'claude-model', name: 'Claude Model', intelligenceIndex: 40, gpqa: 0.4, hle: 0.4, codingIndex: 90 }
+      { slug: 'claude-opus-3-5', name: 'Claude Model', intelligenceIndex: 40, gpqa: 0.4, hle: 0.4, codingIndex: 90 }
     ] }),
     verifyClaudeSubscriptionAuth: async () => ({ mode: 'subscription', subscriptionType: 'pro' }),
     readClaudeEntitlementCache: async () => ({ fetchedAt: timestamp, subscriptionType: 'pro', models: {
-      'claude-model': { status: state.entitlement, probedAt: timestamp }
+      'claude-opus-3-5': { status: state.entitlement, probedAt: timestamp }
     } }),
     readHuggingFaceLeaderboard: async () => ({ entries: [] }), readAgentSessionTelemetry: async () => null
   });
@@ -48,12 +48,15 @@ test('entitlement changes do not re-form an unchanged provider catalog', async t
   }
 });
 
-test('empty provider catalog still triggers a re-form', async t => {
+test('empty provider catalog holds the approved team instead of re-forming it', async t => {
   const { h, state, service } = await world(t);
+  const before = await readProjectStrategy(h.home, h.root);
   state.claudeModels = [];
   const result = await service.refreshRoutingInputs({ cwd: h.root });
   assert.equal(result.reformError, undefined);
-  const entries = (await readTeamReform(h.home, h.root)).entries;
-  assert.equal(entries.length, 1);
-  assert.deepEqual(entries[0].reasons.map(({ kind, provider }) => [kind, provider]), [['provider_lost', 'claude']]);
+  assert.equal(result.reformHeld?.wouldReform, true);
+  assert.equal(result.reformHeld?.reason, 'catalog_unavailable');
+  assert.equal(result.catalogUnavailable?.[0]?.provider, 'claude');
+  assert.equal((await readTeamReform(h.home, h.root)).entries.length, 0);
+  assert.deepEqual(await readProjectStrategy(h.home, h.root), before);
 });

@@ -24,9 +24,10 @@ import {
 import { verifySddConfigure } from "../src/global/integrations/sdd-verify.js";
 import { buildSddSkillResolutions } from "../src/global/integrations/sdd-resolutions.js";
 import { createUnifiedDiff } from "../src/global/components-resolve-cli.js";
+import { tmpdir } from "node:os";
 
 const packageRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
-const home = (name) => mkdtempSync(join(process.cwd(), name));
+const home = (name) => mkdtempSync(join(tmpdir(), name));
 
 test("classifySddVerifyHealth respects adoptedHash match and mismatch", () => {
   assert.equal(classifySddVerifyHealth({

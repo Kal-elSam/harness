@@ -1,4 +1,5 @@
-import { isRoleCapabilityVerified } from "../intelligence/role-aptitude-selection.js";
+import { resolveStandardTeamOption, standardListCoversRole, noStandardCandidateReason } from "../intelligence/standard-team.js";
+import { isRoleCapabilityVerified, seatNeedsCapabilityAcknowledgement, isStandardSeat, isCapabilityAcknowledged, staleAcknowledgementNote } from "../intelligence/role-aptitude-selection.js";
 import { buildPhasePlan } from "../intelligence/phase-planner.js";
 import { ROLE_REGISTRY, withRoleCatalog, isModelCompatibleWithRole, currentRegistry } from "../intelligence/role-registry.js";
 // Combines a real ProjectProfile (project-profile.js), a real, already-
@@ -20,8 +21,10 @@ import { ROLE_REGISTRY, withRoleCatalog, isModelCompatibleWithRole, currentRegis
 // consumes. The analyst never picks the team; it only investigates.
 
 import {
-  buildAiTeam, buildEfficientTeam, cheapestQualifiedAlternative, ensureRegistry, modelIdentityKey, rankCandidatesByRequirements
+  buildAiTeam, buildEfficientTeam, cheapestQualifiedAlternative, ensureRegistry, modelIdentityKey, rankCandidatesByRequirements, roleGenerationExclusions,
+  physicalIdentityKeyOf, sameProviderAllowedFor
 } from "../intelligence/model-intelligence.js";
+import { labelledSeatDecision } from "./route-substitution.js";
 
 import { TEAM_PROVIDERS, projectDemand as deriveProjectDemand, roleTier } from "../intelligence/role-demand.js";
 import { ROLE_CAPABILITIES } from "../intelligence/role-profiles.js";
@@ -137,10 +140,14 @@ function resolveOperationalAssignment(entry) {
   let fallback = null;
   let assignmentState = "blocked";
 
+  let independence = null;
   if (isOperationallyUsable(preferredPrimary)) {
     model = projectModelRef(preferredPrimary);
     fallback = preferredFallback ? projectModelRef(preferredFallback) : null;
     assignmentState = entry?.assignmentState === "degraded" ? "degraded" : "ready";
+    // The selector's own label for this seat (same provider, different model), bound to the model it describes. Only the primary carries it:
+    // a fallback or a blocked display model was not the seat the selector judged.
+    if (entry?.independence?.level) independence = { ...entry.independence, provider: model.adapterId, modelId: model.modelId };
   } else if (isOperationallyUsable(preferredFallback)) {
     model = projectModelRef(preferredFallback);
     fallback = null;
@@ -151,13 +158,20 @@ function resolveOperationalAssignment(entry) {
     assignmentState = "blocked";
   }
 
+  // S3: the marker describes the seat that is usable (the chosen model), never a blocked display model.
+  const evidenceGap = assignmentState !== "blocked" && entry?.evidenceGap ? entry.evidenceGap : null;
+  // S6: the same for the standard marker; it is never combined with an evidence gap (the formation emits one or the other).
+  const standard = assignmentState !== "blocked" && entry?.standard ? entry.standard : null;
   return {
     model,
     fallback,
     assignmentState,
     decisionEvidence,
     reason,
-    recommendedAssignment: { model, fallback, decisionEvidence, reason, assignmentState }
+    ...(evidenceGap ? { evidenceGap } : {}),
+    ...(standard ? { standard } : {}),
+    ...(independence ? { independence } : {}),
+    recommendedAssignment: { model, fallback, decisionEvidence, reason, assignmentState, ...(evidenceGap ? { evidenceGap } : {}), ...(standard ? { standard } : {}), ...(independence ? { independence } : {}) }
   };
 }
 
@@ -319,16 +333,17 @@ export function computeBootstrapAnalystCatalog({
   const activeProviderScoredAll = manualSelectionScoredPool.filter((model) => (
     teamProviders.includes(model.adapterId) && !isAccessDenied(model)
   ));
-  // scoredAll (the Recommendation Pool) already excludes superseded
-  // candidates (buildRecommendationPool); unscoredModels doesn't go
-  // through that pool, so the same real "not superseded" rule is applied
-  // here too — defense in depth, never trusting the caller alone to have
-  // already filtered a real, proven-stale candidate out.
+  // The catalog keeps every accessible row, superseded ones included, as a manual choice (the catalog conserves historical models).
+  // Stage 02 S3: the recommendation is ordinary selection, so it applies the one generation policy: a superseded model (with proven
+  // access to its newer generation) is never starred or tagged (justified_legacy is only a recommendation, never an authorization); it carries `generation` with the reason.
   const activeProviderUnscored = unscoredModels.filter((model) => (
     teamProviders.includes(model.adapterId)
-    && model.lifecycle !== "superseded"
     && !isAccessDenied(model)
   ));
+  const analystGeneration = roleGenerationExclusions({ role: "Explorer", models: activeProviderScoredAll, inventory: [...activeProviderScoredAll, ...activeProviderUnscored],
+    registry, roleCapabilities: { Explorer: BOOTSTRAP_ANALYST_PROFILE.capabilities }, eligibility, providerCapacity: providerCapacity ?? {}, teamProviders,
+    successorAccessible: (model) => !isAccessUnverified(model) && (model.accessMode ?? "automatic") === "automatic" });
+  const analystSuperseded = (key) => analystGeneration.excluded.has(key);
 
   const roleCapabilities = { Explorer: BOOTSTRAP_ANALYST_PROFILE.capabilities };
   // ONE comparison for every route, verified or not: verification changes who
@@ -341,7 +356,8 @@ export function computeBootstrapAnalystCatalog({
   const evaluations = evaluateAnalystPool(
     [...activeProviderScoredAll, ...deniedActiveProviderScored], registry, new Set(activeProviderScoredAll.map(candidateKeyOf))
   );
-  const efficientTeam = buildEfficientTeam(activeProviderRecommended, eligibility, registry, { providerCapacity, roleCapabilities, teamProviders });
+  const efficientTeam = buildEfficientTeam(activeProviderRecommended, eligibility, registry, { providerCapacity, roleCapabilities, teamProviders,
+    ...(analystGeneration.excluded.size ? { generationInventory: [...activeProviderScoredAll, ...activeProviderUnscored] } : {}) });
   const efficient = efficientTeam.find((entry) => entry.role === "Explorer")?.primary ?? null;
   const efficientKey = efficient ? candidateKeyOf(efficient) : null;
 
@@ -379,8 +395,9 @@ export function computeBootstrapAnalystCatalog({
     // An unverified-access model is never starred or tagged, whatever the
     // caller's recommendation pool says. The "quality" tag/star is assigned
     // below, from the unified ranking (never the old Explorer/Pareto pick).
-    if (!unverified && key === efficientKey) recommendationTags.push("efficient");
+    if (!unverified && key === efficientKey && !analystSuperseded(key)) recommendationTags.push("efficient");
     const verdict = evaluations.get(key);
+    const supersession = analystGeneration.records.get(key);
     return {
       candidateKey: key, adapterId: model.adapterId, modelId: model.modelId,
       displayName: model.modelName ?? model.displayName ?? model.modelId,
@@ -401,7 +418,8 @@ export function computeBootstrapAnalystCatalog({
       // carry the same evidence, counted once.
       evidenceKey: model.slug ?? null,
       evaluation: verdict?.evaluation ?? noEvaluation(),
-      recommendationTags
+      recommendationTags,
+      ...(supersession ? { generation: { superseded: true, reason: supersession.reason, detail: supersession.detail } } : {})
     };
   });
   const unscoredEntries = activeProviderUnscored.map((model) => {
@@ -436,10 +454,19 @@ export function computeBootstrapAnalystCatalog({
   // The star: the first row of the ONE classification (same function the
   // picker curation uses) — a qualified, verified, available row, never a
   // per-provider pick and never a name/stack preference.
-  const { star } = classifyAnalystCatalog(models);
+  const { star } = classifyAnalystCatalog(models.filter((row) => !analystSuperseded(row.candidateKey)));
   if (star) star.recommendationTags = ["quality", ...star.recommendationTags.filter((tag) => tag !== "quality")];
   const recommendedModel = star;
   return { recommendedModel, models, exclusions };
+}
+
+/**
+ * The project demand a stored strategy was formed with, as far as capability qualification reads it: the verified
+ * assessment record (`demandAssessment` is the `assessment` of the formation-time project demand). Null when the
+ * strategy carries none, which is what its own seating saw.
+ */
+export function storedProjectDemand(strategy) {
+  return strategy?.demandAssessment ? { assessment: strategy.demandAssessment } : null;
 }
 
 /**
@@ -450,10 +477,10 @@ export function computeBootstrapAnalystCatalog({
  * functions; no scoring is written here. Entitlement and executability are
  * enforced by the router on every member.
  */
-export function qualifiedRolePool({ role, models, eligibility, registry, roleCapabilities, roleCatalog = null, ownedEvidenceStore = null, accountKey = "default" }) {
+export function qualifiedRolePool({ role, models, eligibility, registry, roleCapabilities, roleCatalog = null, ownedEvidenceStore = null, accountKey = "default", projectDemand = null, generationInventory = null }) {
   const qualified = [];
   cheapestQualifiedAlternative(models, eligibility, registry, {
-    role, roleCatalog, ownedEvidenceStore, accountKey, ...(roleCapabilities ? { roleCapabilities } : {}), providerCapacity: {},
+    role, roleCatalog, ownedEvidenceStore, accountKey, projectDemand, ...(roleCapabilities ? { roleCapabilities } : {}), providerCapacity: {},
     accept: candidate => { qualified.push(candidate); return false; }
   });
   let utilityByKey = new Map();
@@ -463,9 +490,34 @@ export function qualifiedRolePool({ role, models, eligibility, registry, roleCap
   } catch { /* utility only breaks ties; a missing ranking leaves it at 0 */ }
   const compatible = model => withRoleCatalog(roleCatalog, () => isModelCompatibleWithRole(model, role, models));
   const withUtility = model => ({ ...model, utility: utilityByKey.get(modelIdentityKey(model)) ?? 0 });
-  const pool = qualified.filter(compatible).map(withUtility);
-  return { pool, note: null, all: pool };
+  // Stage 02 S3: the distribution pool applies the same generation exclusion as ordinary selection (a superseded model stays out;
+  // justified_legacy only recommends an exception, never authorizes it); the excluded rows are reported with their reason, never silently dropped.
+  const generation = roleGenerationExclusions({ role, models, ...(generationInventory ? { inventory: generationInventory } : {}), registry, roleCapabilities, eligibility, ownedEvidenceStore, accountKey, roleCatalog,
+    successorAccessible: STRATEGY_SUCCESSOR_ACCESSIBLE });
+  const excludedKey = model => generation.excluded.has(`${model.adapterId}::${model.modelId}`);
+  const pool = qualified.filter(compatible).filter(model => !excludedKey(model)).map(withUtility);
+  const generationExcluded = qualified.filter(compatible).filter(excludedKey)
+    .map(model => ({ adapterId: model.adapterId, modelId: model.modelId, reason: "generation_superseded", detail: generation.records.get(`${model.adapterId}::${model.modelId}`)?.detail ?? null }));
+  return { pool, note: null, all: pool, ...(generationExcluded.length ? { generationExcluded } : {}) };
 
+}
+
+// B3.1a: one proof of access to a newer generation for qualification and for seat selection, so both decide supersession alike.
+const STRATEGY_SUCCESSOR_ACCESSIBLE = row => (row.accessMode ?? "automatic") === "automatic";
+
+/**
+ * The generation inventory the strategy decides supersession over: the supplied one (it also holds identities the benchmark does not score)
+ * completed with the team selection pool. Absent or partial, it never hides a replaced model the pool can seat, and a stale supplied row never
+ * outweighs the pool's current lifecycle or availability for the same model.
+ */
+export function completeGenerationInventory(supplied, teamSelectionPool) {
+  const rows = new Map();
+  const keyOf = row => `${row.adapterId}::${row.modelId}`;
+  for (const row of Array.isArray(supplied) ? supplied : []) if (row?.adapterId && row?.modelId) rows.set(keyOf(row), row);
+  // The pool is the live view of lifecycle and availability: where both hold a row, the pool's values win (the same precedence
+  // roleGenerationExclusions applies to its own models), and a field only the supplied row carries is kept.
+  for (const row of teamSelectionPool ?? []) if (row?.adapterId && row?.modelId) rows.set(keyOf(row), { ...(rows.get(keyOf(row)) ?? {}), ...row });
+  return [...rows.values()];
 }
 
 // ---------------------------------------------------------------------------
@@ -519,8 +571,8 @@ export function structuralReasons(before, after) {
 }
 
 /** The role's price band and its band-first pool across the given models (compact refs). */
-function roleShape(role, { models, eligibility, registry, roleCapabilities, roleCatalog }) {
-  const { pool } = qualifiedRolePool({ role, models, eligibility, registry, roleCapabilities, roleCatalog });
+function roleShape(role, { models, eligibility, registry, roleCapabilities, roleCatalog, projectDemand }) {
+  const { pool } = qualifiedRolePool({ role, models, eligibility, registry, roleCapabilities, roleCatalog, projectDemand });
   return {
     band: withRoleCatalog(roleCatalog, () => roleTier(role)),
     pool: pool.map(({ adapterId, modelId, displayName, utility }) => ({ adapterId, modelId, displayName: displayName ?? null, utility }))
@@ -559,15 +611,34 @@ function roleShape(role, { models, eligibility, registry, roleCapabilities, role
  *   the `structure` it was formed for (automatic re-forming baseline). Off by default so direct callers keep the legacy shape.
  * @returns {object} ProjectStrategy (status: "suggested")
  */
-/** Validate the final operational assignments, including carried human overrides. */
-export function assertCompatibleProjectTeam(strategy, models, roleCatalog = null, ownedEvidenceStore = null, accountKey = "default", teamProviders = TEAM_PROVIDERS) {
+/**
+ * The ladder's decision for a seat the selector labelled `alternative` (same provider, different model), or null when the seat carries no valid label.
+ * Team approval, recovery and the router all ask this one function; it reads the label the selector wrote in the same decision and copies none
+ * of the ladder's rules (route-substitution.js labelledSeatDecision). The Builders are the team's Builder seats, compared by cap identity.
+ * @returns {{level: string|null, accepted: boolean, reasonCode: string, reason: string}|null}
+ */
+export function labelledReviewSeat({ entry, projectTeam, models = [], strategy = null, registry = currentRegistry(), risks = [] }) {
+  const builders = (projectTeam ?? []).filter(row => registry[row.role]?.builder && row.model?.adapterId)
+    .map(row => ({ provider: row.model.adapterId, modelId: row.model.modelId ?? null }));
+  return labelledSeatDecision({ seat: entry, builders, risks, keyOf: models?.length ? physicalIdentityKeyOf(models) : null, requireFrozen: true,
+    sameProviderAllowed: sameProviderAllowedFor(entry?.role, storedProjectDemand(strategy)) });
+}
+
+/**
+ * Validate the final operational assignments, including carried human overrides.
+ * `options.admissionActive` (S101) is true only when the caller read an enabled admission contract file; then a split-provider
+ * Builder team and a Reviewer on a Builder provider are no longer refused here, because independence is decided per task. Formation
+ * never passes it, so a suggested team is formed exactly as before. Any value other than the literal true keeps the refusals.
+ */
+export function assertCompatibleProjectTeam(strategy, models, roleCatalog = null, ownedEvidenceStore = null, accountKey = "default", teamProviders = TEAM_PROVIDERS, { admissionActive = false, evidenceGapGate = true } = {}) {
+  const contractActive = admissionActive === true;
   return withRoleCatalog(roleCatalog, () => {
     const independenceRequired = new Set(teamProviders).size > 1;
     const team = strategy.projectTeam ?? [];
     const tiers = models;
     const builders = new Set(team.filter(entry => currentRegistry()[entry.role]?.builder)
       .map(entry => entry.model?.adapterId).filter(Boolean));
-    if (new Set(teamProviders).size === 2 && builders.size > 1) {
+    if (!contractActive && new Set(teamProviders).size === 2 && builders.size > 1) {
       throw Object.assign(new Error("All Builders must use one provider so review can use the other; no split-provider team can be approved."), { code: "reviewer_independence" });
     }
     for (const entry of team) {
@@ -579,12 +650,18 @@ export function assertCompatibleProjectTeam(strategy, models, roleCatalog = null
         reason = `${entry.role}: model is not compatible with the role class; rebuild the team before approving.`;
       }
       const evidenceModel = models.find(model => model.adapterId === entry.model.adapterId && model.modelId === entry.model.modelId) ?? entry.model;
-      if (!isRoleCapabilityVerified(evidenceModel, entry.role, { store: ownedEvidenceStore, accountKey,
-        evidence: entry.decisionEvidence?.ownedEvidence })) {
+      // The seat's own acknowledged manual assignment is the only exception; it never covers another model.
+      // S3: the seat itself is checked, so a seat with an evidence gap is never capability verified on public data alone.
+      // Formation passes `evidenceGapGate: false`: a draft may carry the marker; approval and rebuild validation do not.
+      if (seatNeedsCapabilityAcknowledgement(evidenceGapGate || isStandardSeat(entry) ? entry : null, evidenceModel, entry.role, { store: ownedEvidenceStore, accountKey,
+        evidence: entry.decisionEvidence?.ownedEvidence }) && !isCapabilityAcknowledged(entry)) {
         code = "capability_unverified";
-        reason = `${entry.role}: capability_unverified; a validated local role probe is required before approving this AA-unmatched model.`;
+        reason = evidenceGapGate && entry.evidenceGap && !staleAcknowledgementNote(entry)
+          ? `${entry.role}: capability_unverified; ${entry.evidenceGap.reason} A seat-specific acknowledgement or a validated local role probe is required before approving it.`
+          : `${entry.role}: capability_unverified;${staleAcknowledgementNote(entry) || " a validated local role probe is required before approving this AA-unmatched model."}`;
       }
-      if (independenceRequired && currentRegistry()[entry.role]?.independentReview && builders.has(entry.model.adapterId)) {
+      if (!contractActive && independenceRequired && currentRegistry()[entry.role]?.independentReview && builders.has(entry.model.adapterId)
+          && !labelledReviewSeat({ entry, projectTeam: team, models, strategy })?.accepted) {
         code = 'reviewer_independence';
         reason = `${entry.role} needs a different provider than every Builder; no same-provider review can be activated.`;
       }
@@ -593,15 +670,19 @@ export function assertCompatibleProjectTeam(strategy, models, roleCatalog = null
   });
 }
 
-export function buildProjectStrategy(profile, { scoredAll, teamSelectionPool = scoredAll, teamProviders = TEAM_PROVIDERS, eligibility, registry, providerCapacity = null, ownedEvidenceStore = null, ownedEvidenceAccountKey = "default", roleTelemetry = null, roleCatalog = null, projectGoal = null, orchestrator = null, now = Date.now(), quotaSamples = {}, teamShape = false }, bootstrapAnalyst) {
+export function buildProjectStrategy(profile, { scoredAll, teamSelectionPool = scoredAll, teamProviders = TEAM_PROVIDERS, eligibility, registry, providerCapacity = null, ownedEvidenceStore = null, ownedEvidenceAccountKey = "default", roleTelemetry = null, roleCatalog = null, projectGoal = null, orchestrator = null, now = Date.now(), quotaSamples = {}, teamShape = false, standardTeam, generationInventory = null }, bootstrapAnalyst) {
   const activeProviderScored = teamSelectionPool.filter(model => teamProviders.includes(model.adapterId));
   const roleCapabilities = projectRoleCapabilities(profile, roleCatalog);
   // S14: the profile's own risks/architecture raise demand floors for THIS project only.
   const projectDemand = deriveProjectDemand(profile);
   const roleBandPools = Object.fromEntries(Object.keys(roleCapabilities).map(role => [role,
-    qualifiedRolePool({ role, models: activeProviderScored, eligibility, registry, roleCapabilities, roleCatalog, ownedEvidenceStore, accountKey: ownedEvidenceAccountKey }).pool]));
-  const aiTeam = buildAiTeam(activeProviderScored, eligibility, registry, roleCapabilities, { strictModelCap: true, roleBandPools, teamProviders, providerCapacity, projectDemand, ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, roleTelemetry, roleCatalog });
-  const efficientTeam = buildEfficientTeam(activeProviderScored, eligibility, registry, { strictModelCap: true, roleBandPools, teamProviders, providerCapacity, projectDemand, roleCapabilities, ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, roleTelemetry, roleCatalog });
+    qualifiedRolePool({ role, models: activeProviderScored, eligibility, registry, roleCapabilities, roleCatalog, ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, projectDemand,
+      generationInventory: completeGenerationInventory(generationInventory, teamSelectionPool) }).pool]));
+  // B3.1a: seat selection never runs without the generation policy. The supplied inventory is completed with the rows the team can be formed
+  // from, so a missing or partial inventory cannot let the standard list or any other path seat a replaced model.
+  const generationOption = { generationInventory: completeGenerationInventory(generationInventory, teamSelectionPool), successorAccessible: STRATEGY_SUCCESSOR_ACCESSIBLE };
+  const aiTeam = buildAiTeam(activeProviderScored, eligibility, registry, roleCapabilities, { ...generationOption, strictModelCap: true, evidenceModels: teamSelectionPool, standardTeam, roleBandPools, teamProviders, providerCapacity, projectDemand, ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, roleTelemetry, roleCatalog });
+  const efficientTeam = buildEfficientTeam(activeProviderScored, eligibility, registry, { ...generationOption, strictModelCap: true, evidenceModels: teamSelectionPool, standardTeam, roleBandPools, teamProviders, providerCapacity, projectDemand, roleCapabilities, ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, roleTelemetry, roleCatalog });
 
   const failure = [...aiTeam, ...efficientTeam].find(entry => entry.failureCode === 'reviewer_independence');
   const missingReview = withRoleCatalog(roleCatalog, () => {
@@ -611,9 +692,18 @@ export function buildProjectStrategy(profile, { scoredAll, teamSelectionPool = s
   });
   if (failure || missingReview) {
     const role = failure?.role ?? missingReview.role;
-    const error = new Error(failure?.reason ?? `${role} needs a different provider than every Builder; no compatible cross-provider model is available.`);
+    // S6: when the standard team lists this role and no accessible model can take it, the failure names the actual reason the
+    // coordinated formation recorded (no accessible model, or the rule every accessible candidate breaks).
+    const standardList = resolveStandardTeamOption(standardTeam);
+    const diagnosis = efficientTeam.standardDiagnosis?.[role] ?? aiTeam.standardDiagnosis?.[role];
+    const standardNote = diagnosis ? ` ${diagnosis}` : standardListCoversRole(standardList, role) ? ` ${noStandardCandidateReason(role)}` : "";
+    // Hard model cap: a seat left incomplete by the cap names the violated restriction and every discarded candidate.
+    const capSeat = [efficientTeam, aiTeam].map(team => team.find(entry => entry.role === role && entry.failureCode === 'model_cap' && entry.restriction)).find(Boolean);
+    const capNote = capSeat ? ` ${capSeat.restriction} Discarded candidates: ${capSeat.discardedCandidates.map(candidate => `${candidate.candidateKey} (${candidate.reason})`).join('; ')}.` : '';
+    const error = new Error(`${failure?.reason ?? `${role} needs a different provider than every Builder; no compatible cross-provider model is available.`}${standardNote}${capNote}`);
     error.code = 'reviewer_independence';
     error.role = role;
+    if (capSeat) Object.assign(error, { restriction: capSeat.restriction, discardedCandidates: capSeat.discardedCandidates });
     throw error;
   }
 
@@ -627,6 +717,15 @@ export function buildProjectStrategy(profile, { scoredAll, teamSelectionPool = s
   const activeRoles = profile.roleRequirements
     .map((requirement) => requirement.role)
     .filter((role) => byRoleCapability.has(role));
+  // A required role that got no seat stays visible and assignable. It is a plain list next to projectTeam, not an
+  // assignment state: approval, routing and launch gates read projectTeam only, so listing a role here blocks nothing.
+  const unseatedRoles = [...new Set(profile.roleRequirements.map((requirement) => requirement.role))]
+    .filter((role) => !byRoleCapability.has(role))
+    // S6: a role the standard list covers but no accessible model can take carries the actual reason, not the generic one.
+    .map((role) => {
+      const diagnosis = efficientTeam.standardDiagnosis?.[role] ?? aiTeam.standardDiagnosis?.[role];
+      return { role, reason: diagnosis ? `${UNSEATED_REASON} ${diagnosis}` : UNSEATED_REASON };
+    });
 
   const qualityTeam = activeRoles.map((role) => {
     const entry = byRoleCapability.get(role);
@@ -674,7 +773,11 @@ export function buildProjectStrategy(profile, { scoredAll, teamSelectionPool = s
     // The team is roles and bands: `model` stays the default pick, `band` and
     // `pool` are what per-launch routing chooses from across configured providers.
     // Opt-in (`teamShape`): the service sets it; direct callers keep the legacy shape.
-    const shape = teamShape ? roleShape(role, { models: activeProviderScored, eligibility, registry, roleCapabilities, roleCatalog }) : {};
+    const evidenceShape = teamShape ? roleShape(role, { models: activeProviderScored, eligibility, registry, roleCapabilities, roleCatalog, projectDemand }) : {};
+    // S6: a standard seat has no evidence-qualified pool by definition; its pool is the seat and its fallback, so a re-form and routing see a usable seat.
+    const shape = teamShape && resolved.standard && !evidenceShape.pool?.length
+      ? { ...evidenceShape, pool: [resolved.model, resolved.fallback].filter(Boolean).map(({ adapterId, modelId, displayName }) => ({ adapterId, modelId, displayName: displayName ?? null, utility: 0 })) }
+      : evidenceShape;
     return {
       role,
       ...shape,
@@ -683,20 +786,23 @@ export function buildProjectStrategy(profile, { scoredAll, teamSelectionPool = s
       decisionEvidence: resolved.decisionEvidence,
       reason: resolved.reason,
       assignmentState: resolved.assignmentState,
+      ...(resolved.evidenceGap ? { evidenceGap: resolved.evidenceGap } : {}),
+      ...(resolved.standard ? { standard: resolved.standard } : {}),
+      ...(resolved.independence ? { independence: resolved.independence } : {}),
       assignmentSource: "recommended",
       recommendedAssignment: resolved.recommendedAssignment,
       overrideEvidence: null
     };
   });
 
-  assertCompatibleProjectTeam({ projectTeam }, activeProviderScored, roleCatalog, ownedEvidenceStore, ownedEvidenceAccountKey, teamProviders);
+  assertCompatibleProjectTeam({ projectTeam, demandAssessment: projectDemand?.assessment ?? null }, activeProviderScored, roleCatalog, ownedEvidenceStore, ownedEvidenceAccountKey, teamProviders, { evidenceGapGate: false });
 
   const phasePlan = buildPhasePlan({ idealTeam: projectTeam, providerCapacity, samples: quotaSamples, now,
     selectTeam: (capacity, available, phaseRoleProviderAllowed) => {
       const providers = teamProviders.filter(provider => !providerCapacity?.[provider]
         || available.includes(provider));
       const entries = buildEfficientTeam(activeProviderScored, eligibility, registry, {
-        strictModelCap: true, roleBandPools, teamProviders, providerCapacity: capacity, phaseProviders: providers, phaseRoleProviderAllowed,
+        ...generationOption, strictModelCap: true, evidenceModels: teamSelectionPool, standardTeam, roleBandPools, teamProviders, providerCapacity: capacity, phaseProviders: providers, phaseRoleProviderAllowed,
         projectDemand, roleCapabilities, ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, roleTelemetry, roleCatalog
       });
       // Always use the coordinated selection for projected capacity. Restoring
@@ -721,6 +827,7 @@ export function buildProjectStrategy(profile, { scoredAll, teamSelectionPool = s
     // Kairo assigns subagents only. The host session owns orchestration.
     orchestrator: orchestrator?.source === "host" ? { source: "host", model: orchestrator.model ?? null } : { source: "host", model: null },
     activeRoles,
+    ...(unseatedRoles.length ? { unseatedRoles } : {}),
     roleCapabilities,
     qualityTeam,
     efficientTeam: efficientRoles,
@@ -757,7 +864,7 @@ export function isStrategyStale(strategy, currentProfile) {
 // window, not a way to silently mutate an already-running team.
 
 /**
- * The real edit catalog for one role — every real, non-superseded
+ * The real edit catalog for one role — every real
  * candidate (scored AND unscored) from active providers, each with
  * its own real accessMode/availability/evidenceStatus and (when the
  * registry has real evidence for it) a real RoleEvaluation for this
@@ -783,12 +890,9 @@ export function computeProjectTeamEditCatalog(role, {
   const teamScored = manualSelectionScoredPool.filter((model) => (
     teamProviders.includes(model.adapterId) && !BLOCKED_ENTITLEMENTS.has(model.entitlement)
   ));
-  // Same "not superseded" real rule the Recommendation Pool applies to
-  // scoredAll — unscoredModels doesn't go through that pool, so it's
-  // applied here too, defense in depth, never trusting the caller alone.
+  // Lifecycle never excludes a candidate: access is the only exclusion.
   const teamUnscored = unscoredModels.filter((model) => (
     teamProviders.includes(model.adapterId)
-    && model.lifecycle !== "superseded"
     && !BLOCKED_ENTITLEMENTS.has(model.entitlement)
   ));
   // Same real registry-seeding every other role computation relies on
@@ -835,6 +939,23 @@ function sameModel(a, b) {
   return a.adapterId === b.adapterId && a.modelId === b.modelId;
 }
 
+const UNSEATED_REASON = "No model with a capability evaluation for this role is available.";
+
+/** The strategy with an unseated role turned into an empty, blocked seat the override can then fill. Other roles pass through. */
+function seatUnseatedRole(strategy, role) {
+  const unseated = (strategy?.unseatedRoles ?? []).find((row) => row.role === role);
+  if (!unseated || strategy.status !== "suggested" || !Array.isArray(strategy.projectTeam) || strategy.projectTeam.some((entry) => entry.role === role)) return strategy;
+  const frozen = { model: null, fallback: null, decisionEvidence: null, reason: unseated.reason ?? UNSEATED_REASON, assignmentState: "blocked", unseated: true };
+  const remaining = strategy.unseatedRoles.filter((row) => row.role !== role);
+  const { unseatedRoles: _dropped, ...rest } = strategy;
+  return {
+    ...rest, ...(remaining.length ? { unseatedRoles: remaining } : {}),
+    activeRoles: [...(strategy.activeRoles ?? []), role],
+    projectTeam: [...strategy.projectTeam, { role, model: null, fallback: null, decisionEvidence: null, reason: frozen.reason,
+      assignmentState: "blocked", assignmentSource: "recommended", recommendedAssignment: frozen, overrideEvidence: null }]
+  };
+}
+
 function findProjectTeamEntry(strategy, role) {
   if (!strategy) throw new Error("No project strategy to edit — run /project analyze first.");
   if (strategy.status !== "suggested") throw new Error(`Cannot edit a ${strategy.status?.toUpperCase() ?? "UNKNOWN"} project strategy — only a SUGGESTED one is editable.`);
@@ -862,17 +983,26 @@ function findProjectTeamEntry(strategy, role) {
  * @returns {object} the updated ProjectStrategy (still status: "suggested")
  */
 export function applyProjectTeamOverride(strategy, role, candidate) {
+  strategy = seatUnseatedRole(strategy, role);
   const index = findProjectTeamEntry(strategy, role);
   const entry = strategy.projectTeam[index];
   const recommendedAssignment = entry.recommendedAssignment
     ?? { model: entry.model, fallback: entry.fallback ?? null, decisionEvidence: entry.decisionEvidence ?? null, reason: entry.reason ?? null, assignmentState: entry.assignmentState ?? "ready" };
 
-  if (sameModel(recommendedAssignment.model, candidate)) {
+  // An explicit acknowledgement for the recommended model itself (a marked seat accepted as it is) is kept, bound to
+  // this role and model; any other same-model choice is the plain reset to the recommendation.
+  const sameAsRecommended = sameModel(recommendedAssignment.model, candidate);
+  if (sameAsRecommended && candidate.capabilityAcknowledged !== true) {
     return resetProjectTeamAssignment(strategy, role);
   }
 
+  // S3: the marker described the recommended model; a manual assignment is judged by its own acknowledgement.
+  // The independence label describes the seat the selector chose; a manual assignment is a different seat and never inherits it.
+  const { evidenceGap: _recommendedGap, standard: _recommendedStandard, independence: _recommendedIndependence, ...withoutMarker } = entry;
   const updatedEntry = {
-    ...entry,
+    ...withoutMarker,
+    ...(sameAsRecommended && entry.evidenceGap ? { evidenceGap: entry.evidenceGap } : {}),
+    ...(sameAsRecommended && entry.standard ? { standard: entry.standard } : {}),
     recommendedAssignment,
     model: {
       candidateKey: candidate.candidateKey ?? null, adapterId: candidate.adapterId, modelId: candidate.modelId,
@@ -893,7 +1023,10 @@ export function applyProjectTeamOverride(strategy, role, candidate) {
     overrideEvidence: {
       accessMode: candidate.accessMode ?? null, available: candidate.available ?? null,
       evidenceStatus: candidate.evidenceStatus ?? null, roleEvaluation: candidate.roleEvaluation ?? null,
-      entitlement: candidate.entitlement ?? null, entitlementReason: candidate.entitlementReason ?? null
+      entitlement: candidate.entitlement ?? null, entitlementReason: candidate.entitlementReason ?? null,
+      // Written only for an explicit assignment that accepted the missing capability evidence, for this role and this model.
+      ...(candidate.capabilityAcknowledged === true
+        ? { capabilityAcknowledged: true, acknowledgedModel: { role, adapterId: candidate.adapterId, modelId: candidate.modelId } } : {})
     }
   };
   const projectTeam = [...strategy.projectTeam];
@@ -915,8 +1048,19 @@ export function resetProjectTeamAssignment(strategy, role) {
   const entry = strategy.projectTeam[index];
   const recommendedAssignment = entry.recommendedAssignment
     ?? { model: entry.model, fallback: entry.fallback ?? null, decisionEvidence: entry.decisionEvidence ?? null, reason: entry.reason ?? null, assignmentState: entry.assignmentState ?? "ready" };
+  if (recommendedAssignment.unseated === true) {
+    // A role that had no seat goes back to the list of roles without one; nothing of the manual choice stays behind.
+    const { activeRoles = [], unseatedRoles = [] } = strategy;
+    return { ...strategy, activeRoles: activeRoles.filter((id) => id !== role),
+      unseatedRoles: [...unseatedRoles, { role, reason: recommendedAssignment.reason ?? UNSEATED_REASON }],
+      projectTeam: strategy.projectTeam.filter((_, position) => position !== index) };
+  }
+  const { evidenceGap: _currentGap, standard: _currentStandard, independence: _currentIndependence, ...withoutMarker } = entry;
   const updatedEntry = {
-    ...entry,
+    ...withoutMarker,
+    ...(recommendedAssignment.evidenceGap ? { evidenceGap: recommendedAssignment.evidenceGap } : {}),
+    ...(recommendedAssignment.standard ? { standard: recommendedAssignment.standard } : {}),
+    ...(recommendedAssignment.independence ? { independence: recommendedAssignment.independence } : {}),
     recommendedAssignment,
     model: recommendedAssignment.model, fallback: recommendedAssignment.fallback,
     decisionEvidence: recommendedAssignment.decisionEvidence, reason: recommendedAssignment.reason ?? null,

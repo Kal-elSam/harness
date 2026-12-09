@@ -73,16 +73,23 @@ test("public scorer retains provider catalog prices without AA prices", () => {
   assert.deepEqual(rows[0].resourceCost, { inputPerMTok: 1, outputPerMTok: 2 });
 });
 
+// L126 re-pin: the old expectation (all three roles on the cheapest model) needed a third role on one model. Under the hard
+// cap of two the cheapest model keeps exactly two roles and the third goes to the only other qualified model; the wider
+// search still never promotes the costlier model while the cheapest has room.
 test("quality: wider search cannot promote costlier model after cheapest reaches concentration cap", () => {
   const rows = models();
   rows[0].intelligenceIndex = 100;
   rows[1].intelligenceIndex = 90;
   const capabilities = Object.fromEntries(["Explorer", "Architect", "Test Runner"].map(role => [role, { required: ["reasoning"] }]));
-  assert.ok(builders.quality(rows, {}, capabilities).every(row => row.primary.adapterId === "codex"));
+  const team = builders.quality(rows, {}, capabilities);
+  assert.equal(team.filter(row => row.primary.adapterId === "codex").length, 2);
+  assert.equal(team.filter(row => row.primary.adapterId === "claude").length, 1);
+  assert.equal(team[0].primary.adapterId, "codex");
+  assert.equal(team[1].primary.adapterId, "codex");
 });
 
 for (const [label, build] of Object.entries(builders)) {
-  test(`${label}: cheapest independent Reviewer remains assigned when model concentration is full`, () => {
+  test(`${label}: independent Reviewer prefers its demanding band when both candidates qualify`, () => {
     for (const alternateScore of [100, 90]) {
       const rows = [
         { adapterId: "codex", modelId: "reader", intelligenceIndex: 54.4, codingIndex: null, priceInputPerMTok: 1, priceOutputPerMTok: 1 },
@@ -91,7 +98,7 @@ for (const [label, build] of Object.entries(builders)) {
       ];
       const capabilities = { Explorer: { required: ["coding"] }, Architect: { required: ["coding"] }, "Test Runner": { required: ["reasoning"] }, Builder: { required: ["reasoning"] }, Reviewer: { required: ["coding"] } };
       const team = build(rows, {}, capabilities);
-      assert.equal(team.find(row => row.role === "Reviewer").primary?.modelId, "checker");
+      assert.equal(team.find(row => row.role === "Reviewer").primary?.modelId, "other");
       assert.equal(team.find(row => row.role === "Builder").primary.adapterId, "codex");
     }
   });

@@ -13,6 +13,9 @@ export const TEAM_PROVIDERS = Object.freeze(["claude", "codex"]);
 // the highest-volume role defaulted to frontier pricing; project risk raises
 // apply only to analysis and decision roles. Light .35 admits cheap .392 Test Runner evidence. Thresholds are
 // policy, not task-success probabilities.
+// S13: measured Builder improvement must exceed near-equivalent evidence noise.
+export const BUILDER_FIT_MARGIN = 0.05;
+
 export const ROLE_DEMAND_FLOORS = Object.freeze({ demanding: .60, standard: .55, light: .35 });
 function tierFloor(role) {
   if (isBuildRole(role)) return ROLE_DEMAND_FLOORS[ROLE_REGISTRY[role]?.tier ?? "standard"];
@@ -175,6 +178,23 @@ export function roleTier(role) {
   if (isBuildRole(role)) return ROLE_REGISTRY[role]?.tier ?? "standard";
   return currentRegistry()[role]?.tier ?? "standard";
 }
+/**
+ * The context window a role declares as its minimum (`contextWindowMin` in the active registry, tokens), or null when the role
+ * declares none (slice 11). No shipped role declares one today; a project or test registry may.
+ */
+export function roleContextMinimum(role) {
+  const value = currentRegistry()[role]?.contextWindowMin;
+  return Number.isFinite(value) && value > 0 ? value : null;
+}
+/**
+ * Whether a model may compete for a role under the role's declared context minimum: always without a declared minimum; with one,
+ * only a model whose declared context window reaches it (an unknown window is unmeasured and never assumed to reach it).
+ */
+export function meetsRoleContextMinimum(model, role) {
+  const minimum = roleContextMinimum(role);
+  if (minimum === null) return true;
+  return Number.isFinite(model?.contextWindow) && model.contextWindow >= minimum;
+}
 /** Light-tier roles (Explorer, Test Runner): thin-but-real evidence competes on cost (S31). */
 export function isLightRole(role) { return roleTier(role) === "light"; }
 export function tradeoffReason(role, projectDemand = null, pressure = 0, floorMiss = false, measuredVolumes = null) {
@@ -239,6 +259,22 @@ export function nearEquivalenceBandFor(role) {
   return currentRegistry()[role]?.nearEquivalenceBand ?? DEFAULT_NEAR_EQUIVALENCE_BAND;
 }
 
+/**
+ * S3: a role's primary capabilities are the highest-weighted entries among its
+ * required capabilities in the role's existing `metricWeights`. When several share
+ * the highest weight, all of them are primary. A role without weights, or none of
+ * whose required capabilities is weighted, has no primary capability.
+ * @param {string[]} requiredCapabilities
+ * @param {Record<string, number>|null} metricWeights
+ * @returns {string[]}
+ */
+export function primaryCapabilities(requiredCapabilities, metricWeights) {
+  const weighted = (requiredCapabilities ?? []).filter(capability => Number.isFinite(metricWeights?.[capability]));
+  if (!weighted.length) return [];
+  const top = Math.max(...weighted.map(capability => metricWeights[capability]));
+  return weighted.filter(capability => metricWeights[capability] === top);
+}
+
 /** Measured task quality supersedes a binary aptitude pass and public fit. */
 export function roleFitScore(entry) {
   return entry.measuredQuality?.successRate ?? (entry.ownedEvidence?.verdict === "pass" ? 1 : entry.gapValue);
@@ -275,6 +311,72 @@ export const INCOMPLETE_EVIDENCE_PENALTY = .10;
 export function incompleteEvidencePenalty(missingCount, requiredCount) {
   return requiredCount > 0 ? Math.round(INCOMPLETE_EVIDENCE_PENALTY * missingCount / requiredCount * 1e6) / 1e6 : 0;
 }
-export function incompleteEvidenceReason({ missing, present, penalty }) {
-  return `Missing ${missing.join(", ")} evidence, scored on ${present.join(", ")} only with -${penalty.toFixed(2)} penalty.`;
+// F5: a missing required signal is no longer ignored (which let one strong signal stand for the whole role and made
+// partial evidence an automatic advantage over complete evidence). It is imputed PROVISIONALLY with the pool median of
+// that signal minus IMPUTATION_SPREAD_WEIGHT robust deviations (median absolute deviation, ~ the pool's lower quartile
+// for symmetric data), floored at 0, and the model is then scored on the completed vector exactly like a fully evidenced
+// one, but never above its score on the signals it does have (imputation only lowers a partial candidate). The S20
+// coverage penalty above stays applied on top, so the explicit uncertainty is two-fold: the lowered
+// estimate (how little the pool tells about this signal) and the coverage penalty (how much of the role is unmeasured).
+// With no observation of the signal in the pool there is nothing to compare against and nobody is advantaged, so no
+// estimate is made (null) and only the coverage penalty applies. This estimate never grants eligibility: it only orders
+// candidates that other gates already admit (capability unknown still needs aptitude evidence, see eligibility-view.js).
+export const IMPUTATION_SPREAD_WEIGHT = 1;
+// Owner decision (dispersion below three observations): with fewer than DISPERSION_FLOOR_MIN_OBSERVATIONS observations
+// of a signal in the pool the median absolute deviation is 0 (one value, or identical values) or noise (two values), so
+// the estimate collapsed to the pool median and a model with a missing signal looked exactly as good as the median
+// model. Below three observations the spread therefore never drops under this conservative floor. 0.10 equals the
+// capability reference span and the S20 coverage penalty, and exceeds typical same-tier gaps (~0.03-0.05). With three
+// or more observations the measured spread stands alone: the arithmetic is unchanged.
+export const DISPERSION_FLOOR = 0.10;
+export const DISPERSION_FLOOR_MIN_OBSERVATIONS = 3;
+export const medianOf = values => {
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid];
+};
+/**
+ * @param {number[]} observed - the signal's real 0-1 values over the pool candidates that report it.
+ * @returns {{value: number, poolMedian: number, spread: number, observations: number, floorApplied?: true, measuredSpread?: number}|null}
+ *   `spread` is the spread the estimate used. With fewer than DISPERSION_FLOOR_MIN_OBSERVATIONS observations it is
+ *   max(measured MAD, DISPERSION_FLOOR) and the additive `floorApplied` and `measuredSpread` fields report it; with
+ *   three or more neither field exists and the result is unchanged.
+ */
+export function estimateMissingSignal(observed) {
+  const values = (observed ?? []).filter(Number.isFinite);
+  if (!values.length) return null;
+  const poolMedian = medianOf(values);
+  // The spread is the median absolute deviation of however many values there are. For two observations (a, b) that is
+  // the half range |b - a| / 2, so the estimate is min(a, b): exactly what adding their median as a third observation
+  // gives, i.e. LESS data is never more favourable than more data (the old "no spread below three observations" rule
+  // returned the median for [.5, .7] (.6) but .5 for [.5, .6, .7]). One observation (or identical ones) has no spread
+  // to measure (0): below three observations DISPERSION_FLOOR replaces it, see below.
+  const measuredSpread = medianOf(values.map(value => Math.abs(value - poolMedian)));
+  const round = value => Math.round(value * 1e6) / 1e6;
+  if (values.length >= DISPERSION_FLOOR_MIN_OBSERVATIONS) {
+    return { value: round(Math.max(0, poolMedian - IMPUTATION_SPREAD_WEIGHT * measuredSpread)), poolMedian: round(poolMedian), spread: round(measuredSpread), observations: values.length };
+  }
+  // Fewer than three observations: the measured spread is too thin to trust, so it cannot fall under the floor. The cap at
+  // the model's own present-signal score and the S20 coverage penalty are applied by the caller and stay unchanged.
+  const spread = Math.max(measuredSpread, DISPERSION_FLOOR);
+  return { value: round(Math.max(0, poolMedian - IMPUTATION_SPREAD_WEIGHT * spread)), poolMedian: round(poolMedian), spread: round(spread), observations: values.length, floorApplied: true, measuredSpread: round(measuredSpread) };
+}
+export function incompleteEvidenceReason({ missing, present, penalty, signals = null, measured = [] }) {
+  // F6: a missing signal the model does measure (a real magnitude with no comparable cohort to rank it against, for example a single
+  // observation in the pool) is part of the score: it is reported as measured, never as missing evidence.
+  const unranked = missing.filter(capability => measured.includes(capability));
+  if (unranked.length) {
+    const remaining = missing.filter(capability => !unranked.includes(capability));
+    if (!remaining.length) {
+      return `Measured ${unranked.join(", ")} without a comparable cohort in the pool (too few observations to rank it against peers): scored on ${[...present, `${unranked.join(", ")} by magnitude`].join(", ")}, with -${penalty.toFixed(2)} coverage penalty for the missing cohort.`;
+    }
+    return `${incompleteEvidenceReason({ missing: remaining, present: [...present, ...unranked], penalty, signals })} ${unranked.join(", ")} ${unranked.length === 1 ? "is" : "are"} measured without a comparable cohort in the pool, so ${unranked.length === 1 ? "its" : "their"} magnitude is scored but not ranked against peers.`;
+  }
+  // F5: when a pool estimate stands in for a missing signal, the score includes it: say so (it is provisional and already
+  // marked down for uncertainty) instead of claiming the score rests on the present signals only.
+  const estimated = missing.filter(capability => signals?.[capability]);
+  if (!estimated.length) return `Missing ${missing.join(", ")} evidence, scored on ${present.join(", ")} only with -${penalty.toFixed(2)} penalty.`;
+  const unestimated = missing.filter(capability => !estimated.includes(capability));
+  return `Missing ${missing.join(", ")} evidence, scored on ${present.join(", ")} plus a provisional pool-based estimate for ${estimated.join(", ")} (median minus uncertainty), with -${penalty.toFixed(2)} coverage penalty.`
+    + (unestimated.length ? ` No estimate was possible for ${unestimated.join(", ")}.` : "");
 }

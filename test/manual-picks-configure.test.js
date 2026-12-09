@@ -10,6 +10,7 @@ import { readManualPicks, readManualPicksLedger } from '../src/global/team/manua
 import { writeProjectStrategy } from '../src/global/team/project-strategy-store.js';
 import { createConversationService } from '../src/global/team/service.js';
 import { readTeamRoute } from '../src/global/team/routing-input-cache.js';
+import { EVIDENCE } from './helpers/synthetic-evidence.js';
 
 const quiet = async fn => { const log = console.log; console.log = () => {}; try { return await fn(); } finally { console.log = log; } };
 const put = async (home, rel, body) => { const path = join(home, rel); await mkdir(join(path, '..'), { recursive: true }); await writeFile(path, body); };
@@ -47,15 +48,16 @@ test('fleet set records a Codex default write in the ledger', async t => {
 
 test('a string host and an object host select the same manual pick in both routing paths', async t => {
   const f = await fixture(t);
-  const model = (adapterId, modelId, utility = 1) => ({ adapterId, modelId, accessMode: 'automatic', utility, priceInputPerMTok: 1, priceOutputPerMTok: 1 });
-  const gptA = model('codex', 'gpt-a', 2), gptB = model('codex', 'gpt-b'), sonA = model('claude', 'son-a');
+  // Stage 03B: a manual pick is judged like any candidate, so the three rows carry the benchmark values the real scorer qualifies (EVIDENCE.qualified); the pick itself is not made qualified.
+  const model = (adapterId, modelId, utility = 1) => ({ adapterId, modelId, accessMode: 'automatic', utility, priceInputPerMTok: 1, priceOutputPerMTok: 1, ...EVIDENCE.qualified });
+  const gptA = model('codex', 'gpt-a', 2), gptB = model('codex', 'gpt-b'), sonA = model('claude', 'claude-haiku-1-1');
   const models = [gptA, gptB, sonA];
   await writeProjectStrategy(f.home, f.cwd, { ...f.strategy, projectTeam: [{ role: 'Builder', model: gptA, assignmentSource: 'recommended' }] });
   await f.cache({ roles: { Builder: { pool: models } }, models,
     eligibility: { codex: { ok: true }, claude: { ok: true } },
     providerCapacity: { codex: { quotaRemainingPercent: 50 }, claude: { quotaRemainingPercent: 50 } } });
   await readManualPicks({ homeDir: f.home, persist: true });
-  await put(f.home, '.gentle-ai/state.json', JSON.stringify({ claude_phase_assignments: { 'odd-worker': { model: 'son-a' } } }));
+  await put(f.home, '.gentle-ai/state.json', JSON.stringify({ claude_phase_assignments: { 'odd-worker': { model: 'claude-haiku-1-1' } } }));
   await put(f.home, '.codex/agents/worker.toml', 'model = "gpt-b"\n');
   const NOW = Date.now();
   const strategy = { ...f.strategy, roleCapabilities: { Builder: { required: ['reasoning'] } },

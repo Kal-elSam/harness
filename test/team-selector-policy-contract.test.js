@@ -60,12 +60,14 @@ test("EFFICIENT selects the cheapest qualified candidate within each absolute de
   }
 });
 
-test("a single eligible model takes every role within the scaled cap, each with an explicit reason", () => {
-  // S43: the cap is ceil(active roles / eligible models) + 1, so one model
-  // covering three roles stays within it (cap four) instead of being an exception.
+test("a single eligible model takes at most the hard cap of two roles, each with an explicit reason, and the third seat is incomplete", () => {
+  // L126: the cap is min(2, ceil(active roles / available models)); one model never covers three roles.
   const solo = scoreAvailableModels([{ adapterId: "codex", models: [{ id: "synth-lead" }] }], AA_SYNTHETIC);
   const team = buildAiTeam(solo, { codex: { ok: true } }, null, ROLES);
-  const repeats = team.filter((entry) => entry.primary.modelId === "synth-lead");
-  assert.equal(repeats.length, 3);
+  const repeats = team.filter((entry) => entry.primary?.modelId === "synth-lead");
+  assert.equal(repeats.length, 2);
   assert.ok(repeats.every((entry) => typeof entry.reason === "string" && entry.reason.length > 0));
+  const incomplete = team.filter((entry) => !entry.primary);
+  assert.equal(incomplete.length, 1);
+  assert.match(incomplete[0].reason, /Strict model cap \(2\)/);
 });

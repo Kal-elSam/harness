@@ -1,0 +1,21 @@
+# Anthropic Developer Documentation
+
+This file provides an overview of the Anthropic API documentation and developer resources.
+
+> Trimmed from the live page index read on 2026-11-26 (official-team-readiness, live-data corrections). Only the lines the
+> adapter needs, plus neighbouring links that must not be mistaken for the models overview, are kept.
+
+## Root URL
+
+https://platform.claude.com
+
+## Docs
+
+- [Claude Opus 5.5](https://platform.claude.com/docs/en/models/opus-5-5/overview.md)
+- [Claude Sonnet 5.5](https://platform.claude.com/docs/en/models/sonnet-5-5/overview.md)
+- [Model cards](https://platform.claude.com/docs/en/resources/overview.md)
+- [Models overview](https://platform.claude.com/docs/en/models/overview.md)
+- [Overview](https://platform.claude.com/docs/en/release-notes/system-prompts/overview.md) - System prompts
+- [Choosing a model](https://platform.claude.com/docs/en/about-claude/models/choosing-a-model.md) - Choosing the right model
+- [Model deprecations](https://platform.claude.com/docs/en/about-claude/model-deprecations.md)
+- [Model IDs and versioning](https://platform.claude.com/docs/en/about-claude/models/model-ids-and-versions.md)

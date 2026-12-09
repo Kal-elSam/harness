@@ -1,19 +1,48 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { realpathSync } from "node:fs";
 import codex from "../src/global/runtime/execution-adapters/codex.js";
+import { billingWorld } from "./helpers/billing-world.js";
+
+// Billing (L8): a model-less Codex launch resolves its effective model (here the account catalog default of a scratch world, no Codex
+// config), validates it against the account catalog and passes it explicitly.
+const world = billingWorld();
+test.after(world.cleanup);
 
 test("safe headless launch uses --approve-for-me only (installed CLI rejects --sandbox + --approve-for-me)", () => {
-  const launch = codex.buildLaunch({ task: "Implement plan", cwd: "/repo", permissions: [] });
-  assert.deepEqual(launch.args, ["exec", "--json", "--approve-for-me", "Implement plan"]);
+  const launch = codex.buildLaunch({ task: "Implement plan", cwd: "/repo", permissions: [], env: world.env });
+  assert.deepEqual(launch.args.filter((arg, i, all) => arg !== "-c" && all[i - 1] !== "-c"), ["--model", "gpt-6.2-sol", "exec", "--json", "--approve-for-me", "Implement plan"]);
   assert.equal(launch.args.includes("--sandbox"), false);
   assert.equal(launch.args.includes("workspace-write"), false);
   assert.equal(launch.args.includes("--dangerously-bypass-approvals-and-sandbox"), false);
 });
 
 test("explicit yolo permission still uses the full dangerous bypass, not the safe default", () => {
-  const launch = codex.buildLaunch({ task: "Implement plan", cwd: "/repo", permissions: ["yolo"] });
-  assert.deepEqual(launch.args, ["exec", "--json", "--dangerously-bypass-approvals-and-sandbox", "Implement plan"]);
+  const launch = codex.buildLaunch({ task: "Implement plan", cwd: "/repo", permissions: ["yolo"], env: world.env });
+  assert.deepEqual(launch.args.filter((arg, i, all) => arg !== "-c" && all[i - 1] !== "-c"), ["--model", "gpt-6.2-sol", "exec", "--json", "--dangerously-bypass-approvals-and-sandbox", "Implement plan"]);
 });
+
+test("governed Codex Builder ignores user config and sets an untrusted project override", () => {
+  const cwd = realpathSync(world.project);
+  const launch = codex.buildLaunch({ task: "Implement plan", cwd, role: "Builder", env: world.env });
+  assert.deepEqual(launch.args, ["-c", `projects={"${cwd}"={trust_level="untrusted"}}`,
+    "--model", "gpt-6.2-sol", "exec", "--json", "--approve-for-me", "--ignore-user-config", "Implement plan"]);
+});
+
+test("roleless Codex preserves the exact default argv", () => {
+  const cwd = realpathSync(world.project);
+  const launch = codex.buildLaunch({ task: "Implement plan", cwd, env: world.env });
+  assert.deepEqual(launch.args, ["-c", `projects={"${cwd}"={trust_level="untrusted"}}`,
+    "--model", "gpt-6.2-sol", "exec", "--json", "--approve-for-me", "Implement plan"]);
+});
+
+for (const role of ["Reviewer", "reviewer", "Security Reviewer", "security reviewer"]) {
+  test(`governed Codex ${role} uses persistent read-only argv`, () => {
+    const launch = codex.buildLaunch({ task: "Review plan", cwd: world.project, role, env: world.env });
+    assert.deepEqual(launch.args, ["--model", "gpt-6.2-sol", "exec", "--json",
+      "--sandbox", "read-only", "--ignore-user-config", "Review plan"]);
+  });
+}
 
 // Preflight wiring to the real `codex login status` check (verifyCodexSubscriptionAuth,
 // imported from architect-codex.js and passed as this adapter's `preflight`)

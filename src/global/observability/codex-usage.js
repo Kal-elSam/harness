@@ -1,4 +1,5 @@
 import { spawn as defaultSpawn } from "node:child_process";
+import { createProviderSpawn } from "../runtime/provider-env.js";
 
 const DEFAULT_TIMEOUT_MS = 2500;
 const SOURCE = "codex app-server account/rateLimits/read";
@@ -92,12 +93,14 @@ function writeRequest(child, id, method, params) {
 export async function readCodexUsage({
   spawn = defaultSpawn,
   cwd = process.cwd(),
-  env = process.env,
-  timeoutMs = DEFAULT_TIMEOUT_MS
+  env,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+  now = Date.now
 } = {}) {
   let child;
   try {
-    child = spawn("codex", ["app-server", "--listen", "stdio://"], {
+    // Launch boundary: the environment is rebuilt from env (default: a copy of process.env) through the codex/usage allowlist.
+    child = createProviderSpawn({ provider: "codex", kind: "usage", spawnImpl: spawn })("codex", ["app-server", "--listen", "stdio://"], {
       cwd,
       env,
       stdio: ["pipe", "pipe", "pipe"]
@@ -137,7 +140,9 @@ export async function readCodexUsage({
         return;
       }
       if (message.id === rateRequestId) {
-        finish(normalizeCodexRateLimits(message.result) ?? unknown("codex returned unusable rate limits"));
+        // observedAt: when this fetch was answered (epoch ms); lets stored rows keep the original observation time.
+        const limits = normalizeCodexRateLimits(message.result);
+        finish(limits ? { ...limits, observedAt: now() } : unknown("codex returned unusable rate limits"));
       }
     }
 

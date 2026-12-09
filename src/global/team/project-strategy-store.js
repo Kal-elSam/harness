@@ -68,6 +68,10 @@ export async function writeProjectStrategy(homeDir, projectRoot, strategy, deps 
   const doc = { ...strategy, schema: PROJECT_STRATEGY_SCHEMA };
   await mkdirImpl(dirname(path), { recursive: true });
   await writeJson(path, doc);
+  // A team approval refreshes the known-reviewer snapshot (S114). Best effort and loaded lazily: it can never change an approval.
+  if (doc.status === 'active') {
+    try { await (await import('./reviewer-snapshot.js')).refreshReviewerSnapshot(homeDir, projectRoot, { trigger: 'approval' }); } catch { /* the snapshot is an aid, not part of the approval */ }
+  }
   return doc;
 }
 

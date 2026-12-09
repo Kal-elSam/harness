@@ -15,6 +15,7 @@ export function printManagedPreflight({
   summary,
   changes,
   preserved,
+  conflicts = [],
   markers = {
     start: SECTION_START,
     end: SECTION_END
@@ -32,7 +33,9 @@ export function printManagedPreflight({
   console.log(`  end:   ${markers.end}`);
   console.log("");
 
-  if (changes.length === 0) {
+  if (changes.length === 0 && conflicts.length > 0) {
+    console.log("Managed changes: not applied, a component link conflict stops the run before it writes anything.");
+  } else if (changes.length === 0) {
     console.log("Planned managed changes: none");
   } else {
     console.log("Planned managed changes:");
@@ -60,6 +63,7 @@ export function summarizeDiffPreflight(diffReport) {
   return {
     summary: diffReport.summary,
     changes: diffReport.changes,
-    preserved: diffReport.preserved
+    preserved: diffReport.preserved,
+    ...(diffReport.conflicts?.length > 0 ? { conflicts: diffReport.conflicts } : {})
   };
 }

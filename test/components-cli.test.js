@@ -17,7 +17,7 @@ test("harness components prints bundled catalog", () => {
   assert.match(result.stdout, /Kairo Runtime components \(scope: agent-global\)/);
   assert.match(result.stdout, /Bundled: 5/);
   assert.match(result.stdout, /orchestrator \(1\.0\.0\) \[default\]/);
-  assert.match(result.stdout, /sdd-core \(2\.0\.0\) \[default\]/);
+  assert.match(result.stdout, /sdd-core \(2\.0\.0\) \[optional\]/);
   assert.match(result.stdout, /engram-memory \(1\.0\.0\) \[optional\]/);
   assert.match(result.stdout, /graphify-context \(1\.0\.0\) \[optional\]/);
   assert.match(result.stdout, /agent-skills \(1\.0\.0\) \[optional\]/);

@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { gzipSync } from "node:zlib";
 import { existsSync, lstatSync } from "node:fs";
 import {
   copyFile,
@@ -220,6 +221,80 @@ function assertDeclaredBundleAsset(sourcePath, componentId, assetFile, extractDi
       `Bundle component "${componentId}" asset "${assetFile}" escapes its component directory.`
     );
   }
+}
+
+// Fixed archive time (1980-01-01T00:00:00Z): reproducible packs never carry the clock of the machine that packed them.
+export const REPRODUCIBLE_MTIME = 315532800;
+const TAR_BLOCK = 512;
+const TAR_RECORD = 10240;
+
+function tarOctal(header, offset, length, value) {
+  header.write(`${value.toString(8).padStart(length - 1, "0")}\0`, offset, length, "latin1");
+}
+
+function splitTarPath(path) {
+  if (Buffer.byteLength(path) <= 100) return { name: path, prefix: "" };
+  for (let index = path.indexOf("/"); index !== -1; index = path.indexOf("/", index + 1)) {
+    const prefix = path.slice(0, index);
+    const name = path.slice(index + 1);
+    if (Buffer.byteLength(prefix) <= 155 && Buffer.byteLength(name) <= 100) return { name, prefix };
+  }
+  throw new Error(`Archive path is too long for ustar: ${path}`);
+}
+
+/**
+ * A reproducible gzip-compressed ustar archive of regular files: entries sorted by path, uid/gid 0, no user or group
+ * names, one fixed mtime, mode 0644 or 0755 only, and a gzip header without time or host OS. The same entries always
+ * produce the same bytes, on any machine, so two packs of one commit are byte-identical.
+ * @param {Array<{ path: string, content: Buffer, executable?: boolean }>} entries
+ */
+export function createReproducibleTarGz(entries) {
+  const sorted = [...entries].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  assertSafeArchiveMembers(sorted.map((entry) => entry.path));
+  const blocks = [];
+  let previous = null;
+  for (const entry of sorted) {
+    if (entry.path === previous) throw new Error(`Duplicate archive path: ${entry.path}`);
+    previous = entry.path;
+    const content = Buffer.from(entry.content);
+    const header = Buffer.alloc(TAR_BLOCK);
+    const { name, prefix } = splitTarPath(entry.path);
+    header.write(name, 0, 100, "utf8");
+    tarOctal(header, 100, 8, entry.executable ? 0o755 : 0o644);
+    tarOctal(header, 108, 8, 0);
+    tarOctal(header, 116, 8, 0);
+    tarOctal(header, 124, 12, content.length);
+    tarOctal(header, 136, 12, REPRODUCIBLE_MTIME);
+    header.fill(0x20, 148, 156);
+    header.write("0", 156, 1, "latin1");
+    header.write("ustar\0", 257, 6, "latin1");
+    header.write("00", 263, 2, "latin1");
+    header.write(prefix, 345, 155, "utf8");
+    let checksum = 0;
+    for (const byte of header) checksum += byte;
+    header.write(`${checksum.toString(8).padStart(6, "0")}\0 `, 148, 8, "latin1");
+    blocks.push(header, content);
+    const padding = (TAR_BLOCK - (content.length % TAR_BLOCK)) % TAR_BLOCK;
+    if (padding) blocks.push(Buffer.alloc(padding));
+  }
+  blocks.push(Buffer.alloc(TAR_BLOCK * 2));
+  let tar = Buffer.concat(blocks);
+  const recordPadding = (TAR_RECORD - (tar.length % TAR_RECORD)) % TAR_RECORD;
+  if (recordPadding) tar = Buffer.concat([tar, Buffer.alloc(recordPadding)]);
+  const gzip = gzipSync(tar, { level: 9 });
+  gzip[9] = 0xff; // gzip OS byte "unknown": the packing host is not recorded.
+  return gzip;
+}
+
+/** The member names of a gzip tar archive, in archive order. */
+export function listArchiveMembers(archivePath) {
+  return listTarMembers(archivePath);
+}
+
+/** Extracts a gzip tar archive into an existing directory after refusing absolute, parent or empty member paths. */
+export async function extractArchive(archivePath, destDir) {
+  assertSafeArchiveMembers(listTarMembers(archivePath));
+  runTar(["-xzf", archivePath, "-C", destDir]);
 }
 
 function listTarMembers(archivePath) {

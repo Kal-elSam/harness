@@ -332,3 +332,55 @@ test("C7c correction: Codex requires task_complete evidence for a completed outc
   await codex(options, rows);
   assert.equal((await readCodexRolloutTelemetry(options)).records[0].outcome, "unknown");
 });
+
+// Step 3 (passive consumption): pure transcript and rollout summaries for the consumption collector.
+test("summarizeClaudeTranscript counts one API message once however many lines repeat it, and never returns content", async () => {
+  const { summarizeClaudeTranscript } = await load();
+  // One API call is logged once per content block: same message.id, same requestId, identical usage.
+  const text = [assistant("m1", start), assistant("m1", start), assistant("m1", end), assistant("m2", end), "not json", ""].map(row => typeof row === "string" ? row : JSON.stringify(row)).join("\n");
+  const summary = summarizeClaudeTranscript(text);
+  assert.deepEqual(summary.tokens, { input: 20, output: 10, cacheRead: 6, cacheWrite: 4 });
+  assert.equal(summary.model, "claude-model");
+  assert.equal(summary.messageCount, 2);
+  assert.doesNotMatch(JSON.stringify(summary), new RegExp(secret));
+  assert.equal(summarizeClaudeTranscript(""), null, "no assistant message means no measurement, never zero tokens");
+});
+
+test("readCodexRolloutByThreadIds joins by the thread id in the file name, reads only token_count and never message text", async (t) => {
+  const { readCodexRolloutByThreadIds } = await load();
+  const options = await tree(t);
+  const thread = "019ae5a6-1111-7222-8333-444455556666", other = "019ae5a6-aaaa-7bbb-8ccc-ddddeeeeffff";
+  const file = join(options.sessionsDir, "2026", "11", "19", `rollout-2026-11-19T10-00-00-${thread}.jsonl`);
+  await jsonl(file, [
+    { type: "session_meta", payload: { id: thread, instructions: secret } },
+    { type: "response_item", payload: { type: "message", content: [{ type: "output_text", text: secret }] } },
+    count(20), count(40)
+  ]);
+  const result = await readCodexRolloutByThreadIds({ sessionsDir: options.sessionsDir, threadIds: new Set([thread, other]) });
+  const found = result.records.get(thread);
+  assert.deepEqual(found.tokens, { input: 40, output: 20, cacheRead: 10, cacheWrite: 2, reasoning: 1 });
+  assert.equal(found.ref, `rollout-2026-11-19T10-00-00-${thread}.jsonl`, "an opaque basename, never a directory");
+  assert.equal(result.records.has(other), false, "an unknown thread is missing, never zero");
+  assert.doesNotMatch(JSON.stringify([...result.records]), new RegExp(secret));
+});
+
+test("readCodexRolloutByThreadIds never matches by time and treats two files for one thread as ambiguous", async (t) => {
+  const { readCodexRolloutByThreadIds } = await load();
+  const options = await tree(t);
+  const thread = "019ae5a6-1111-7222-8333-444455556666";
+  await jsonl(join(options.sessionsDir, "a", `rollout-2026-11-19T10-00-00-${thread}.jsonl`), [count(20)]);
+  await jsonl(join(options.sessionsDir, "b", `rollout-2026-11-19T11-00-00-${thread}.jsonl`), [count(30)]);
+  await jsonl(join(options.sessionsDir, "c", "rollout-2026-11-19T10-00-01-019ae5a6-9999-7999-8999-999999999999.jsonl"), [count(99)]);
+  const result = await readCodexRolloutByThreadIds({ sessionsDir: options.sessionsDir, threadIds: new Set([thread]) });
+  assert.equal(result.records.size, 0);
+  assert.deepEqual([...result.ambiguous], [thread]);
+});
+
+test("a rollout without any token_count record yields no tokens rather than zero", async (t) => {
+  const { readCodexRolloutByThreadIds } = await load();
+  const options = await tree(t);
+  const thread = "019ae5a6-1111-7222-8333-444455556666";
+  await jsonl(join(options.sessionsDir, `rollout-2026-11-19T10-00-00-${thread}.jsonl`), [{ type: "session_meta", payload: { id: thread } }]);
+  const result = await readCodexRolloutByThreadIds({ sessionsDir: options.sessionsDir, threadIds: new Set([thread]) });
+  assert.equal(result.records.size, 0);
+});

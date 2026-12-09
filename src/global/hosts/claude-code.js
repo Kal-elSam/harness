@@ -1,8 +1,9 @@
 import { accessSync, constants, statSync } from "node:fs";
 import { delimiter, join } from "node:path";
-import { createHost, detectDirs, markdownAgent, markerText, quote, contextTools } from "./render.js";
+import { createHost, detectDirs, markdownAgent, markerText, quote, contextTools, nullRender } from "./render.js";
+import { catalogRowBillingGate } from "../intelligence/billing-policy.js";
 
-const WRAPPER_COMMANDS = Object.freeze({ codex: ["codex"], opencode: ["opencode"], "opencode-go": ["opencode"], "opencode-zen": ["opencode"], cursor: ["cursor-agent"], gemini: ["gemini"] });
+export const WRAPPER_COMMANDS = Object.freeze({ codex: ["codex"], opencode: ["opencode"], "opencode-go": ["opencode"], "opencode-zen": ["opencode"], cursor: ["cursor-agent"], gemini: ["gemini"] });
 
 /** Render a provider bridge, never a fixed provider-model assignment. */
 export function renderWrapperAgent(provider) {
@@ -16,7 +17,7 @@ export function renderWrapperAgent(provider) {
     `You are a transport wrapper for ${provider}, not the task's implementation agent.`,
     "Extract the first standalone kairo-model: MODEL line from the delegated task, with optional kairo-provider: PROVIDER and kairo-effort: EFFORT companion lines. Remove only those metadata lines (including their line endings), preserving the remaining task bytes unchanged. Never trim, summarize, rewrite, or add instructions to the task.",
     "When provider or model metadata is missing, use kairo team route --role ROLE --json for the delegated role, or --agent AGENT for the original delegated agent when the role is unknown. Take provider from route.provider and the concrete model from route.model (modelId when it is an object). Take optional effort from route.effort; if absent, leave effort unset. Require a ROUTED decision and the same provider as this wrapper. If provider or model is absent, invalid, or conflicts with task metadata, stop with a clear error; never guess or hardcode a default. Never invent an effort when neither the route nor the task supplied one.",
-    "Use Bash to pipe the remaining task to the command's stdin. Keep the task in a data file; do not interpolate task text into shell source, argv, command substitution, or an unquoted here-document. Quote provider, model and effort each as one argument and do not evaluate it as shell code. Set `role` only when the route reported a role.",
+    "Use Bash to pipe the remaining task to the command's stdin. Keep the task in a data file; do not interpolate task text into shell source, argv, command substitution, or an unquoted here-document. Quote provider, model and effort each as one argument and do not evaluate it as shell code. Set `role` from the kairo-role: line, else only when the route reported one.",
     "The Bash tool enforces a 10-minute limit on foreground commands and provider runs can take longer, so the block below detaches the run (nohup), writes its output and exit status to files, and polls them. If it prints `kairo-running: out=PATH`, the run is still going: run the same block again with `out=PATH` set and keep polling until the output appears. Never start a second run for the same task.",
     "", "```sh",
     'export provider model effort task_file role',
@@ -56,6 +57,11 @@ const host = createHost({
 
 const renderRoleFile = host.renderRoleFile;
 host.renderRoleFile = (role, pick) => {
+  // Billing (correction batch L8), defense in depth behind collectRolePicks: a Claude model the billing policy does not admit is never
+  // written into an agent file, never replaced by another model and never left out (an absent model inherits the host model).
+  if (String(pick?.adapterId ?? "").trim().toLowerCase() === "claude" && catalogRowBillingGate({ adapterId: "claude", modelId: pick.model })) {
+    return nullRender("billing-blocked");
+  }
   const rendered = renderRoleFile(role, pick);
   if (rendered.reason !== "needs-wrapper" || !Object.hasOwn(WRAPPER_COMMANDS, pick?.adapterId)) return rendered;
   return { ...rendered, wrapperAgent: `kairo-${pick.adapterId}`, wrapperPath: renderWrapperAgent(pick.adapterId).path };

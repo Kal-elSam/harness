@@ -1,5 +1,6 @@
 import { createExecutionAdapter, parseNdjsonLine } from "./create-execution-adapter.js";
 import { isExecutableAvailable, probeCommand } from "../../cli-probe.js";
+import { assertProviderEnv, buildProviderEnv } from "../provider-env.js";
 
 const EXECUTABLE = "pi";
 const READ_ONLY_TOOLS = "read,grep,find,ls";
@@ -63,7 +64,9 @@ export function buildPiLaunch({
     command: EXECUTABLE,
     args,
     cwd,
-    env
+    // Pi's provider API keys are pay-per-token by nature: they pass only with an explicit authorization for pi/exec (provider-env.js),
+    // and this call site gives none, so a key in the source env is never consent. No verified OAuth modality exists in this repo for Pi.
+    env: assertProviderEnv({ provider: "pi", kind: "exec", env: buildProviderEnv({ provider: "pi", kind: "exec", sourceEnv: env }) })
   };
 }
 

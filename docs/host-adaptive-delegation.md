@@ -89,6 +89,12 @@ No answer keeps the host's own model.
   gentle-ai owned actors unrouted.
 
 Route JSON includes `host.id`, `host.source`, and `host.model` (currently null).
+With a known active host it also includes `transport` (the transport that would
+launch the routed provider, or null when nothing is routed) and, when the host
+cannot launch some provider of the request, `hostExcluded` (`provider`, `reason`).
+Host, provider, model, effort and transport stay separate fields; a host-neutral
+route carries none of them. A forced `--provider` the host cannot launch keeps its
+`host_provider_unavailable` error and message and adds the refused `transport`.
 With an active host, `team show` and the MCP team view show effective compatible
 assignments or explain why a role is unavailable. Drafts remain proposals, not
 executable assignments. Shared phase forecasts remain visible and are labeled
@@ -98,12 +104,32 @@ launch models, or change the approved strategy.
 
 ## Delegation capabilities
 
-| Active host | Eligible routes |
-| --- | --- |
-| Gentle Shell | None yet; runtime identity only, pending an admitted launch integration. |
-| Codex | Codex-native models only; never a Claude model in a native Codex agent. |
-| Claude Code | Native Claude models and existing Kairo provider bridges. |
-| OpenCode | OpenCode-backed Go/Zen catalogs, subject to existing access, billing, entitlement, quota, and role qualification gates. |
+A host can launch a provider's workers only through a transport that respects
+Kairo authority: `native_agent` (the host's own agent, only when its launch hook
+and per-launch model are verified), `provider_bridge` (a `kairo-PROVIDER` wrapper
+agent running `kairo team exec`) or `external_adapter` (`kairo team exec` run from
+the host's shell). A native mechanism that cannot enforce the routed model is
+reported in `transport.declined` and the governed external adapter is used, even
+for the host's own provider. Every gate of the route and of `kairo team exec`
+still applies; no safety gate is weakened.
+
+| Host | Worker provider | Transport | Deterministic tests | Independent review | Real operation |
+| --- | --- | --- | --- | --- | --- |
+| Claude Code | Claude | `native_agent`: Agent tool under the kairo-router launch hook | Route per role, host and transport named | Pending | Pending (owner approval needed for real launches) |
+| Claude Code | OpenAI (Codex) and other bridged providers | `provider_bridge`: `kairo-codex` wrapper running `kairo team exec` | Route per role, host and transport named | Pending | Pending (owner approval needed for real launches) |
+| Codex CLI | OpenAI (Codex) | `external_adapter`: `kairo team exec`; the native Codex agent is declined because the Codex guard admits `spawn_agent` without checking the model (launch hook and per-launch model unverified) | Route per role; `kairo team exec` with the Codex host: requested, authorized and dispatched model equal; Codex reports no model, so the observed identity stays unverified | Pending | Pending (owner approval needed for real launches) |
+| Codex CLI | Claude | `external_adapter`: `kairo team exec`; never a Claude model in a native Codex agent | Route per role; `kairo team exec` with the Codex host: requested, authorized, dispatched and client-reported model equal | Pending | Pending (owner approval needed for real launches) |
+| Codex CLI | OpenCode, Cursor, Gemini | None: refused with its reason (`hostExcluded`, or `host_provider_unavailable` with the refused `transport`) | Refusal pinned | Not applicable | Not applicable |
+| OpenCode | OpenCode Go/Zen catalogs | `native_agent` with `authority: unverified` (eligibility unchanged, subject to existing access, billing, entitlement, quota, and role qualification gates) | Unchanged | Not part of this change | Not accredited |
+| Gentle Shell | None | None yet; runtime identity only, pending an admitted launch integration | Refusal pinned | Not applicable | Not applicable |
+
+Deterministic tests use isolated homes and fake provider processes; they prove the
+routing and launch decisions, not that a direction works in real operation. The
+Codex guard is exercised only in an isolated configuration and is never registered
+in a real one by these tests. The launch ledger, the exec trace row
+(`effectiveLaunch`) and the effective-launch reader persist the host, transport
+and authorized, dispatched and reported model that `kairo team exec` hands to
+them (stage 02 Unit 5).
 
 OpenCode's generic `provider/model` syntax does not transfer a Claude or Codex
 CLI login into OpenCode. Kairo does not infer native account access from that
@@ -155,8 +181,12 @@ read-only sandbox, and do not claim OS-level containment of arbitrary effects.
 Unknown tools fail closed and require escalation; host adapters do not invent
 permissions for delegation tools absent from the core guard's recognized surface.
 
-- **Codex:** `kairo sync` installs a marker-owned `PreToolUse` entry in
-  `~/.codex/hooks.json` alongside prompt pacing. Repeated sync is idempotent;
+- **Codex:** `kairo sync` never adds the Codex `PreToolUse` guard to
+  `~/.codex/hooks.json`; it registers prompt pacing and only repoints a
+  marker-owned guard entry that is already registered (dropping duplicates).
+  Only an explicit activation (`planCodexGuard(context, false, { activate: true })`,
+  which no command calls today) registers it, and the tests exercise it only in
+  an isolated configuration. Repeated sync is idempotent;
   uninstall removes only owned entries, preserving user hooks. Codex 0.166.0's
   embedded `pre-tool-use.command.input` and `.output` JSON schemas confirm
   `tool_name`, `tool_input`, optional `agent_type`, and the denial form

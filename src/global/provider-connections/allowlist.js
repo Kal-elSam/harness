@@ -7,6 +7,8 @@
 // variable that moves a secret through argv/stdin/env. Kairo only ever starts
 // the vendor's own interactive login and lets the vendor store credentials.
 
+import { BILLING_ENV_KEYS } from "../runtime/provider-env.js";
+
 function deepFreeze(value) {
   if (value && typeof value === "object") {
     for (const child of Object.values(value)) deepFreeze(child);
@@ -70,15 +72,11 @@ export const LOGIN_SURFACE_NOTES = deepFreeze({
   "opencode-go": "You choose the provider and login method interactively; browser use depends on that choice."
 });
 
-/** Env vars that carry credentials; stripped before any provider CLI runs. */
-export const SECRET_ENV_KEYS = Object.freeze([
-  "CURSOR_API_KEY",
-  "ANTHROPIC_API_KEY",
-  "ANTHROPIC_AUTH_TOKEN",
-  "OPENAI_API_KEY",
-  "CODEX_API_KEY",
-  "OPENCODE_API_KEY"
-]);
+/**
+ * Env vars that carry credentials. Not a second list: it is the canonical billing set of runtime/provider-env.js, kept as an export
+ * for compatibility. The launch itself is decided by the policy of the module (buildProviderEnv / assertProviderEnv).
+ */
+export const SECRET_ENV_KEYS = BILLING_ENV_KEYS;
 
 export function isProviderId(value) {
   return typeof value === "string" && PROVIDER_IDS.includes(value);

@@ -1,17 +1,33 @@
+import { appendRoutingTrace } from './routing-trace.js';
+import { resolveTaskIdentity, bindTaskExecution } from './task-identity.js';
 import { homedir } from "node:os";
-import { isRoleCapabilityVerified } from "../intelligence/role-aptitude-selection.js";
-import { readOutcomeRecords } from './launch-ledger.js';
+import { seatNeedsCapabilityAcknowledgement, isStandardSeat, isCapabilityAcknowledged, staleAcknowledgementNote } from "../intelligence/role-aptitude-selection.js";
+import { readOutcomeRecords, readTaskOccupancy } from './launch-ledger.js';
+import { creditedOutcomes } from './model-identity.js';
 import { readManualPicks, manualPickForRole } from './manual-picks.js';
 import { buildManualAnalystCatalog } from './bootstrap-analyst-profile.js';
+import { resolveAdmissionActive, resolveVetoRemoval, readNegotiationRequired } from "./admission-contract.js";
+import { exhaustionState } from "./launch-gate.js";
+import { evaluateReviewAdmission } from "./task-governance.js";
+import { readBootstrapAuthors, readEffectiveTaskAuthors, bootstrapRouteArgs, modelEvidenceCatalog } from "./default-team-bootstrap.js";
+import { validateLaunchDirective, DECLARABLE_ROWS } from "./launch-decision.js";
 import { writeRoutingInputCache, readTaskAdmissionInputs, readRoutingLaunchLedger, readTeamRoute } from "./routing-input-cache.js";
-import { createRoleAptitudeEvidenceStore } from "../intelligence/role-aptitude-evidence.js";
+import { refreshCatalogForRouting } from "../catalog/routing-refresh.js";
+import { readAnthropicDocs } from "../catalog/adapters/anthropic-docs.js";
+import { readLmarenaLeaderboard } from "../intelligence/lmarena-models.js";
+import { readClaudeCatalog } from "../catalog/adapters/claude-compat.js";
+import {
+  PREFLIGHT_ERROR, PREFLIGHT_PROVIDERS, assemblePreflight, catalogSection, claudeAccess, codexAccess, emptyAccess, evidenceError,
+  providerError, quotaFromSamples, quotaFromUsage
+} from "./preflight.js";
+import { createRoleAptitudeEvidenceStore, createPersistentRoleAptitudeEvidenceStore } from "../intelligence/role-aptitude-evidence.js";
 import { createProviderConnections } from "../provider-connections/service.js";
 import { PROVIDER_IDS } from "../provider-connections/allowlist.js";
 import { readCursorAccountIdentifier } from "../provider-connections/readers.js";
 import { isDeepStrictEqual } from "node:util";
 import { createArchitecturePlan } from "../architect/architect-manager.js";
 import {
-  listTaskRecords, readExecutionLink, readTaskRecord, resolveProjectRoot, transitionTask,
+  listTaskRecords, readExecutionLink, readCanonicalTaskRecord, readTaskRecord, resolveProjectRoot, transitionTask,
   updateExecutionLink, verifyPlanForExecution, writeExecutionLink
 } from "../architect/architect-store.js";
 import { PLAN_STATES } from "../architect/architect-types.js";
@@ -34,7 +50,7 @@ import { ExecutionModeError, READ_ONLY_MODE, normalizeExecutionMode } from "./ex
 import { inspectExecutionAdapters } from "../runtime/execution-adapters/index.js";
 import { inspectEngramIntegration } from "../integrations/engram-evidence.js";
 import { hasFiniteUsage } from "./usage-summary.js";
-import { appendUsageSamples, readUsageSamples } from "../observability/usage-samples.js";
+import { OBSERVATION_SOURCES, appendUsageSamples, normalizeSampleRow, observedWindowsFromRows, readUsageSamples } from "../observability/usage-samples.js";
 import { readCodexUsage } from "../observability/codex-usage.js";
 import { readClaudeUsage } from "../observability/claude-usage.js";
 import { readOpenCodeUsage, readOpenCodeGoUsage, readOpenCodeStats } from "../observability/opencode-usage.js";
@@ -48,9 +64,10 @@ import { askProvider } from "../intelligence/quick-ask.js";
 import { resolveAssignmentAvailability } from "./assignment-availability.js";
 import { computeProjectProfile } from "./project-profile.js";
 import {
-  BLOCKED_ENTITLEMENTS, buildProjectStrategy, computeBootstrapAnalystCatalog, qualifiedRolePool, assertCompatibleProjectTeam,
+  BLOCKED_ENTITLEMENTS, buildProjectStrategy, labelledReviewSeat, computeBootstrapAnalystCatalog, qualifiedRolePool, storedProjectDemand, assertCompatibleProjectTeam,
   isStrategyStale, computeProjectTeamEditCatalog, applyProjectTeamOverride, resetProjectTeamAssignment
 } from "./project-strategy.js";
+import { providerAuthority, splitByAuthorizedProvider } from "./approval-authority.js";
 
 import { buildAnalystPrompt, deriveRoleRequirements, parseProjectAnalysis, verifyDemandAssessment, stabilizeDemandAssessment } from "./project-analysis.js";
 import { buildSanitizedSnapshot } from "./sanitized-snapshot.js";
@@ -61,11 +78,14 @@ import { readProjectStrategy, readTeamReform, writeProjectStrategy, writeTeamRef
 import {
   clearPendingTeamProposal, computeProposalId, readPendingTeamProposal, strategyHash, writePendingTeamProposal
 } from "./pending-team-proposal-store.js";
-import { buildProjectProposal } from "./project-proposal.js";
+import { buildProjectProposal, planSeatNecessity } from "./project-proposal.js";
 import { acquireProjectAnalysisLock } from "./project-analysis-lock.js";
 import { readAvailabilityRecovery, writeAvailabilityRecovery } from "./availability-recovery-store.js";
-import { approveRecoveryProposal, recoveryProposalId, rejectRecoveryProposal, runStructuralReform, runTeamRecovery, structuralSnapshot } from "./team-recovery.js";
-import { resolveProjectRoute } from "./project-router.js";
+import { approveRecoveryProposal, carryOverOverrides, decideStructuralReform, recoveryProposalId, rejectRecoveryProposal, runStructuralReform, runTeamRecovery, structuralSnapshot } from "./team-recovery.js";
+import { resolveProjectRoute, officialTeamRoute } from "./project-router.js";
+import { readTeamSelection, TEAM_SELECTION } from "./team-selection.js";
+import { readOfficialTeamState, officialSeatOf, resolveOfficialRouteProviders } from "./official-team-approval.js";
+import { readOpenRouterBenchmarks } from "../observability/openrouter-benchmarks.js";
 import { readArtificialAnalysisModels } from "../observability/artificial-analysis-models.js";
 import { readHuggingFaceLeaderboard } from "../observability/huggingface-leaderboard.js";
 import { readAgentSessionTelemetry } from "../observability/agent-session-telemetry.js";
@@ -75,7 +95,7 @@ import { loadProjectRoleCatalog } from "../intelligence/role-catalog.js";
 import { builderQuotaPool } from "../intelligence/price-tier.js";
 import { providersWithUnusedQuota } from "../intelligence/quota-pacing.js";
 import { roleTier } from "../intelligence/role-demand.js";
-import { isModelCompatibleWithRole, withRoleCatalog, currentRegistry, reconcileCatalogRoles, stripReapprovalMarkers } from "../intelligence/role-registry.js";
+import { ROLE_REGISTRY, tierReapprovalDocument, isModelCompatibleWithRole, modelRoleCompatibility, withRoleCatalog, currentRegistry, reconcileCatalogRoles, stripReapprovalMarkers } from "../intelligence/role-registry.js";
 import { probeGentle } from "../observability/gentle-probe.js";
 import { buildRoleTelemetry, kairoRunToTelemetryRecord } from "../intelligence/role-telemetry.js";
 import {
@@ -104,12 +124,15 @@ import {
   annotateWithRegistryEvidence, bestEfficientModelPerRoleGlobal, bestModelPerRole, bestModelPerRoleGlobal, buildAiTeam,
   buildEfficientTeam, scoreAvailableModels, summarizeCatalogCoverage
 } from "../intelligence/model-intelligence.js";
-import { buildTeamSelectionPool, buildAutomaticExecutionPool, buildCompleteCandidateCatalog, buildScoredCandidatePools } from "../intelligence/model-candidate-catalog.js";
+import { buildTeamSelectionPool, buildAutomaticExecutionPool, buildCompleteCandidateCatalog, buildGenerationInventory, buildScoredCandidatePools, resolveLineage } from "../intelligence/model-candidate-catalog.js";
+import { accessUpgradeRows, orderWithBoundedUpgrades } from "../intelligence/generation-competitiveness.js";
+import { billingGateFor, catalogRowBillingGate } from "../intelligence/billing-policy.js";
 import { toRuntimeModelRef } from "../intelligence/transport-registry.js";
 import { createCapabilityRegistry } from "../intelligence/model-capability-registry.js";
-import { ingestArtificialAnalysisEvidence, ingestHuggingFaceLeaderboardEvidence } from "../intelligence/model-capability-registry-sources.js";
+import { ingestArtificialAnalysisEvidence, ingestHuggingFaceLeaderboardEvidence, ingestOpenRouterBenchmarksEvidence } from "../intelligence/model-capability-registry-sources.js";
 import { readEffortOutcomes, ingestEffortOutcomeEvidence } from "../intelligence/effort-outcome-source.js";
 import { ingestOfficialSnapshotEvidence } from "../intelligence/official-benchmark-snapshots.js";
+import { ingestIndependentBenchmarkEvidence } from "../intelligence/independent-benchmark-snapshots.js";
 import { ingestKairoTelemetryEvidence } from "../intelligence/kairo-telemetry-source.js";
 import { buildProviderCapacity } from "../intelligence/subscription-pressure-source.js";
 
@@ -119,13 +142,46 @@ export const CONVERSATION_SCHEMA = "kairo.conversation/v1";
 // not just answering from the prompt text) — genuinely slower than a
 // quick ASK-mode question, so it gets real room instead of quick-ask's
 // 30s default.
-const BOOTSTRAP_ANALYST_TIMEOUT_MS = 180_000;
+const BOOTSTRAP_ANALYST_TIMEOUT_MS = 600_000;
 
 /** Longest a last good Codex catalog stands in for a failed model/list read. */
 const CODEX_CATALOG_FALLBACK_MAX_AGE_MS = 24 * 60 * 60_000;
 
 /** Max Claude entitlement probes per `/models --verify-access` sweep. */
 const CLAUDE_ENTITLEMENT_MAX_PROBES = 12;
+
+/**
+ * The ids of the unverified Claude models that are the next generation of a lineage the account already has verified access to: the
+ * access probes the generation policy needs (a pending successor can never be a candidate until its access is verified). Newest first.
+ * Never an owner-consent family (a probe may bill credits). Pure; nothing is probed.
+ * @param {Array<{id: string, verified: boolean}>} models
+ */
+/** The billing refusal of a Claude id, or null when billing admits it (slice 1): a refused id is never probed. */
+const claudeBillingGate = (modelId) => billingGateFor({ adapterId: "claude", modelId });
+
+/**
+ * The analyst catalog with billing applied (slice 1): a billing-blocked row stays listed (the catalog keeps Fable visible) but is
+ * neither available nor selectable, carries the refusal, and is never the recommended default.
+ */
+function withAnalystBillingGate(catalog) {
+  if (!catalog || !Array.isArray(catalog.models)) return catalog;
+  const blockedKeys = new Set();
+  const models = catalog.models.map((model) => {
+    const gate = catalogRowBillingGate(model);
+    if (!gate) return model;
+    blockedKeys.add(model.candidateKey);
+    return { ...model, available: false, selectable: false, cause: gate.code, causeReason: gate.message, recommendationTags: [],
+      billing: { state: gate.state, reason: gate.reason, source: gate.source } };
+  });
+  if (!blockedKeys.size) return catalog;
+  const recommendedModel = blockedKeys.has(catalog.recommendedModel?.candidateKey) ? null : catalog.recommendedModel;
+  return { ...catalog, models, recommendedModel };
+}
+
+function pendingUpgradeProbeIds(models) {
+  return accessUpgradeRows(models.map(({ id, verified }) => ({ adapterId: "claude", modelId: id, ...(resolveLineage(id) ?? { lineageKey: null, generation: null }),
+    accessVerified: verified, ...(claudeBillingGate(id) ? { probePolicy: "owner_consent" } : {}) }))).map(row => row.modelId);
+}
 
 /**
  * Cost statement printed before any Claude entitlement spawn. Economy is
@@ -155,10 +211,32 @@ function isPersistableEntitlementStatus(status) {
 
 // A 429 temporary limit is persisted too (short-TTL evidence), but only as
 // unverified+limit, so every DENIED/UNVERIFIED gate keeps failing closed.
+// A probe that timed out on every attempt is persisted too, as the distinct
+// technical status `probe_timeout` (never denied, never access).
 function isPersistableEntitlementResult(result) {
   return isPersistableEntitlementStatus(result?.status)
-    || (result?.status === ENTITLEMENT.UNVERIFIED && result?.limit === "temporary");
+    || (result?.status === ENTITLEMENT.UNVERIFIED && result?.limit === "temporary")
+    || isProbeTimeoutResult(result);
 }
+
+function isProbeTimeoutResult(result) {
+  return result?.status === ENTITLEMENT.UNVERIFIED && result?.cause === "timeout";
+}
+
+/**
+ * The evidence state of one verify-access row, additive to `status`:
+ * allowed | denied | probe_timeout | temporary_limit | expired | never_tested.
+ * `status` stays the gating vocabulary (a timeout is `unverified`, never access).
+ */
+function accessEvidenceState(entry) {
+  if (isProbeTimeoutResult(entry) || entry?.evidenceState === "probe_timeout") return "probe_timeout";
+  if (entry?.status === ENTITLEMENT.ALLOWED) return "allowed";
+  if (entry?.status === ENTITLEMENT.DENIED) return "denied";
+  if (entry?.limit === "temporary") return "temporary_limit";
+  return entry?.probedAt && entry?.evidenceState !== "never_tested" ? "expired" : "never_tested";
+}
+
+const PROBE_TIMEOUT_REASON = "Claude entitlement probe timed out on every attempt; no access verdict (technical result, not a denial). Re-probe with kairo team verify-access --refresh";
 
 // Identity is enforced only when the auth probe reports an `accountIdentifier`
 // key (the real verifier always does, null when unidentifiable). Fakes that
@@ -238,19 +316,25 @@ export function buildAccessVerificationPlan({ eligibility = {}, claudeModels = [
   for (const adapterId of teamProviders) {
     if (eligibility[adapterId]?.ok !== true) continue;
     if (adapterId === "claude" && claudeModels.length > 0) {
-      const checks = claudeModels.map((model) => {
+      const checks = claudeModels.filter((model) => !claudeBillingGate(model.id)).map((model) => {
         const entry = claudeEntitlement[model.id] ?? { status: ENTITLEMENT.UNVERIFIED };
         const cachedStatus = evidenceStatusLabel(entry.status);
         return {
           id: `claude::${model.id}`, kind: "model", modelId: model.id, label: model.displayName ?? model.id,
           state: cachedStatus ? "reusable" : "pending",
-          reason: cachedStatus ? null : (entry.probedAt ? "stale" : "never_verified"),
+          reason: cachedStatus ? null : (entry.evidenceState === "probe_timeout" ? "probe_timeout" : entry.probedAt ? "stale" : "never_verified"),
           cachedStatus, age: cachedStatus ? (entry.age ?? null) : null
         };
       });
+      // A pending successor of a lineage the account already verified leads the pending checks, inside the same cap: its access probe
+      // is what the generation policy waits for. Without such a successor the order is exactly the catalog's.
+      const upgrades = pendingUpgradeProbeIds(checks.map((check) => ({ id: check.modelId, verified: check.cachedStatus === "allowed" })))
+        .filter((id) => checks.some((check) => check.modelId === id && check.state === "pending"));
+      // At most half of the cap is reserved: unrelated pending models are never starved, and the same rule orders the explicit sweep.
+      const ordered = orderWithBoundedUpgrades(checks, upgrades, CLAUDE_ENTITLEMENT_MAX_PROBES, (check) => check.modelId);
       // Same probe cap the explicit verify path has always honored.
       let pendingSeen = 0;
-      const capped = checks.filter((check) => check.state !== "pending" || (pendingSeen += 1) <= CLAUDE_ENTITLEMENT_MAX_PROBES);
+      const capped = ordered.filter((check) => check.state !== "pending" || (pendingSeen += 1) <= CLAUDE_ENTITLEMENT_MAX_PROBES);
       subscriptions.push(summarizeSubscription("claude", "model", capped));
     }
     if (adapterId === "cursor" && cursorModels.length > 0) {
@@ -538,11 +622,66 @@ function teamRole(role, model, providers, intelligence) {
   };
 }
 
+/**
+ * qualifiedRolePool over the authorized providers only (03B B1): the candidates of a provider outside `teamProviders` (default: the existing policy) are
+ * removed before qualification and before the price band, the way buildProjectStrategy filters, and reported as excluded rows with the authorization gate
+ * and reason. One helper for every pool site of this module (the routing input cache and the per-task distribution).
+ */
+export function authorizedRolePool(args, teamProviders = null) {
+  const { authorized, excluded } = splitByAuthorizedProvider(args.models, { teamProviders, role: args.role });
+  const built = qualifiedRolePool({ ...args, models: authorized });
+  return excluded.length ? { ...built, excluded } : built;
+}
+
+/**
+ * The inputs the routing input cache is written from, for an approved team. One function for the snapshot that writes it and for tests that
+ * need the same document. The cache holds scored models only; the identities of the unscored ones travel in `unscoredModels`, so a cached
+ * route can join the evidence catalog the way the gates do (a saved team's model reference carries no evidence status).
+ */
+export function routingCacheInputs({ strategy, teamSelectionPool, eligibility, registry, ownedEvidenceStore, accountKey, roleCatalog, modelEntitlement, providerCapacity, scoredAll, unscoredModels = [], catalogAvailability = {}, teamProviders = null, now }) {
+  const roles = Object.fromEntries((strategy.projectTeam ?? []).map(seat => {
+    // 03B B1: the pool is computed over the authorized providers only (the resolved teamProviders, else the existing policy), before qualification and the price band.
+    const built = authorizedRolePool({ role: seat.role, models: teamSelectionPool, eligibility, registry, ownedEvidenceStore, accountKey, roleCapabilities: strategy.roleCapabilities, roleCatalog, projectDemand: storedProjectDemand(strategy) }, teamProviders);
+    const pool = built.all;
+    // S6: a standard seat has no evidence-qualified pool by definition. Its own model, and only that one, stays qualified through the
+    // cache, so a cached route and the launch decision can represent it; no other unscored model is admitted by this.
+    const own = isStandardSeat(seat) && seat.model?.adapterId && seat.model?.modelId && providerAuthority({ provider: seat.model.adapterId, teamProviders }).authorized
+      && !pool.some(row => row.adapterId === seat.model.adapterId && row.modelId === seat.model.modelId)
+      ? [{ adapterId: seat.model.adapterId, modelId: seat.model.modelId, displayName: seat.model.displayName ?? null, accessMode: seat.model.accessMode ?? 'automatic', utility: 0 }] : [];
+    return [seat.role, { pool: [...pool, ...own], ...(built.excluded?.length ? { excluded: built.excluded } : {}) }];
+  }));
+  return { generatedAt: now, approvedAt: strategy.approvedAt, roles, eligibility, modelEntitlement, providerCapacity, models: scoredAll, registry,
+    unscoredModels: unscoredModels.map(({ adapterId, modelId, candidateKey }) => ({ adapterId, modelId, ...(candidateKey ? { candidateKey } : {}) })),
+    // Additive and only present while a team provider's catalog is unavailable (see snapshot()).
+    ...(Object.keys(catalogAvailability).length ? { catalogAvailability } : {}) };
+}
+
+/**
+ * The local `team preflight` quota through the trusted-observation rule (odd/tasks/runtime-stage-02.md S2), over the rows already read:
+ * only a real observation from a source registered for the provider counts (latestObservedWindows' rule). A window without trusted
+ * evidence (nothing stored, legacy, unregistered, estimated or attributed rows) is unknown: the provider is then neither available nor
+ * exhausted, the window is listed in `unknownWindows` with its reason, and the trusted windows keep their own rows and validity. The
+ * section's validity becomes `unknown` only where it would otherwise read `fresh`; an expired trusted window keeps `expired`.
+ */
+function trustedPreflightQuota({ samples, provider, source, nowMs }) {
+  const trusted = (samples ?? []).filter(row => {
+    const normalized = normalizeSampleRow(row);
+    return normalized.kind === "observed" && OBSERVATION_SOURCES[normalized.source]?.provider === provider
+      && Number.isFinite(normalized.observedAt) && normalized.observedAt <= nowMs && Number.isFinite(normalized.validUntil);
+  });
+  const section = quotaFromSamples({ samples: trusted, source, nowMs });
+  const states = observedWindowsFromRows(samples, provider, nowMs);
+  const unknownWindows = states.filter(window => window.state === "unknown").map(window => ({ kind: window.window, reason: window.reason }));
+  const exhausted = section.exhausted === true || states.some(window => window.state === "exhausted");
+  if (!unknownWindows.length && exhausted === (section.exhausted === true)) return section;
+  const validity = unknownWindows.length && section.validity === "fresh" ? { validity: "unknown" } : {};
+  return { ...section, available: false, ...validity, ...(unknownWindows.length ? { unknownWindows } : {}), ...(exhausted ? { exhausted: true } : {}) };
+}
+
 /** Join scored evidence and explicitly unscored catalog identities for gates.
  * Model references in saved teams intentionally omit evidence status. */
 function modelEvidenceCatalogFor(intelligence = {}) {
-  return [...(intelligence.scoredAll ?? []), ...(intelligence.unscoredModels ?? [])
-    .map(model => ({ ...model, evidenceStatus: "unscored" }))];
+  return modelEvidenceCatalog(intelligence);
 }
 
 /** Bootstrap Analyst catalog from the snapshot's model intelligence (shared by preflight and the setup read). */
@@ -551,10 +690,10 @@ function analystCatalogFor(intelligence = {}, teamProviders = DEFAULT_TEAM_PROVI
     scoredAll = [], manualSelectionScoredPool = scoredAll, deniedScoredPool = [], eligibility = {}, registry = null,
     providerCapacity = null, unscoredModels = [], analystUnscoredModels = unscoredModels
   } = intelligence;
-  return computeBootstrapAnalystCatalog({
+  return withAnalystBillingGate(computeBootstrapAnalystCatalog({
     scoredAll, manualSelectionScoredPool, deniedScoredPool, eligibility, registry, providerCapacity,
     unscoredModels: analystUnscoredModels, teamProviders
-  });
+  }));
 }
 
 /** A malformed link/run record is typed corrupt evidence, never a thrown read. */
@@ -572,17 +711,23 @@ function unreadableExecution(error) {
 export { qualifiedRolePool };
 
 export function createConversationService(deps = {}) {
-  const activeHost = resolveActiveHost({ host: deps.activeHost, env: deps.env ?? {} });
+  // `accountScope` (the preflight CLI) builds a service that never routes: account-level evidence does not depend on which
+  // host runs the command, so mixed or invalid host markers must not abort it. Every other construction resolves as before.
+  const activeHost = deps.accountScope === true ? { id: null, source: 'unknown', model: null }
+    : resolveActiveHost({ host: deps.activeHost, env: deps.env ?? {} });
   const ownedEvidenceStore = deps.ownedEvidenceStore ?? createRoleAptitudeEvidenceStore();
   const ownedEvidenceAccountKey = deps.ownedEvidenceAccountKey ?? "default";
   // Keep selection-only inputs out of public snapshots. Key by snapshot so
   // concurrent project reads cannot overwrite one another's candidate pool.
   const teamSelectionPools = new WeakMap();
+  const generationInventories = new WeakMap();
   const structuralCatalogs = new WeakMap();
+  // Per snapshot: team providers whose catalog read came back empty or failed (reason code and time).
+  const catalogAvailabilities = new WeakMap();
   const resolveRoot = deps.resolveRoot ?? resolveProjectRoot;
   const createPlan = deps.createPlan ?? createArchitecturePlan;
   const listPlans = deps.listPlans ?? listTaskRecords;
-  const readPlan = deps.readPlan ?? readTaskRecord;
+  const readPlan = deps.readPlan ?? readCanonicalTaskRecord;
   const transition = deps.transition ?? transitionTask;
   const homeDir = deps.homeDir ?? resolveHomeDir();
   // Providers allowed to hold team roles: injected, else the user profile, else the default.
@@ -734,6 +879,11 @@ export function createConversationService(deps = {}) {
   const readArtificialAnalysisModelsCached = createCachedProbe(
     (args) => readArtificialAnalysisModelsImpl({ ...args, homeDir }), artificialAnalysisTtlMs
   );
+  const readOpenRouterBenchmarksCached = createCachedProbe(
+    args => (deps.readOpenRouterBenchmarks ?? readOpenRouterBenchmarks)({
+      ...args, homeDir, env: deps.env ?? process.env
+    }), deps.openRouterBenchmarksTtlMs ?? 60_000
+  );
   const readHuggingFaceLeaderboardImpl = deps.readHuggingFaceLeaderboard ?? readHuggingFaceLeaderboard;
   const readHuggingFaceLeaderboardCached = createCachedProbe(
     (datasetId) => readHuggingFaceLeaderboardImpl({ datasetId, homeDir }), huggingFaceLeaderboardTtlMs
@@ -822,6 +972,15 @@ export function createConversationService(deps = {}) {
       return null;
     }
   }, claudeSubscriptionAuthTtlMs);
+  // One place for the reader invalidation both explicit refreshes need (routing refresh and preflight refresh).
+  const invalidateProbes = (probes) => { for (const probe of probes) probe.invalidate(); };
+  // The offline Claude catalog snapshot step shared by the routing refresh and the preflight refresh. It writes only under
+  // the catalog directory and never fails: an error becomes a reason code.
+  const refreshCatalog = (entitlement) => refreshCatalogForRouting({
+    homeDir, now, entitlement, readModels: readClaudeModelsImpl,
+    deps: { ...(deps.catalogRefreshDeps ?? {}), ...(deps.refreshClaudeCatalog ? { refresh: deps.refreshClaudeCatalog } : {}) }
+  });
+  const readUsageSamplesImpl = deps.readUsageSamples ?? readUsageSamples;
 
   async function executionFor(projectRoot, taskId) {
     let link;
@@ -1002,6 +1161,89 @@ export function createConversationService(deps = {}) {
     return { rebuilt, activated: roles.activated, deactivated: roles.deactivated };
   }
 
+  const MANUAL_BLOCKS = {
+    authority_requires_frontier: "this seat needs a frontier model",
+    frontier_non_authority: "cell leads never hold frontier models",
+    frontier_labor: "frontier models cannot hold labor roles"
+  };
+
+  /**
+   * The ONE validation of a carried manual assignment, shared by rebuild, recovery and structural reform. Returns why the seat
+   * cannot be restored, or null when it is still valid today. Checked against current access (entitlement), provider eligibility,
+   * role class, the acknowledgement for this role and model, the single Builder provider and reviewer independence against the
+   * team as formed (plus the manual seats already kept). Nothing is assumed from the stored record.
+   * Reasons: the role is no longer part of this team; PROVIDER is no longer a team provider; access to it is denied|unverified;
+   * it is no longer offered for this role; PROVIDER is not eligible now; the role-class reasons (MANUAL_BLOCKS); its capability
+   * acknowledgement is missing or does not match this role and model; ROLE needs a different provider than every Builder;
+   * all Builders must use one provider.
+   */
+  function manualAssignmentProblem(entry, working, ctx) {
+    const { intelligence, teamProviders, tiers, registry, admissionActive } = ctx;
+    const { adapterId, modelId } = entry.model;
+    if (!working.projectTeam.some((row) => row.role === entry.role) && !working.unseatedRoles?.some((row) => row.role === entry.role)) return "the role is no longer part of this team";
+    if (!teamProviders.includes(adapterId)) return `${adapterId} is no longer a team provider`;
+    const known = [...(intelligence.manualSelectionScoredPool ?? intelligence.scoredAll ?? []), ...(intelligence.unscoredModels ?? [])]
+      .find((row) => row.adapterId === adapterId && row.modelId === modelId);
+    if (known && BLOCKED_ENTITLEMENTS.has(known.entitlement)) return `access to it is ${known.entitlement}${known.entitlementReason ? ` (${known.entitlementReason})` : ""}`;
+    // The edit catalog exists for the built-in roles; a project-defined role has none, so only the access check applies to it.
+    if (ROLE_REGISTRY[entry.role]) {
+      const offered = computeProjectTeamEditCatalog(entry.role, { ...intelligence, teamProviders }).models
+        .find((row) => row.adapterId === adapterId && row.modelId === modelId);
+      if (!offered) return "it is no longer offered for this role";
+    }
+    const eligible = intelligence.eligibility?.[adapterId];
+    if (eligible?.ok === false && !["quota_exhausted", "quota_reserve"].includes(eligible.cause)) return `${adapterId} is not eligible now (${eligible.reason ?? "no reason given"})`;
+    // Recovery and reform keep the contract they always had for class, capability and independence conflicts: the carried seat
+    // is restored and the validation of the formed team refuses it (same error, previous team keeps serving). Only rebuild,
+    // a user command, reports those as "not kept".
+    const compatibility = modelRoleCompatibility(entry.model, entry.role, tiers, registry);
+    if (ctx.reportConflicts && !compatibility.compatible) return MANUAL_BLOCKS[compatibility.reason] ?? "it does not fit the role class";
+    const evidenceModel = tiers.find((row) => row.adapterId === adapterId && row.modelId === modelId) ?? entry.model;
+    if (seatNeedsCapabilityAcknowledgement(entry, evidenceModel, entry.role, { store: ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, evidence: entry.decisionEvidence?.ownedEvidence })
+        && !isCapabilityAcknowledged(entry)) return "its capability acknowledgement is missing or does not match this role and model";
+    const others = new Set(working.projectTeam.filter((row) => row.role !== entry.role && registry[row.role]?.builder).map((row) => row.model?.adapterId).filter(Boolean));
+    if (ctx.reportConflicts && !admissionActive && new Set(teamProviders).size > 1) {
+      if (registry[entry.role]?.independentReview && others.has(adapterId) && !labelledReviewSeat({ entry, projectTeam: working.projectTeam, models: tiers, strategy: working, registry })?.accepted) return `${entry.role} needs a different provider than every Builder (${[...others].join(", ")})`;
+      if (registry[entry.role]?.builder && new Set(teamProviders).size === 2 && others.size > 0 && !(others.size === 1 && others.has(adapterId))) {
+        return `all Builders must use one provider (${[...others].join(", ")}) so review can use the other`;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Restores the user's manual assignments from `previous` onto the freshly formed `formed` team, keeping only those that pass
+   * manualAssignmentProblem; the rest are reported with role, model and reason and their seats stay what formation produced.
+   * Builders are checked first so reviewer independence sees them. It never writes an acknowledgement: the carried record is the
+   * one the user's own assignment made for this role and model, or none.
+   */
+  async function carryValidManualAssignments({ projectRoot, intelligence, previous, formed, teamProviders = null, reportConflicts = false }) {
+    const manual = (previous?.projectTeam ?? []).filter((entry) => entry.assignmentSource === "override" && entry.model);
+    if (!manual.length) return { rebuilt: formed, manualAssignments: null };
+    const providers = teamProviders ?? await teamProvidersFor(projectRoot);
+    const registry = loadProjectRoleCatalogImpl({ projectRoot }).registry;
+    const ctx = { reportConflicts, intelligence, teamProviders: providers, registry, tiers: modelEvidenceCatalogFor(intelligence),
+      admissionActive: await resolveVetoRemoval(homeDir, projectRoot, { declared: true }) };
+    const ordered = [...manual].sort((a, b) => Number(registry[b.role]?.builder === true) - Number(registry[a.role]?.builder === true));
+    const kept = [];
+    const dropped = [];
+    let working = formed;
+    for (const entry of ordered) {
+      const reason = manualAssignmentProblem(entry, working, ctx);
+      if (reason) { dropped.push({ role: entry.role, model: entry.model.displayName ?? entry.model.modelId, reason }); continue; }
+      kept.push(entry);
+      working = carryOverOverrides(working, { projectTeam: [entry] }, providers);
+    }
+    const name = (entry) => ({ role: entry.role, model: entry.model.displayName ?? entry.model.modelId });
+    return { rebuilt: working, manualAssignments: { kept: manual.filter((entry) => kept.includes(entry)).map(name), dropped } };
+  }
+
+  async function keepManualAssignments(service, projectRoot, stored, formed) {
+    if (!(stored.projectTeam ?? []).some((entry) => entry.assignmentSource === "override" && entry.model)) return { rebuilt: formed, manualAssignments: null };
+    const intelligence = (await service.snapshot({ cwd: projectRoot })).modelIntelligence ?? {};
+    return carryValidManualAssignments({ projectRoot, intelligence, previous: stored, formed, reportConflicts: true });
+  }
+
   // runBootstrapAnalysis's body, run only while the project analysis lock
   // is held (see runBootstrapAnalysis). `persist: false` returns the
   // suggested strategy without writing it: automatic team recovery must not
@@ -1009,7 +1251,7 @@ export function createConversationService(deps = {}) {
   // Optional `onProgress({ stage, analyst, startedAt, elapsedMs })` mirrors
   // verification_progress — stages: preparing, consulting_analyst,
   // processing, building_team. Never invents percentages or private thoughts.
-  async function runLockedBootstrapAnalysis({ projectRoot, profile, candidates, analyst, projectGoal = null, persist = true, onProgress = null }) {
+  async function runLockedBootstrapAnalysis({ projectRoot, profile, candidates, analyst, projectGoal = null, persist = true, onProgress = null, timeoutMs = BOOTSTRAP_ANALYST_TIMEOUT_MS }) {
     const startedAt = Date.now();
     const analystLabel = analyst?.model?.displayName
       ?? analyst?.model?.modelId
@@ -1054,6 +1296,7 @@ export function createConversationService(deps = {}) {
       const prompt = buildAnalystPrompt(profile, undefined, snapshot.exclusionSummary ?? null, { projectGoal: goal, roleCatalog });
       const adapter = createBootstrapAnalyzerAdapterImpl(analyst.model.adapterId, {
         modelId: analyst.model.modelId,
+        projectRoot,
         deps: {
           askProvider: askProviderImpl, runCodexSandboxedBootstrap: runCodexSandboxedBootstrapImpl, isolationDeps: codexIsolationDeps,
           verifyClaudeSubscriptionAuth: verifyClaudeSubscriptionAuthImpl, readClaudeModels: readClaudeModelsImpl,
@@ -1070,10 +1313,15 @@ export function createConversationService(deps = {}) {
       // instead of timing out mid-investigation.
       emitProgress("consulting_analyst");
       const response = await adapter.analyze({
-        question: prompt, snapshotRoot: snapshot.snapshotRoot, timeoutMs: BOOTSTRAP_ANALYST_TIMEOUT_MS
+        question: prompt, snapshotRoot: snapshot.snapshotRoot, timeoutMs
       });
       if (response.status !== "answered") {
-        throw new Error(`Bootstrap Analyst did not answer: ${response.error ?? response.status}`);
+        const failure = new Error(`Bootstrap Analyst did not answer: ${response.error ?? response.status}`);
+        if (response.code === "analyst_timeout") {
+          failure.code = "analyst_timeout";
+          failure.timeoutMs = timeoutMs;
+        }
+        throw failure;
       }
       emitProgress("processing");
       const parsed = parseProjectAnalysisImpl(response.answer);
@@ -1083,7 +1331,10 @@ export function createConversationService(deps = {}) {
       // OWN evidence cites at least one real file the analyst actually
       // had access to — one well-evidenced role need can no longer
       // vouch for every other role need in the same response.
-      const roleRequirements = deriveRoleRequirementsImpl(parsed.analysis, profile.roleRequirements, snapshot.copiedFiles, roleCatalog);
+      const derivedRequirements = deriveRoleRequirementsImpl(parsed.analysis, profile.roleRequirements, snapshot.copiedFiles, roleCatalog);
+      // MA53: the goal and the repository signals add the roles the task needs before the selector staffs the team.
+      const seatPlan = await planSeatNecessity({ root: projectRoot, profile, analysis: parsed.analysis, goal, roleRequirements: derivedRequirements }).catch(() => null);
+      const roleRequirements = seatPlan?.requirements ?? derivedRequirements;
       // S35: the verified demand assessment, not tooling presence, drives floors.
       const verifiedAssessment = verifyDemandAssessment(parsed.analysis.demandAssessment, snapshot.copiedFiles);
       const previousStrategy = verifiedAssessment ? await readProjectStrategyImpl(homeDir, projectRoot) : null;
@@ -1091,7 +1342,7 @@ export function createConversationService(deps = {}) {
       emitProgress("building_team");
       const assigned = assignAnalyzedProject({ ...profile, roleRequirements, demandAssessment }, candidates, analyst, { roleCatalog, projectGoal: goal, orchestrator, teamProviders: await teamProvidersFor(projectRoot) });
       // S13: the generic cell/seat/specialty proposal rides on the suggested strategy, so the existing approval applies to it.
-      const proposal = await buildProjectProposal({ root: projectRoot, profile, analysis: parsed.analysis, homeDir: deps.skillHomeDir ?? homedir(), catalog: await readSkillCatalogImpl(projectRoot).catch(() => null) }).catch(() => null);
+      const proposal = await buildProjectProposal({ root: projectRoot, profile, analysis: parsed.analysis, goal, roleRequirements: derivedRequirements, plan: seatPlan, homeDir: deps.skillHomeDir ?? homedir(), catalog: await readSkillCatalogImpl(projectRoot).catch(() => null) }).catch(() => null);
       const strategy = proposal ? { ...assigned, proposal } : assigned;
       if (persist) await writeProjectStrategyImpl(homeDir, projectRoot, strategy);
       return {
@@ -1261,7 +1512,8 @@ export function createConversationService(deps = {}) {
           ...accountIdentity(claudeAuth),
           catalogIds: (claudeCatalog.models ?? []).map((m) => m.id),
           now: now(),
-          ttlMs: deps.claudeEntitlementTtlMs ?? DEFAULT_ENTITLEMENT_TTL_MS
+          ttlMs: deps.claudeEntitlementTtlMs ?? DEFAULT_ENTITLEMENT_TTL_MS,
+          ...(deps.claudeProbeTimeoutTtlMs !== undefined ? { probeTimeoutTtlMs: deps.claudeProbeTimeoutTtlMs } : {})
         }));
         const catalogsByAdapter = {
           codex: codexCatalog?.models ?? [],
@@ -1317,12 +1569,11 @@ export function createConversationService(deps = {}) {
           { modelEntitlement }
         );
         // The Recommendation Pool: scoredAllRaw joined with its real
-        // identity, with genuinely superseded generations excluded —
+        // identity (superseded generations stay: lineage only) —
         // QUALITY/EFFICIENT TEAM and ProjectStrategy consume THIS, never
-        // scoredAllRaw directly, so an old generation Cursor still
-        // re-exposes (e.g. Claude Sonnet 4) naturally stops competing
-        // without buildAiTeam/buildEfficientTeam's own ranking logic
-        // needing to know why. Access-mode-manual candidates may stay in
+        // scoredAllRaw directly. An old generation Cursor still
+        // re-exposes (e.g. Claude Sonnet 4) competes like any other candidate,
+        // on its access and evidence. Access-mode-manual candidates may stay in
         // it, but per-model entitlement fails closed: unverified Claude is
         // reserved for the separate explicit manual-selection pool below.
         const { recommendationPool: scoredAll, manualSelectionPool: manualSelectionScoredPool, deniedPool: deniedScoredPool } = buildScoredCandidatePools(
@@ -1330,6 +1581,9 @@ export function createConversationService(deps = {}) {
           completeCandidateCatalog
         );
         const teamSelectionPool = buildTeamSelectionPool(scoredAllRaw, completeCandidateCatalog);
+        // The lineage inventory: every non-denied catalog row (unverified and owner-consent families included), a view separate from the
+        // executable pool above. It plans the evaluation of a newer generation; it never lets a model pass an access or aptitude gate.
+        const generationInventory = buildGenerationInventory(scoredAllRaw, completeCandidateCatalog);
         const eligibleRecommendations = scoredAll.filter((candidate) => eligibility[candidate.adapterId]?.ok === true);
         // The Automatic Execution Pool: the real subset of scoredAll
         // Kairo could actually launch itself right now (accessMode
@@ -1371,23 +1625,17 @@ export function createConversationService(deps = {}) {
         const analystUnscoredModels = completeCandidateCatalog
           .filter((candidate) => (
             candidate.evidenceStatus === "unscored"
-            && candidate.lifecycle !== "superseded"
             && candidate.entitlement !== ENTITLEMENT.DENIED
           ))
           .map(toUnscoredRow);
         const unscoredModels = completeCandidateCatalog
-          // Same "not superseded" real rule the Recommendation Pool
-          // applies to SCORED candidates (buildRecommendationPool) — an
-          // unscored candidate with a real, proven newer same-lineage
-          // successor is exactly as stale as a scored one would be, and
-          // must never surface in /models --evidence's UNSCORED list or
-          // the projectTeam edit catalog as if it were still current.
+          // Lifecycle never excludes an unscored candidate (superseded is lineage
+          // information only); access does.
           // "Unavailable" (denied OR unverified) means absent here too —
           // this exact array is what aiTeamDetailLines() (/models
           // --evidence) renders directly, unfiltered by anything else.
           .filter((candidate) => (
             candidate.evidenceStatus === "unscored"
-            && candidate.lifecycle !== "superseded"
             && !BLOCKED_ENTITLEMENTS.has(candidate.entitlement)
           ))
           .map(toUnscoredRow);
@@ -1405,7 +1653,7 @@ export function createConversationService(deps = {}) {
         const registry = createCapabilityRegistry();
         ingestArtificialAnalysisEvidence(
           registry, Object.keys(catalogsByAdapter).map((adapterId) => ({ adapterId, models: catalogsByAdapter[adapterId] ?? [] })),
-          aa.models, { fetchedAt: aa.fetchedAt ?? new Date().toISOString() }
+          aa.models, { fetchedAt: aa.fetchedAt ?? new Date().toISOString(), retrievedAt: aa.fetchedAt ?? null }
         );
         const hle = await readHuggingFaceLeaderboardCached("cais/hle", "cais/hle").catch(() => null);
         if (hle?.entries?.length) {
@@ -1421,7 +1669,15 @@ export function createConversationService(deps = {}) {
             hle.entries, { metric: "hle", scale: "hundred", fetchedAt: hle.fetchedAt }
           );
         }
+        const openRouter = await readOpenRouterBenchmarksCached("global", {}).catch(() => null);
+        if (openRouter?.rows?.length) {
+          (deps.ingestOpenRouterBenchmarksEvidence ?? ingestOpenRouterBenchmarksEvidence)(
+            registry, Object.entries(catalogsByAdapter).map(([adapterId, models]) => ({ adapterId, models: models ?? [] })),
+            openRouter.rows, { fetchedAt: openRouter.fetchedAt }
+          );
+        }
         ingestOfficialSnapshotEvidence(registry);
+        ingestIndependentBenchmarkEvidence(registry);
         try {
           const outcomes = await readEffortOutcomes(new URL("../../../scripts/effort-eval/outcome-tasks/results.jsonl", import.meta.url));
           ingestEffortOutcomeEvidence(registry, outcomes);
@@ -1434,7 +1690,7 @@ export function createConversationService(deps = {}) {
         try {
           const sessions = await readSessionTelemetryBounded();
           const outcomes = await readOutcomeRecords(homeDir, projectRoot).catch(() => []);
-          const records = [...outcomes, ...(sessions?.records ?? []), ...(runRecords ?? []).map(kairoRunToTelemetryRecord).filter(Boolean)];
+          const records = [...creditedOutcomes(outcomes), ...(sessions?.records ?? []), ...(runRecords ?? []).map(kairoRunToTelemetryRecord).filter(Boolean)];
           const built = records.length ? buildRoleTelemetry(records, teamSelectionPool) : null;
           if (built && (Object.keys(built.roles).length || built.volumes)) roleTelemetry = built;
         } catch { roleTelemetry = null; }
@@ -1483,15 +1739,15 @@ export function createConversationService(deps = {}) {
           // — PROJECT TEAM (the real, coordinated-portfolio result) once a
           // project has actually been analyzed; today's callers still read
           // these as the global view until the cockpit widget migrates.
-          aiTeam: buildAiTeam(teamSelectionPool, eligibility, registry, undefined, { teamProviders, providerCapacity, ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, roleTelemetry }),
-          efficientTeam: buildEfficientTeam(teamSelectionPool, eligibility, registry, { teamProviders, providerCapacity, ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, roleTelemetry }),
+          aiTeam: buildAiTeam(teamSelectionPool, eligibility, registry, undefined, { teamProviders, providerCapacity, ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, roleTelemetry, generationInventory }),
+          efficientTeam: buildEfficientTeam(teamSelectionPool, eligibility, registry, { teamProviders, providerCapacity, ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, roleTelemetry, generationInventory }),
           // Raw ingredients (never rendered directly) so a caller that
           // needs a PROJECT-specific re-scoring (see analyzeProject below)
           // can call buildAiTeam/buildEfficientTeam again with the
           // project's own real roleCapabilities, instead of only ever
           // filtering the generic global team by role name. `scoredAll`
-          // here is the entitlement-safe Recommendation Pool (superseded,
-          // denied, and unverified Claude already excluded), not the raw
+          // here is the entitlement-safe Recommendation Pool (denied
+          // and unverified Claude already excluded), not the raw
           // scoreAvailableModels() output
           // — see scoredAllRaw/completeCandidateCatalog above.
           scoredAll, manualSelectionScoredPool, deniedScoredPool, registry, providerCapacity,
@@ -1504,21 +1760,28 @@ export function createConversationService(deps = {}) {
           automaticExecutionPool
         };
         teamSelectionPools.set(result, teamSelectionPool);
+        generationInventories.set(result, generationInventory);
         // Catalog presence is independent of scoring and model entitlement.
         structuralCatalogs.set(result, Object.entries(catalogsByAdapter).flatMap(([adapterId, models]) =>
           (Array.isArray(models) ? models : []).map(() => ({ adapterId }))));
+        // A team provider that is usable but has no catalog model is an unavailable catalog (empty read,
+        // failure or timeout), recorded with a reason code and a time. It is never evidence the models are gone.
+        const catalogReads = { codex: codexCatalog, claude: claudeCatalog, "opencode-go": opencodeGoCatalog, cursor: cursorCatalog };
+        const catalogAvailability = {};
+        for (const adapterId of teamProviders) {
+          if (!Array.isArray(catalogsByAdapter[adapterId]) || catalogsByAdapter[adapterId].length > 0) continue;
+          if (eligibility[adapterId]?.ok !== true && !eligibility[adapterId]?.limit) continue;
+          catalogAvailability[adapterId] = { state: "unavailable", reason: catalogReads[adapterId]?.error ? "catalog_read_failed" : "catalog_empty", at: new Date(now()).toISOString() };
+        }
+        catalogAvailabilities.set(result, catalogAvailability);
         // Publish only complete refreshed inputs for an approved team. Keep
         // selection and gate policy shared with routeProjectExecution (T3).
+        result.projectStrategy = withRoleCatalog(loadProjectRoleCatalogImpl({ projectRoot }),
+          () => tierReapprovalDocument(projectStrategyResult, modelEvidenceCatalogFor(result.modelIntelligence)));
         if (projectStrategyResult?.status === "active" && projectStrategyResult.approvedAt) {
-          const roles = Object.fromEntries((projectStrategyResult.projectTeam ?? []).map(({ role }) => [role, {
-            pool: qualifiedRolePool({ role, models: teamSelectionPool, eligibility, registry, ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, roleCapabilities: projectStrategyResult.roleCapabilities,
-              roleCatalog: loadProjectRoleCatalogImpl({ projectRoot }) }).all
-          }]));
           try {
-            await (deps.writeRoutingInputCache ?? writeRoutingInputCache)(homeDir, projectRoot, {
-              generatedAt: now(), approvedAt: projectStrategyResult.approvedAt, roles,
-              eligibility, modelEntitlement, providerCapacity, models: scoredAll, registry
-            });
+            await (deps.writeRoutingInputCache ?? writeRoutingInputCache)(homeDir, projectRoot, routingCacheInputs({ strategy: projectStrategyResult, teamSelectionPool, eligibility, registry,
+              ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, roleCatalog: loadProjectRoleCatalogImpl({ projectRoot }), modelEntitlement, providerCapacity, scoredAll, unscoredModels, catalogAvailability, teamProviders, now: now() }));
           } catch (error) {
             // A cache failure must not interrupt normal project use. Explicit
             // refresh reports it rather than claiming the cache was rebuilt.
@@ -1528,26 +1791,173 @@ export function createConversationService(deps = {}) {
       }
       return result;
     },
+    /**
+     * MA52 / R3: account-level quota, access and catalog evidence for Claude Code and Codex CLI, independent of any
+     * strategy, approved team, project root or git repository. It composes the existing readers one by one and never
+     * calls snapshot(): no OpenCode Go, Cursor, OpenCode or benchmark source, no strategy, no routing-input cache, no
+     * re-form, no aptitude probe, no entitlement probe, no approval.
+     *   local (default)  persisted evidence only: no process, no network, no write.
+     *   refresh          invalidates the claude and codex readers and probes them; it may write only the provider
+     *                    evidence stores those readers already write (usage samples, Codex model last-good, the
+     *                    catalog snapshot directory).
+     * A provider that fails becomes an error entry; the other provider is still reported. `cwd` is accepted for CLI
+     * uniformity only: the evidence is account-level.
+     */
+    async preflight({ refresh = false } = {}) {
+      const nowMs = now();
+      const catalogIds = (readClaudeModelsImpl().models ?? []).map(model => model.id).filter(Boolean);
+      const entitlementOptions = { ttlMs: deps.claudeEntitlementTtlMs ?? DEFAULT_ENTITLEMENT_TTL_MS,
+        ...(deps.claudeProbeTimeoutTtlMs !== undefined ? { probeTimeoutTtlMs: deps.claudeProbeTimeoutTtlMs } : {}) };
+      const found = { claude: [], codex: [] };
+      let rows;
+      let catalog;
+      if (!refresh) {
+        const quota = {};
+        for (const providerId of PREFLIGHT_PROVIDERS) {
+          const samples = await readUsageSamplesImpl(homeDir, providerId, { now }).catch(error => { found[providerId].push(evidenceError(providerId, error)); return []; });
+          quota[providerId] = trustedPreflightQuota({ samples, provider: providerId, source: `usage samples (${providerId})`, nowMs });
+        }
+        const cache = await readClaudeEntitlementCacheImpl(homeDir).catch(error => { found.claude.push(evidenceError('claude', error)); return null; });
+        const resolved = resolveClaudeEntitlements({ cache, subscriptionType: cache?.subscriptionType ?? null, catalogIds, now: nowMs, ...entitlementOptions });
+        let saved = null;
+        try { saved = JSON.parse(await readFileImpl(harnessHomePaths(homeDir).codexModelsLastGoodPath, 'utf8')); }
+        catch (error) { if (error?.code !== 'ENOENT') found.codex.push(evidenceError('codex', error)); }
+        const codexSource = 'codex models last-good';
+        let codex = emptyAccess(codexSource);
+        if (saved && Array.isArray(saved.models) && Number.isFinite(saved.savedAt)) {
+          codex = codexAccess({ models: saved.models, source: codexSource, observedMs: saved.savedAt, maxAgeMs: CODEX_CATALOG_FALLBACK_MAX_AGE_MS, nowMs });
+        } else if (saved) found.codex.push(evidenceError('codex', new Error('codex models last-good holds no valid model evidence')));
+        rows = { claude: { quota: quota.claude, access: claudeAccess({ catalogIds, resolved, evidenceOf: accessEvidenceState,
+          source: 'claude entitlement cache', identityChecked: false, nowMs, ttlMs: entitlementOptions.ttlMs }) }, codex: { quota: quota.codex, access: codex } };
+        const view = await readClaudeCatalog({ homeDir, nowMs, deps: { readModels: readClaudeModelsImpl } });
+        catalog = catalogSection({ view, nowMs });
+      } else {
+        if (!enableProviderProbes) throw new Error('Preflight refresh requires model intelligence probes.');
+        invalidateProbes([readCodexUsageCached, readClaudeUsageCached, readCodexModelsCached, readClaudeEntitlementCacheCached,
+          verifyClaudeSubscriptionAuthCached]);
+        // The Codex last-good writer is best effort and does not create the harness home: on a first start (no team, maybe no
+        // home yet) that would silently drop the evidence this refresh exists to collect. Refresh may write its own store.
+        await mkdir(dirname(harnessHomePaths(homeDir).codexModelsLastGoodPath), { recursive: true }).catch(() => {});
+        const settle = async (read) => { try { return { value: await read() }; } catch (error) { return { value: null, error }; } };
+        // The Claude auth read goes straight to its impl: the cached wrapper turns a failure into null and loses the reason.
+        const [codexUsage, claudeUsage, codexModels, claudeAuth] = await Promise.all([
+          settle(() => readCodexUsageCached('global', {})), settle(() => readClaudeUsageCached('global', {})),
+          settle(() => readCodexModelsCached('global', {})), settle(() => verifyClaudeSubscriptionAuthImpl({}))
+        ]);
+        const usageFailure = (providerId, outcome) => outcome.error ?? (!outcome.value ? new Error(`${providerId} usage returned no data`)
+          : outcome.value.status === 'unknown' ? new Error(outcome.value.error ?? `${providerId} usage unavailable`) : null);
+        for (const [providerId, outcome] of [['codex', codexUsage], ['claude', claudeUsage]]) {
+          const failure = usageFailure(providerId, outcome);
+          if (failure) found[providerId].push(providerError(providerId, failure));
+        }
+        const auth = claudeAuth.value;
+        if (claudeAuth.error) found.claude.push(providerError('claude', claudeAuth.error));
+        else if (!auth) found.claude.push(providerError('claude', new Error('Claude auth probe returned no account evidence')));
+        const cache = await readClaudeEntitlementCacheCached('global', {}).catch(error => { found.claude.push(evidenceError('claude', error)); return null; });
+        const resolved = markStaleEntitlements(resolveClaudeEntitlements({ cache, subscriptionType: auth?.subscriptionType ?? null,
+          ...accountIdentity(auth), catalogIds, now: nowMs, ...entitlementOptions }));
+        const live = codexModels.value;
+        let codexAccessRow;
+        if (codexModels.error) {
+          found.codex.push(providerError('codex', codexModels.error));
+          codexAccessRow = emptyAccess('codex app-server model/list', true);
+        } else if (live?.status === 'measured' || live?.status === 'cached') {
+          const cached = live.status === 'cached';
+          if (cached) found.codex.push(providerError('codex', new Error(live.error ?? 'codex model/list unavailable; serving the last good catalog')));
+          codexAccessRow = codexAccess({ models: live.models, source: cached ? 'codex models last-good (live read failed)' : 'codex app-server model/list',
+            observedMs: cached ? Date.parse(live.cachedAt) : nowMs, maxAgeMs: CODEX_CATALOG_FALLBACK_MAX_AGE_MS, identityChecked: !cached, nowMs });
+          if (!codexAccessRow.models.length) found.codex.push(providerError('codex', new Error('codex app-server model/list returned no models')));
+        } else {
+          found.codex.push(providerError('codex', new Error(live?.error || 'codex app-server model/list returned no models')));
+          codexAccessRow = emptyAccess('codex app-server model/list', true);
+        }
+        rows = {
+          claude: { quota: quotaFromUsage({ usage: claudeUsage.value, source: 'claude -p "/usage"', nowMs }),
+            access: claudeAccess({ catalogIds, resolved, evidenceOf: accessEvidenceState,
+              source: 'claude entitlement cache', identityChecked: Boolean(auth), nowMs, ttlMs: entitlementOptions.ttlMs }) },
+          codex: { quota: quotaFromUsage({ usage: codexUsage.value, source: 'codex app-server account/rateLimits/read', nowMs }), access: codexAccessRow }
+        };
+        const outcome = await refreshCatalog(resolved);
+        if (outcome?.state === 'failed') found.claude.push({ provider: 'claude', code: PREFLIGHT_ERROR.CATALOG_REFRESH_FAILED, message: outcome.reason });
+        const view = await readClaudeCatalog({ homeDir, nowMs, deps: { readModels: readClaudeModelsImpl } });
+        catalog = catalogSection({ view, nowMs, refresh: outcome ?? { state: 'complete', changed: false } });
+      }
+      return assemblePreflight({ mode: refresh ? 'refresh' : 'local', nowMs,
+        providers: PREFLIGHT_PROVIDERS.map(providerId => ({ providerId, ...rows[providerId] })), catalog,
+        errors: [...found.claude, ...found.codex] });
+    },
+    /**
+     * `kairo team catalog --refresh`: the explicit refresh of the published model sources, the only path that reads them
+     * from the network. The Anthropic published pages and LMArena are fetched (each reader keeps its own cache, freshness
+     * and failure pause), Artificial Analysis free is read through its refreshing reader (its key, freshness and failure
+     * gates apply), and the catalog snapshot is recorded through the shared catalog step with the stored pages. The Codex
+     * account model list is refreshed too, through the same model/list reader and last-good store the preflight uses
+     * (`codex app-server`, JSON-RPC `initialize` and `model/list` only; a failed read keeps the last good list, marked
+     * cached). Account scope: no project, no team, no strategy, no routing cache. Never spawns claude, never runs codex
+     * exec, never reads usage, rate limits or auth, never probes entitlement or aptitude, never approves anything. A source
+     * that fails is reported with its status; the others still run.
+     */
+    async refreshPublishedSources() {
+      const fetchImpl = deps.fetchImpl;
+      const withFetch = fetchImpl ? { fetchImpl } : {};
+      const settle = async (read) => { try { return await read(); } catch (error) { return { status: 'unknown', error: String(error?.message ?? error) }; } };
+      const docs = await settle(() => (deps.readAnthropicDocs ?? readAnthropicDocs)({ homeDir, refresh: true, ...withFetch }));
+      readArtificialAnalysisModelsCached.invalidate();
+      const aa = await settle(() => readArtificialAnalysisModelsImpl({ homeDir, ...withFetch, ...(deps.env ? { env: deps.env } : {}) }));
+      const arena = await settle(() => (deps.readLmarenaLeaderboard ?? readLmarenaLeaderboard)({ homeDir, refresh: true, ...withFetch }));
+      // The Codex model/list refresh: model/list only (readCodexModels), never the usage or auth readers of the preflight.
+      let codexModels = { status: 'skipped', source: 'codex app-server model/list', models: [], error: 'model intelligence probes are disabled' };
+      if (enableProviderProbes) {
+        readCodexModelsCached.invalidate();
+        // The last-good writer does not create the harness home (see preflight): the refresh may create its own store.
+        await mkdir(dirname(harnessHomePaths(homeDir).codexModelsLastGoodPath), { recursive: true }).catch(() => {});
+        codexModels = await settle(() => readCodexModelsCached('global', {}));
+      }
+      // The catalog step needs the Claude access map, resolved from the stored entitlement cache exactly as the preflight does.
+      const nowMs = now();
+      const catalogIds = (readClaudeModelsImpl().models ?? []).map(model => model.id).filter(Boolean);
+      const cache = await readClaudeEntitlementCacheImpl(homeDir).catch(() => null);
+      const resolved = resolveClaudeEntitlements({ cache, subscriptionType: cache?.subscriptionType ?? null, catalogIds, now: nowMs,
+        ttlMs: deps.claudeEntitlementTtlMs ?? DEFAULT_ENTITLEMENT_TTL_MS,
+        ...(deps.claudeProbeTimeoutTtlMs !== undefined ? { probeTimeoutTtlMs: deps.claudeProbeTimeoutTtlMs } : {}) });
+      const catalog = await refreshCatalog(resolved);
+      return {
+        anthropicDocs: { status: docs?.status ?? 'unknown', fetchedAt: docs?.fetchedAt ?? null, entries: Array.isArray(docs?.entries) ? docs.entries.length : 0,
+          reason: docs?.reason ?? docs?.error ?? null },
+        artificialAnalysis: { status: aa?.status ?? 'unknown', fetchedAt: aa?.fetchedAt ?? null, models: Array.isArray(aa?.models) ? aa.models.length : 0,
+          error: aa?.error ?? null },
+        lmarena: { status: arena?.status ?? 'unknown', fetchedAt: arena?.fetchedAt ?? null, rows: Array.isArray(arena?.rows) ? arena.rows.length : 0,
+          error: arena?.error ?? null },
+        codexModels: { status: codexModels?.status ?? 'unknown', source: codexModels?.source ?? 'codex app-server model/list',
+          models: Array.isArray(codexModels?.models) ? codexModels.models.length : 0, cachedAt: codexModels?.cachedAt ?? null, error: codexModels?.error ?? null },
+        catalog: catalog ?? { state: 'complete', changed: false }
+      };
+    },
     async refreshRoutingInputs({ cwd }) {
       const projectRoot = await root(cwd);
       const strategy = await readProjectStrategyImpl(homeDir, projectRoot);
       if (strategy?.status !== "active" || !strategy.projectTeam?.length || !strategy.approvedAt) {
         throw new Error("No approved team for this project. Analyze and approve a project team first.");
       }
-      for (const probe of [readCodexUsageCached, readClaudeUsageCached, readOpenCodeUsageCached,
+      invalidateProbes([readCodexUsageCached, readClaudeUsageCached, readOpenCodeUsageCached,
         readOpenCodeGoCached, readOpenCodeStatsCached, readCodexModelsCached, readOpenCodeGoModelsCached,
-        readCursorModelsCached, readArtificialAnalysisModelsCached, readClaudeEntitlementCacheCached,
-        verifyClaudeSubscriptionAuthCached, readHuggingFaceLeaderboardCached, listRunRecordsCached]) probe.invalidate();
+        readCursorModelsCached, readArtificialAnalysisModelsCached, readOpenRouterBenchmarksCached, readClaudeEntitlementCacheCached,
+        verifyClaudeSubscriptionAuthCached, readHuggingFaceLeaderboardCached, listRunRecordsCached]);
       // Routing reads never write; refresh is where the manual-pick starting point is stored.
       await readManualPicks({ homeDir, persist: true }).catch(() => null);
       const snap = await this.snapshot({ cwd: projectRoot });
       if (snap.routingInputCacheError) throw new Error(snap.routingInputCacheError);
       if (!enableProviderProbes) throw new Error("Routing refresh requires model intelligence probes.");
-      // A structural change (role set, teamProviders, a provider's install/login/catalog)
-      // re-forms the active team here, without approval. Quota never does. A failed
-      // re-form leaves the previous team serving and never fails the refresh.
+      // Offline catalog snapshot + diff + pending notice. It writes only under the catalog directory and can
+      // never fail, alter or re-form routing: a failure is recorded as a reason code and the refresh continues.
+      const catalogRefresh = await refreshCatalog(snap.modelIntelligence?.claudeEntitlement);
+      // A structural change (role set, teamProviders, a provider's install/login) re-forms
+      // the active team here, without approval. Quota never does, and neither does an
+      // unavailable catalog (empty read, failure, timeout): that holds the re-form and
+      // reports it. A failed re-form leaves the previous team serving and never fails the refresh.
       let reform = null;
       let reformError = null;
+      let held = null;
       let providerStates = null;
       try {
         const providerIds = (await teamProvidersFor(projectRoot)).filter(id => PROVIDER_IDS.includes(id));
@@ -1556,14 +1966,18 @@ export function createConversationService(deps = {}) {
       try {
         const result = await this.reformTeamOnStructuralChange({ projectRoot, snapshot: snap, providerStates });
         if (result.outcome === "reformed") reform = result.entry;
+        else if (result.reason === "catalog_unavailable") held = result;
       } catch (error) { reformError = error.message; }
       if (reform) {
         // The routing cache is bound to the approval: write it again for the re-formed team.
         const refreshed = await this.snapshot({ cwd: projectRoot });
         if (refreshed.routingInputCacheError) throw new Error(refreshed.routingInputCacheError);
-        return { refreshed: true, approvedAt: refreshed.projectStrategy.approvedAt, reform };
+        return { refreshed: true, approvedAt: refreshed.projectStrategy.approvedAt, reform, ...(catalogRefresh ? { catalogRefresh } : {}) };
       }
-      return { refreshed: true, approvedAt: snap.projectStrategy.approvedAt, ...(reformError ? { reformError } : {}) };
+      return { refreshed: true, approvedAt: snap.projectStrategy.approvedAt, ...(reformError ? { reformError } : {}),
+        ...(catalogRefresh ? { catalogRefresh } : {}),
+        ...(held ? { catalogUnavailable: held.catalogUnavailable,
+          reformHeld: { reason: held.reason, wouldReform: held.wouldReform, ...(held.reasons ? { reasons: held.reasons } : {}) } } : {}) };
     },
     /**
      * Automatic structural re-form of the ACTIVE team (see runStructuralReform in
@@ -1589,22 +2003,48 @@ export function createConversationService(deps = {}) {
           ...(installed === false || authenticated === false ? { ok: false, limit: undefined } : {})
         };
       }
+      const currentStructure = async () => {
+        const stored = await readProjectStrategyImpl(homeDir, projectRoot);
+        const { requirements } = await currentRoleRequirements(projectRoot, stored);
+        return structuralSnapshot({
+          roles: requirements.map(entry => entry.role), teamProviders: await teamProvidersFor(projectRoot),
+          eligibility: structuralEligibility, models: structuralCatalogs.get(snap) ?? intelligence.scoredAll ?? []
+        });
+      };
+      // An empty, failed or timed-out catalog read never changes an approved team. When a provider
+      // the team was formed with now has no catalog model, hold the re-form, keep the team and report
+      // what would have changed; a re-form needs the explicit path (kairo team rebuild and approval).
+      // A provider lost to install or login is not held, and one that was already catalog-less when
+      // the team was formed loses nothing now.
+      const structure = await currentStructure();
+      const stored = await readProjectStrategyImpl(homeDir, projectRoot);
+      const unavailable = structure.teamProviders.filter(id => structure.detail?.[id] === "catalog_unknown"
+        && stored?.structure?.providers?.[id] === "present");
+      if (unavailable.length) {
+        const decision = decideStructuralReform({ strategy: stored, structure });
+        if (decision.action === "reform") {
+          const marked = catalogAvailabilities.get(snap) ?? {};
+          const at = new Date(now()).toISOString();
+          return { outcome: "kept-previous", reason: "catalog_unavailable", wouldReform: true, reasons: decision.reasons,
+            catalogUnavailable: unavailable.map(provider => ({ provider, reason: marked[provider]?.reason ?? "catalog_empty", at: marked[provider]?.at ?? at })) };
+        }
+      }
       return runStructuralReform({
+        migrationModels: modelEvidenceCatalogFor(intelligence),
+        roleCatalog: loadProjectRoleCatalogImpl({ projectRoot }),
         readStrategy: () => readProjectStrategyImpl(homeDir, projectRoot),
         writeStrategy: (strategy) => writeProjectStrategyImpl(homeDir, projectRoot, strategy),
         readLog: () => readTeamReformImpl(homeDir, projectRoot),
         writeLog: (log) => writeTeamReformImpl(homeDir, projectRoot, log),
         acquireLock: () => acquireProjectAnalysisLockImpl(homeDir, projectRoot, { owner: "automatic-reform" }),
-        currentStructure: async () => {
-          const stored = await readProjectStrategyImpl(homeDir, projectRoot);
-          const { requirements } = await currentRoleRequirements(projectRoot, stored);
-          return structuralSnapshot({
-            roles: requirements.map(entry => entry.role), teamProviders: await teamProvidersFor(projectRoot),
-            eligibility: structuralEligibility, models: structuralCatalogs.get(snap) ?? intelligence.scoredAll ?? []
-          });
-        },
+        currentStructure: async () => structure,
         form: ({ strategy }) => formFromStored(this, projectRoot, strategy, providerStates).then(({ rebuilt }) => rebuilt),
-        validate: async (strategy) => assertCompatibleProjectTeam(strategy, modelEvidenceCatalogFor(intelligence), loadProjectRoleCatalogImpl({ projectRoot }), ownedEvidenceStore, ownedEvidenceAccountKey, await teamProvidersFor(projectRoot)),
+        carryOver: async ({ rebuilt, previous, teamProviders }) => {
+          const carried = await carryValidManualAssignments({ projectRoot, intelligence, previous, formed: rebuilt, teamProviders });
+          return { strategy: carried.rebuilt, dropped: carried.manualAssignments?.dropped ?? [] };
+        },
+        validate: async (strategy) => assertCompatibleProjectTeam(strategy, modelEvidenceCatalogFor(intelligence), loadProjectRoleCatalogImpl({ projectRoot }), ownedEvidenceStore, ownedEvidenceAccountKey, await teamProvidersFor(projectRoot),
+          { admissionActive: await resolveVetoRemoval(homeDir, projectRoot, { declared: true }) }),
         now
       });
     },
@@ -1640,7 +2080,7 @@ export function createConversationService(deps = {}) {
         if (!activeHost.id) return teamRole(role, model, providers, intelligence);
         let route = null;
         if (strategy.projectTeam?.some(entry => entry.role === role)) {
-          try { route = await readTeamRoute({ role, cwd: snap.projectRoot, homeDir, activeHost }); }
+          try { route = await readTeamRoute({ role, cwd: snap.projectRoot, homeDir, activeHost, admissionContract: 1 }); }
           catch (error) { route = { model: null, why: error.message }; }
         }
         const compatible = model && hostAllowsProvider(activeHost, model.adapterId);
@@ -1691,10 +2131,15 @@ export function createConversationService(deps = {}) {
       } = intelligence;
       const editCatalogs = {};
       if (strategy?.status === "suggested") {
-        for (const entry of strategy.projectTeam ?? []) {
+        for (const entry of [...(strategy.projectTeam ?? []), ...(strategy.unseatedRoles ?? [])]) {
+          // capabilityVerified is internal to the plan: it tells the preview whether choosing this model needs NO acknowledgement
+          // (seatNeedsCapabilityAcknowledgement is the one rule). For a standard seat's own model it is true although that model is not
+          // verified: the seat is provisional and approved without an acknowledgement; isSeatCapabilityVerified stays false for it.
           editCatalogs[entry.role] = computeProjectTeamEditCatalog(entry.role, {
             scoredAll, manualSelectionScoredPool, eligibility, registry, unscoredModels, teamProviders: setupProviders
-          }).models;
+          }).models.map((model) => ({ ...model,
+            // A marked seat is not verified by its public data: choosing its own model asks for the acknowledgement. Unmarked seats keep the model-only check.
+            capabilityVerified: !seatNeedsCapabilityAcknowledgement(entry.model && entry.model.adapterId === model.adapterId && entry.model.modelId === model.modelId ? entry : null, model, entry.role, { store: ownedEvidenceStore, accountKey: ownedEvidenceAccountKey }) }));
         }
       }
       const record = await readAvailabilityRecoveryImpl(homeDir, snap.projectRoot).catch(() => null);
@@ -1721,7 +2166,7 @@ export function createConversationService(deps = {}) {
           adapterId: model.adapterId, modelId: model.modelId, entitlement: model.entitlement ?? null,
           accessType: model.accessType ?? null, estimatedAnalysisCost: model.estimatedAnalysisCost ?? null
         })),
-        analystCatalog: analystMode === 'manual' ? buildManualAnalystCatalog(intelligence, setupProviders) : analystCatalogFor(intelligence, setupProviders),
+        analystCatalog: analystMode === 'manual' ? withAnalystBillingGate(buildManualAnalystCatalog(intelligence, setupProviders)) : analystCatalogFor(intelligence, setupProviders),
         // The existing read-only plan (pending vs reusable checks); never executed here.
         verificationPlan: intelligence.verificationPlan ?? EMPTY_VERIFICATION_PLAN,
         strategy,
@@ -1763,8 +2208,8 @@ export function createConversationService(deps = {}) {
         Object.keys(providerCapacity ?? {}).map(async provider => [provider,
           await (deps.readUsageSamples ?? readUsageSamples)(homeDir, provider, { now })])
       ));
-      const candidates = { now: now(), quotaSamples, scoredAll, structuralCatalog: structuralCatalogs.get(snap), teamSelectionPool: teamSelectionPools.get(snap) ?? scoredAll, eligibility, registry, providerCapacity, roleTelemetry, claudeEntitlement, cursorAccess, ownedEvidenceStore, ownedEvidenceAccountKey };
-      const analystCatalog = analystMode === 'manual' ? buildManualAnalystCatalog(snap.modelIntelligence, preflightProviders) : analystCatalogFor(snap.modelIntelligence, preflightProviders);
+      const candidates = { now: now(), quotaSamples, scoredAll, structuralCatalog: structuralCatalogs.get(snap), teamSelectionPool: teamSelectionPools.get(snap) ?? scoredAll, ...(generationInventories.has(snap) ? { generationInventory: generationInventories.get(snap) } : {}), eligibility, registry, providerCapacity, roleTelemetry, claudeEntitlement, cursorAccess, ownedEvidenceStore, ownedEvidenceAccountKey };
+      const analystCatalog = analystMode === 'manual' ? withAnalystBillingGate(buildManualAnalystCatalog(snap.modelIntelligence, preflightProviders)) : analystCatalogFor(snap.modelIntelligence, preflightProviders);
       const unverifiedCount = Object.values(claudeEntitlement).filter(
         (entry) => entry?.status === ENTITLEMENT.UNVERIFIED
       ).length;
@@ -1805,18 +2250,24 @@ export function createConversationService(deps = {}) {
             const verification = refresh ? await this.verifyClaudeEntitlements({ cwd, refresh: true, beforeProbe, failOnAuthError: true }) : null;
             const cache = await readClaudeEntitlementCacheImpl(homeDir);
             const resolved = resolveClaudeEntitlements({ cache, subscriptionType: cache?.subscriptionType ?? null,
-              catalogIds, now: now(), ttlMs: deps.claudeEntitlementTtlMs ?? DEFAULT_ENTITLEMENT_TTL_MS });
+              catalogIds, now: now(), ttlMs: deps.claudeEntitlementTtlMs ?? DEFAULT_ENTITLEMENT_TTL_MS,
+              ...(deps.claudeProbeTimeoutTtlMs !== undefined ? { probeTimeoutTtlMs: deps.claudeProbeTimeoutTtlMs } : {}) });
             row.models = catalogIds.map(modelId => {
               // A failed fresh attempt must never be hidden by an older allowed cache entry.
               // Only models actually attempted this run override cache; unattempted ones keep fresh cached evidence.
               const attempted = refresh && verification.probed.includes(modelId);
               const entry = attempted ? verification.results.find(result => result.modelId === modelId) : resolved[modelId];
               const status = entry?.status ?? ENTITLEMENT.UNVERIFIED;
-              return { modelId, status, age: age(entry?.probedAt),
+              const evidence = accessEvidenceState(entry);
+              return { modelId, status, evidence, age: age(entry?.probedAt), cause: entry?.cause ?? (evidence === 'probe_timeout' ? 'timeout' : null),
+                // Additive: the timeout facts and any timeout recorded beside allowed/denied evidence.
+                ...(entry?.probe ? { probe: entry.probe } : entry?.attempts ? { probe: { outcome: 'timeout', probedAt: entry.probedAt ?? null, attempts: entry.attempts, timeoutMs: entry.timeoutMs ?? null } } : {}),
+                ...(entry?.lastProbe ? { lastProbe: entry.lastProbe } : {}),
                 reason: entry?.reason || (status === ENTITLEMENT.ALLOWED ? 'Claude entitlement probe allowed'
                   : status === ENTITLEMENT.DENIED ? 'Claude entitlement probe denied'
-                    : refresh ? 'Claude entitlement probe returned no conclusive result'
-                      : 'Cached evidence missing or expired; run kairo team verify-access --refresh') };
+                    : evidence === 'probe_timeout' ? PROBE_TIMEOUT_REASON
+                      : refresh ? 'Claude entitlement probe returned no conclusive result'
+                        : 'Cached evidence missing or expired; run kairo team verify-access --refresh') };
             });
           } else {
             const path = harnessHomePaths(homeDir).codexModelsLastGoodPath;
@@ -1879,12 +2330,20 @@ export function createConversationService(deps = {}) {
         ...accountIdentity(auth),
         catalogIds,
         now: nowMs,
-        ttlMs
+        ttlMs,
+        ...(deps.claudeProbeTimeoutTtlMs !== undefined ? { probeTimeoutTtlMs: deps.claudeProbeTimeoutTtlMs } : {})
       });
-      // A refresh probes the whole catalog in capped batches; only the
-      // implicit (non-refresh) sweep stays bounded to one batch.
-      const unverifiedIds = catalogIds.filter((id) => resolved[id]?.status === ENTITLEMENT.UNVERIFIED && resolved[id]?.limit !== "temporary");
-      const pendingIds = refresh ? catalogIds : unverifiedIds.slice(0, CLAUDE_ENTITLEMENT_MAX_PROBES);
+      // A model billing does not admit (credit family, unrecognized line) is never a probe candidate, even on refresh.
+      const probeableIds = catalogIds.filter((id) => !claudeBillingGate(id));
+      // A refresh probes the eligible catalog in capped batches; only the
+      // implicit (non-refresh) sweep stays bounded to one batch. A fresh
+      // probe timeout suppresses an immediate re-probe like a temporary limit.
+      const unverifiedIds = probeableIds.filter((id) => resolved[id]?.status === ENTITLEMENT.UNVERIFIED && resolved[id]?.limit !== "temporary" && resolved[id]?.evidenceState !== "probe_timeout");
+      // The same reservation as the plan: a pending successor's probe is not cut by the cap (same number of probes, never more).
+      const upgradeIds = pendingUpgradeProbeIds(catalogIds.map((id) => ({ id, verified: resolved[id]?.status === ENTITLEMENT.ALLOWED })))
+        .filter((id) => unverifiedIds.includes(id));
+      const sweepIds = orderWithBoundedUpgrades(unverifiedIds, upgradeIds, CLAUDE_ENTITLEMENT_MAX_PROBES);
+      const pendingIds = refresh ? probeableIds : sweepIds.slice(0, CLAUDE_ENTITLEMENT_MAX_PROBES);
       const costStatement = buildClaudeEntitlementVerifyCostStatement({ pendingCount: pendingIds.length });
       if (typeof beforeProbe === "function") {
         await beforeProbe({ pendingCount: pendingIds.length, pendingIds, costStatement });
@@ -2098,6 +2557,9 @@ export function createConversationService(deps = {}) {
       try {
         const projectRoot = cwd ? await root(cwd) : process.cwd();
         if (adapterId === "claude") {
+          // Billing first: a Claude analyst billing does not admit is never probed, whatever the cache says.
+          const billing = claudeBillingGate(modelId);
+          if (billing) return { status: ENTITLEMENT.UNVERIFIED, reason: billing.message, reasonCode: billing.code, billing: { state: billing.state, reason: billing.reason, source: billing.source } };
           const [result] = await probeClaudeModelEntitlementsImpl({ modelIds: [modelId], maxProbes: 1, cwd: projectRoot });
           const status = result?.status ?? ENTITLEMENT.UNVERIFIED;
           if (isPersistableEntitlementResult(result)) {
@@ -2107,7 +2569,7 @@ export function createConversationService(deps = {}) {
             const cache = await readClaudeEntitlementCacheImpl(homeDir);
             await writeClaudeEntitlementCacheImpl(homeDir, mergeEntitlementResultsImpl(cache, { subscriptionType, ...accountIdentity(auth), results: [result] }));
             readClaudeEntitlementCacheCached.invalidate();
-            if (status === ENTITLEMENT.UNVERIFIED) return { status, reason: result?.reason ?? null, limit: "temporary" };
+            if (status === ENTITLEMENT.UNVERIFIED) return isProbeTimeoutResult(result) ? { status, reason: result?.reason ?? null } : { status, reason: result?.reason ?? null, limit: "temporary" };
             return { status, reason: result.reason ?? null };
           }
           return { status: ENTITLEMENT.UNVERIFIED, reason: result?.reason ?? "Claude access probe returned no decision" };
@@ -2145,7 +2607,10 @@ export function createConversationService(deps = {}) {
      * @param {object} args.candidates - from preflightProject
      * @param {{choice?: "quality"|"efficient"|null, model: object, selectionSource?: "recommended"|"manual", recommendationTags?: string[]}} args.analyst
      */
-    async runBootstrapAnalysis({ cwd, profile, candidates, analyst, projectGoal = null, onProgress = null }) {
+    async runBootstrapAnalysis({ cwd, profile, candidates, analyst, projectGoal = null, onProgress = null, timeoutMs = BOOTSTRAP_ANALYST_TIMEOUT_MS }) {
+      // Billing before the lock and the analyst launch: a model billing does not admit is never run as the analyst.
+      const analystBilling = analyst?.model ? billingGateFor({ adapterId: analyst.model.adapterId, modelId: analyst.model.modelId, listed: true }) : null;
+      if (analystBilling) throw new Error(`${analystBilling.message} Nothing was launched; choose another analyst.`);
       const projectRoot = await root(cwd);
       // One analysis per project at a time: automatic team recovery takes
       // the same lock, so a manual analyze never races it (or vice versa).
@@ -2161,12 +2626,12 @@ export function createConversationService(deps = {}) {
         // result waits as a separate pending proposal pinned to this base.
         if (active?.status !== "active") {
           return await runLockedBootstrapAnalysis({
-            projectRoot, profile, candidates, analyst, projectGoal,
+            projectRoot, profile, candidates, analyst, projectGoal, timeoutMs,
             ...(typeof onProgress === "function" ? { onProgress } : {})
           });
         }
         const result = await runLockedBootstrapAnalysis({
-          projectRoot, profile, candidates, analyst, projectGoal, persist: false,
+          projectRoot, profile, candidates, analyst, projectGoal, timeoutMs, persist: false,
           ...(typeof onProgress === "function" ? { onProgress } : {})
         });
         const { projectRoot: _root, analysis: _analysis, sanitization: _sanitization, ...strategy } = result;
@@ -2200,7 +2665,8 @@ export function createConversationService(deps = {}) {
     async rebuildProjectTeam({ cwd, yes = false }) {
       const projectRoot = await root(cwd);
       const stored = await readProjectStrategyImpl(homeDir, projectRoot);
-      const { rebuilt } = await formFromStored(this, projectRoot, stored);
+      const formed = await formFromStored(this, projectRoot, stored);
+      const { rebuilt, manualAssignments } = await keepManualAssignments(this, projectRoot, stored, formed.rebuilt);
       const label = (entry) => ({ model: entry?.model ? (entry.model.displayName ?? entry.model.modelId) : null, provider: entry?.model?.adapterId ?? null, assignmentState: entry?.assignmentState ?? "ready" });
       const oldByRole = new Map((stored.projectTeam ?? []).map((entry) => [entry.role, entry]));
       const newByRole = new Map(rebuilt.projectTeam.map((entry) => [entry.role, entry]));
@@ -2211,7 +2677,7 @@ export function createConversationService(deps = {}) {
         return { role, old: before, new: after, changed, why: changed ? (newByRole.get(role)?.reason ?? null) : null };
       });
       const changed = roles.some((entry) => entry.changed);
-      const result = { applied: false, changed, strategyStatus: stored.status, roles, phasePlan: rebuilt.phasePlan };
+      const result = { applied: false, changed, strategyStatus: stored.status, roles, phasePlan: rebuilt.phasePlan, ...(manualAssignments ? { manualAssignments } : {}) };
       if (yes !== true || !changed) return result;
       const lock = await acquireProjectAnalysisLockImpl(homeDir, projectRoot, { owner: "manual" });
       if (!lock.acquired) throw new Error("A project analysis is already running for this project. Wait for it to finish, then try again.");
@@ -2263,6 +2729,11 @@ export function createConversationService(deps = {}) {
         currentEligibility: async () => (await this.snapshot({ cwd: projectRoot })).modelIntelligence?.eligibility ?? {},
         preflight: () => this.preflightProject({ cwd: projectRoot }),
         analyze: ({ profile, candidates, analyst }) => runLockedBootstrapAnalysis({ projectRoot, profile, candidates, analyst, persist: false }),
+        carryOver: async ({ rebuilt, previous }) => {
+          const intelligence = (await this.snapshot({ cwd: projectRoot })).modelIntelligence ?? {};
+          const carried = await carryValidManualAssignments({ projectRoot, intelligence, previous, formed: rebuilt });
+          return { strategy: carried.rebuilt, dropped: carried.manualAssignments?.dropped ?? [] };
+        },
         now
       });
     },
@@ -2384,7 +2855,10 @@ export function createConversationService(deps = {}) {
       const teamProviders = await teamProvidersFor(projectRoot);
       const builderProviders = new Set(team.filter(entry => roleCatalog.registry[entry.role]?.builder)
         .map(entry => entry.model?.adapterId).filter(Boolean));
-      if (new Set(teamProviders).size === 2 && builderProviders.size > 1) {
+      // S101: approval has no hook caller, so the project file alone decides whether provider independence is left to the
+      // per-task predicate. This approves a team; it never records or implies that admission was applied to any launch.
+      const admissionEnabled = await resolveVetoRemoval(homeDir, projectRoot, { declared: true });
+      if (!admissionEnabled && new Set(teamProviders).size === 2 && builderProviders.size > 1) {
         reasons.push("All Builders must use one provider so review can use the other.");
       }
       const availabilityOpts = {
@@ -2406,11 +2880,15 @@ export function createConversationService(deps = {}) {
           reasons.push(`${role}: model is not compatible with the role class; rebuild the team before approving.`);
         }
         const evidenceModel = tiers.find(model => model.adapterId === entry.model.adapterId && model.modelId === entry.model.modelId) ?? entry.model;
-        if (!isRoleCapabilityVerified(evidenceModel, role, { store: ownedEvidenceStore, accountKey: ownedEvidenceAccountKey,
-          evidence: entry.decisionEvidence?.ownedEvidence })) {
-          reasons.push(`${role}: capability_unverified; a validated local role probe is required before approving this AA-unmatched model.`);
+        // The seat's own acknowledged manual assignment is the only exception; it never covers another model.
+        if (seatNeedsCapabilityAcknowledgement(entry, evidenceModel, role, { store: ownedEvidenceStore, accountKey: ownedEvidenceAccountKey,
+          evidence: entry.decisionEvidence?.ownedEvidence }) && !isCapabilityAcknowledged(entry)) {
+          reasons.push(entry.evidenceGap && !staleAcknowledgementNote(entry)
+            ? `${role}: capability_unverified; ${entry.evidenceGap.reason} A seat-specific acknowledgement (kairo team assign --role ${JSON.stringify(role)} --model ${entry.model.modelId} --yes) or a validated local role probe is required before approving it.`
+            : `${role}: capability_unverified;${staleAcknowledgementNote(entry) || " a validated local role probe is required before approving this AA-unmatched model."}`);
         }
-        if (new Set(teamProviders).size > 1 && roleCatalog.registry[role]?.independentReview && builderProviders.has(entry.model.adapterId)) {
+        if (!admissionEnabled && new Set(teamProviders).size > 1 && roleCatalog.registry[role]?.independentReview && builderProviders.has(entry.model.adapterId)
+            && !labelledReviewSeat({ entry, projectTeam: strategy.projectTeam, models: tiers, strategy, registry: roleCatalog.registry })?.accepted) {
           reasons.push(`${role}: needs a different provider than every Builder; no same-provider review can be approved.`);
         }
         const availability = resolveAssignmentAvailability(entry.model, availabilityOpts);
@@ -2493,7 +2971,7 @@ export function createConversationService(deps = {}) {
     },
     /**
      * The real projectTeam edit catalog for one role (section 4 —
-     * "Edición persistida del PROJECT TEAM") — every real, non-superseded
+     * "Edición persistida del PROJECT TEAM") — every real
      * candidate from active providers, with its own real
      * availability/evidenceStatus/role evaluation. Read-only; never
      * writes anything, never consumes quota.
@@ -2510,7 +2988,7 @@ export function createConversationService(deps = {}) {
      * currently-listed edit-catalog candidate) or an implicit reset (the
      * role's own real recommended candidate chosen again). Rejects a role
      * outside this project's team, a candidate no longer in the real
-     * current catalog (superseded/disappeared), or any strategy that
+     * current catalog (disappeared or no longer accessible), or any strategy that
      * isn't SUGGESTED (active/stale stay read-only in this increment).
      * Never runs anything, never consumes quota — this only ever changes
      * what a LATER approved run would delegate to.
@@ -2529,8 +3007,13 @@ export function createConversationService(deps = {}) {
       }
       const catalog = await this.getProjectTeamEditCatalog({ cwd, role });
       const candidate = catalog.models.find((model) => model.candidateKey === candidateKey);
-      if (!candidate) throw new Error(`"${candidateKey}" is not a real, current candidate for ${role} — it may be superseded or no longer available.`);
-      const updated = applyProjectTeamOverride(existing, role, candidate);
+      if (!candidate) throw new Error(`"${candidateKey}" is not a real, current candidate for ${role} — it may no longer be available.`);
+      // Choosing a model that has no capability evaluation for this role is the explicit acknowledgement; no other
+      // operation writes it. The record belongs to this role and this model and is replaced by the next choice.
+      const seat = (existing.projectTeam ?? []).find(entry => entry.role === role);
+      const seatOwnModel = seat?.model && seat.model.adapterId === candidate.adapterId && seat.model.modelId === candidate.modelId ? seat : null;
+      const acknowledged = seatNeedsCapabilityAcknowledgement(seatOwnModel, candidate, role, { store: ownedEvidenceStore, accountKey: ownedEvidenceAccountKey });
+      const updated = applyProjectTeamOverride(existing, role, acknowledged ? { ...candidate, capabilityAcknowledged: true } : candidate);
       await assertStrategyUnchanged(projectRoot, existing);
       await writeProjectStrategyImpl(homeDir, projectRoot, updated);
       return updated;
@@ -2621,7 +3104,81 @@ export function createConversationService(deps = {}) {
      * @param {string} projectRoot
      */
     async routeProjectExecution(role, projectRoot, context = {}) {
+      // S121: with an effective activation (or, MA2, a corrupt contract: never inactive) the protocol is mandatory; the absence of launchProtocol cannot opt out. The internal legacy
+      // candidate call below is the only path that skips it, and it never launches by itself (its result is compared with the directive).
+      if (context.launchProtocol === undefined && context.legacyCandidate !== true && await readNegotiationRequired(homeDir, projectRoot)) {
+        context = { ...context, launchProtocol: "kairo.launch-directive/v1" };
+      }
+      // kairo.launch-directive/v1 (reached only when the caller negotiated it): the directive from the core decideLaunch is the
+      // decision. The service's own candidate (the legacy route below) can be used only when it equals what the directive
+      // allows; any mismatch waits, which can only restrict. An explicit contract_inactive envelope keeps the legacy route.
+      if (context.launchProtocol !== undefined) {
+        const { launchProtocol, ...legacyBase } = context;
+        const legacyContext = { ...legacyBase, legacyCandidate: true };
+        const facts = { role, originalProvider: context.originalProvider, model: context.model, attemptKind: context.attemptKind ?? "initial", rows: [...DECLARABLE_ROWS],
+          ...(context.attemptId ? { attemptId: context.attemptId } : {}),
+          ...(context.taskId ? { task: { id: context.taskId } } : {}), ...(context.handover ? { handover: context.handover } : {}) };
+        const answer = await (deps.readTeamRoute ?? readTeamRoute)({ role, cwd: projectRoot, homeDir, activeHost: context.activeHost,
+          launchProtocol, launchFacts: JSON.stringify(facts) }, deps.routeDeps ?? {});
+        const wait = (decision, why) => ({ decision, role, provider: null, model: null, assignmentSource: null, strategyFingerprint: null, blockedAssignment: null, suggestedAlternative: null, why, launchDirective: answer });
+        if (answer?.schema === "kairo.launch-envelope/v1") {
+          if (answer.state === "contract_corrupt") {
+            // MA2 (F6): same semantics as the shared gate. X3 for a task-marked launch; X6 while a confirmed current exhaustion restricts the original
+            // provider; otherwise degraded X7 continuity (the legacy candidate runs, flagged degraded, no admission and no credit).
+            if (context.taskId) return wait("WAIT_FOR_AVAILABLE_PROVIDER", "Launch denied (ADMISSION_STATE_UNKNOWN, X3): the admission contract is corrupt or unreadable (contract_corrupt); nothing was launched.");
+            if (await exhaustionState({ homeDir, projectRoot, provider: context.originalProvider }) === "marker") return wait("WAIT_FOR_AVAILABLE_PROVIDER", "Launch denied (WAIT_FOR_AVAILABLE_PROVIDER, X6): the original provider has a confirmed restriction and the admission contract is corrupt (contract_corrupt); nothing was launched.");
+            return { ...await this.routeProjectExecution(role, projectRoot, legacyContext), degraded: { kind: "degraded", row: "X7", state: answer.state, credit: { selection: "none", independence: "none" } } };
+          }
+          if (answer.state === "contract_inactive" || !context.taskId) return this.routeProjectExecution(role, projectRoot, legacyContext);
+          return wait("WAIT_FOR_AVAILABLE_PROVIDER", `Launch refused (${answer.state}): no admissible launch directive for a task-marked launch.`);
+        }
+        if (!validateLaunchDirective(answer).valid) return wait("WAIT_FOR_AVAILABLE_PROVIDER", "Launch refused (invalid launch directive).");
+        if (answer.action === "deny") {
+          // MA31: waiting for a provider cannot resolve a missing authorized route; the team has to change.
+          if (answer.reasonCode === "NO_AUTHORIZED_ROUTE") return wait("WAIT_FOR_PROJECT_TEAM", `Launch denied (${answer.reasonCode}, ${answer.row}): the role has no authorized route in the approved team; nothing was launched. Run kairo team show.`);
+          return wait(answer.reasonCode === "WAIT_FOR_INDEPENDENT_REVIEW" ? "WAIT_FOR_INDEPENDENT_REVIEW" : "WAIT_FOR_AVAILABLE_PROVIDER", `Launch denied (${answer.reasonCode}, ${answer.row}).`);
+        }
+        const candidate = await this.routeProjectExecution(role, projectRoot, legacyContext);
+        // Execute exactly what the directive allows (provider and model), or wait. The service route has no agent concept, so the agent is not compared.
+        const candidateModel = candidate.model?.modelId ?? null;
+        const matches = answer.action === "redirect"
+          ? candidate.provider === answer.target?.provider && candidateModel === answer.target?.model
+          : candidate.provider === (context.originalProvider ?? candidate.provider) && (!context.model || candidateModel === context.model);
+        if (!candidate.provider || !matches) return wait("WAIT_FOR_AVAILABLE_PROVIDER", `The service candidate (${candidate.provider ?? "none"}/${candidateModel ?? "none"}) differs from the directive (${answer.action} ${answer.target ? `${answer.target.provider}/${answer.target.model}` : (context.originalProvider ?? "original")}).`);
+        return { ...candidate, launchDirective: answer };
+      }
+      // G5 (T15): the selected team governs. With the official default team selected (per project, else global) this route never resolves
+      // the project team: it answers the same non-launchable OFFICIAL_TEAM_BLOCKED as team route (not approved, stale, or approved but not
+      // authorized by the Execution Gate). An unreadable selection fails closed. `project` or no record leaves the route below unchanged.
+      const selection = await (deps.readTeamSelection ?? readTeamSelection)({ homeDir, projectRoot });
+      if (selection && selection.team !== TEAM_SELECTION.PROJECT) {
+        if (!selection.team) return officialTeamRoute({ role, selection });
+        const official = await readOfficialTeamState({ homeDir, env: deps.env ?? process.env, now, activeHost: context.activeHost ?? null }, { officialTeam: deps.officialTeam });
+        // 03B corrective batches 2 to 4: the same limits as the cached route (routing-input-cache.js officialSelectionRoute), through the one shared resolution: the LIVE explicit
+        // global list, the LIVE explicit project list and the official team's own providers, intersected. The injected override is an ADDITIONAL restriction subordinate to those
+        // (it can only narrow, never replace or widen them). An inaccessible or invalid profile and an invalid override reject: nothing is authorized.
+        const teamProviders = await resolveOfficialRouteProviders({ homeDir, workspaceRoot: projectRoot, injected: deps.teamProviders ?? null, preset: official.preset });
+        return officialTeamRoute({ role, selection, approval: official.approval, seat: officialSeatOf(official.preset, role), teamProviders });
+      }
       const strategy = await readProjectStrategyImpl(homeDir, projectRoot);
+      // 03B C3a: the owned evidence of this route is read once per call, from the one persistent evidence store (the same loader the cached team route calls), for the
+      // service's own account key. An injected store is used as it is; the opened one is dropped when the call ends, so a later call sees what another store
+      // recorded since. A missing, unreadable or corrupt evidence file grants no qualification (the store holds no rows) and never throws; the route never writes evidence.
+      // The two causes stay apart: an absent file is the ordinary case and adds nothing to the answer, a failed open or read adds `ownedEvidenceRead` (additive, below).
+      let evidenceReadFailure = null;
+      let routeEvidenceStore = deps.ownedEvidenceStore ?? null;
+      if (!routeEvidenceStore) {
+        try { routeEvidenceStore = await createPersistentRoleAptitudeEvidenceStore({ homeDir }); }
+        catch (error) {
+          routeEvidenceStore = createRoleAptitudeEvidenceStore();
+          evidenceReadFailure = { code: "open_failed", detail: typeof error?.code === "string" ? error.code : "store_open_failed" };
+        }
+      }
+      try {
+        const status = typeof routeEvidenceStore.readStatus === "function" ? routeEvidenceStore.readStatus() : null;
+        if (status && status.ok === false) evidenceReadFailure = { code: status.code, detail: status.detail };
+      } catch { evidenceReadFailure = { code: "status_failed", detail: "readStatus threw" }; }
+      const withEvidenceRead = route => evidenceReadFailure ? { ...route, ownedEvidenceRead: { ok: false, ...evidenceReadFailure, qualificationGranted: false } } : route;
       const snap = await this.snapshot({ cwd: projectRoot });
       const eligibility = snap.modelIntelligence?.eligibility ?? {};
       // Combined claude+cursor per-model entitlement — the real gate that
@@ -2634,10 +3191,59 @@ export function createConversationService(deps = {}) {
       const providerCapacity = snap.modelIntelligence?.providerCapacity ?? {};
       const host = context.activeHost ?? (activeHost.id ? activeHost : undefined);
       // A manual gentle-ai pick on this role pins it; admission can still move it for quota.
+      // A provisional bootstrap (no strategy) never reads or applies a manual pick: `team route` forms it without one, so both must agree.
       let manualPick = null;
-      try { manualPick = manualPickForRole(await readManualPicks({ homeDir, persist: true, catalog: loadProjectRoleCatalogImpl({ projectRoot }) }), role, resolveActiveHost({ host: context.activeHost ?? activeHost, env: deps.env ?? {} }).id); } catch { /* picks are optional inputs */ }
+      if (strategy) try { manualPick = manualPickForRole(await readManualPicks({ homeDir, persist: true, catalog: loadProjectRoleCatalogImpl({ projectRoot }) }), role, resolveActiveHost({ host: context.activeHost ?? activeHost, env: deps.env ?? {} }).id); } catch { /* picks are optional inputs */ }
       const roleCatalog = loadProjectRoleCatalogImpl({ projectRoot });
-      const args = { role, roleCatalog, strategy, ownedEvidenceStore, ownedEvidenceAccountKey, teamProviders: await teamProvidersFor(projectRoot), eligibility, modelEntitlement, models, registry, providerCapacity, ...(host ? { activeHost: host } : {}), ...(manualPick ? { manualPick } : {}) };
+      // Core-owned route: the project file alone decides (S101). Read from the one admission reader, never from `context`.
+      const admissionActive = await resolveAdmissionActive(homeDir, projectRoot, { declared: true });
+      // V5 and V6 retire only with an effective activation (S121); the per-task exclusion below still follows the enabled contract.
+      const vetoRemoval = admissionActive && await resolveVetoRemoval(homeDir, projectRoot, { declared: true });
+      // A linked Architect task excludes the providers that wrote for it, exactly as team route and team exec do: the same
+      // predicate and identity reader, read-only, and only for an independentReview role under the active contract.
+      let excludedProviders = [];
+      // Writers whose provider the authorship reader could not identify: the recorded authors are then incomplete, so the route record
+      // reports the independence as unverified instead of certifying it.
+      let unknownAuthorWriters = 0;
+      let taskAuthorship = null;
+      if (admissionActive && typeof context.taskId === "string" && context.taskId) {
+        try {
+          const gate = await (deps.evaluateReviewAdmission ?? evaluateReviewAdmission)({ homeDir, projectRoot, taskId: context.taskId, role, declared: true, catalog: loadProjectRoleCatalogImpl({ projectRoot }) });
+          if (gate.applicable) {
+            excludedProviders = gate.excludedProviders; unknownAuthorWriters = Number.isFinite(gate.unknownProviderWriters) ? gate.unknownProviderWriters : 0;
+            // 03A L4: the same effective authorship `team route` hands to the router (never read without an applicable gate).
+            taskAuthorship = await readEffectiveTaskAuthors({ homeDir, projectRoot, taskId: context.taskId, role, catalog: loadProjectRoleCatalogImpl({ projectRoot }) }, deps);
+          }
+        } catch { /* an unreadable task identity leaves today's route; it can never grant anything */ }
+      }
+      // S26: with no strategy at all the ephemeral bootstrap decides independence per task from the effective authors, with no contract file
+      // involved. A configured project (any strategy) never takes this path.
+      if (!strategy && !admissionActive && typeof context.taskId === "string" && context.taskId) {
+        const authors = await readBootstrapAuthors({ homeDir, projectRoot, taskId: context.taskId, role, catalog: loadProjectRoleCatalogImpl({ projectRoot }) }, deps);
+        excludedProviders = authors.excludedProviders;
+        unknownAuthorWriters = authors.unknownAuthorWriters;
+        taskAuthorship = authors.effective ?? null;
+      }
+      // The roles this task already holds per model: a route never puts a third role on one model identity inside one task (read-only; an unreadable ledger holds nothing).
+      const occupancyAt = typeof context.taskId === "string" && context.taskId ? now() : null;
+      const occupancy = occupancyAt != null ? await readTaskOccupancy(homeDir, projectRoot, context.taskId, { now: () => occupancyAt }) : [];
+      const resolveRoute = routeArgs => resolveProjectRoute({ ...(excludedProviders.length || unknownAuthorWriters ? { ...routeArgs, excludedProviders, unknownAuthorWriters } : routeArgs), ...(taskAuthorship ? { effectiveAuthors: taskAuthorship } : {}), ...(occupancy.length ? { assignedRoles: occupancy, now: routeArgs.now ?? occupancyAt } : {}) });
+      const waitForReview = fingerprint => ({ decision: "WAIT_FOR_INDEPENDENT_REVIEW", role, provider: null, model: null, assignmentSource: null,
+        strategyFingerprint: fingerprint ?? null, blockedAssignment: null, suggestedAlternative: null,
+        why: `Independent review of task ${context.taskId} has no eligible provider: ${excludedProviders.join(", ")} wrote for it.${taskAuthorship && taskAuthorship.complete !== true ? ` The recorded authorship of the task is incomplete (${taskAuthorship.gaps.join(", ") || "unknown"}): no review is certified on it.` : ""}` });
+      // No candidate remains because of the exclusion (and only because of it): wait. An earlier unroutable route keeps its decision.
+      const guard = (route, without) => {
+        if (!excludedProviders.length || route.blockedReason === "model_cap_reached") return route;
+        // A seat the router accepted at the alternative level (the selector's label judged by the ladder) is not excluded by the provider's name.
+        if (route.provider && excludedProviders.includes(route.provider) && route.reviewIndependence?.seatLabel !== true) return waitForReview(route.strategyFingerprint);
+        if (!["ROUTED", "MANUAL_HANDOFF"].includes(route.decision) && ["ROUTED", "MANUAL_HANDOFF"].includes(without().decision)) return waitForReview(route.strategyFingerprint);
+        return route;
+      };
+      const bootstrapArgs = strategy ? null : bootstrapRouteArgs({ role, intelligence: snap.modelIntelligence, teamProviders: await teamProvidersFor(projectRoot), roleCatalog, activeHost: host });
+      const routeArgs = { ...(vetoRemoval ? { admissionActive: true } : {}), role, roleCatalog, strategy, ownedEvidenceStore: routeEvidenceStore, ownedEvidenceAccountKey, teamProviders: await teamProvidersFor(projectRoot), eligibility, modelEntitlement, models, registry, providerCapacity, ...(host ? { activeHost: host } : {}), ...(manualPick ? { manualPick } : {}) };
+      // With no strategy the bootstrap request comes from the one shared builder, so the service and `team route` form it identically.
+      // Only the shared request reaches the bootstrap router, exactly what `team route` builds (authors and occupancy join below, as they do there).
+      const args = bootstrapArgs ?? routeArgs;
       // Per-task distribution: recompute the qualified pool from the live
       // snapshot (a new key, subscription or model joins automatically) and
       // read this project+role's run history. Any failure keeps today's
@@ -2646,13 +3252,15 @@ export function createConversationService(deps = {}) {
       if (strategy?.status === "active" && Array.isArray(strategy.projectTeam)) {
         try {
           const roleCatalog = loadProjectRoleCatalogImpl({ projectRoot });
-          const banded = qualifiedRolePool({ role, models, eligibility, registry, ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, roleCapabilities: strategy.roleCapabilities,
-            roleCatalog });
+          const banded = authorizedRolePool({ role, models, eligibility, registry, ownedEvidenceStore: routeEvidenceStore, accountKey: ownedEvidenceAccountKey, roleCapabilities: strategy.roleCapabilities,
+            roleCatalog, projectDemand: storedProjectDemand(strategy) }, routeArgs.teamProviders);
           let { pool, note: bandNote } = banded;
           const records = await listRuns(homeDir);
           const launches = await readRoutingLaunchLedger(homeDir, projectRoot);
           const at = now();
-          const admission = await readTaskAdmissionInputs(homeDir, records, launches, pool.map(row => row.adapterId), at, { ...deps, projectRoot, providerCapacity });
+          // S2: the same quota view as readTeamRoute. The live snapshot was read at `at`, so a trusted observation replaces its capacity
+          // only where the snapshot has no usable windows (unknown), exactly the rule the cached route applies to its snapshot time.
+          const admission = await readTaskAdmissionInputs(homeDir, records, launches, pool.map(row => row.adapterId), at, { ...deps, projectRoot, providerCapacity, capacityGeneratedAt: at });
           // Quota-aware S26: Builders take the cheapest qualified model unless pacing projects unused quota.
           if (withRoleCatalog(roleCatalog, () => currentRegistry()[role]?.builder === true)) {
             const builder = builderQuotaPool(banded.all, pool, providersWithUnusedQuota(admission.providerCapacity ?? providerCapacity, admission.samples, at));
@@ -2661,15 +3269,16 @@ export function createConversationService(deps = {}) {
           }
           if (pool.length || admission.samples.length) {
             const ledger = [...runRecordsToLedger(records, { projectRoot, role }), ...launches.filter(row => row.role === role)];
-            const route = resolveProjectRoute({ ...args, pool, ledger, capacity: providerCapacity, now: at, ...admission });
-            return bandNote ? { ...route, why: `${route.why} ${bandNote}` } : route;
+            const routeInputs = { ...args, pool, ledger, capacity: providerCapacity, now: at, ...admission };
+            const route = guard(resolveRoute(routeInputs), () => resolveProjectRoute(routeInputs));
+            return withEvidenceRead(bandNote ? { ...route, why: `${route.why} ${bandNote}` } : route);
           }
         } catch (error) {
           distributionFailure = `Distribution skipped: ${error?.message ?? error}.`;
         }
       }
-      const route = resolveProjectRoute(args);
-      return distributionFailure ? { ...route, distribution: { applied: false, reason: distributionFailure } } : route;
+      const route = guard(resolveRoute(args), () => resolveProjectRoute(args));
+      return withEvidenceRead(distributionFailure ? { ...route, distribution: { applied: false, reason: distributionFailure } } : route);
     },
     /**
      * Read-only preview of what executePlan would do right now.
@@ -2693,7 +3302,7 @@ export function createConversationService(deps = {}) {
       const projectRoot = await root(cwd);
       const record = await readPlan(projectRoot, taskId);
       if (!record) throw new Error(`Plan "${taskId}" not found.`);
-      const route = await this.routeProjectExecution(role, projectRoot, { activeHost });
+      const route = await this.routeProjectExecution(role, projectRoot, { activeHost, taskId });
       return { ...toExecutionPreview(route, record, planMode), ...(route.host ? { host: route.host } : {}), projectRoot, taskId };
     },
     /**
@@ -2732,7 +3341,9 @@ export function createConversationService(deps = {}) {
         return { ...publicPlan(record, existing), projectRoot, reused: true };
       }
 
-      const route = await this.routeProjectExecution(confirmationTarget.role, projectRoot, { activeHost });
+      // The attempt id is the run id: the directive negotiated for this route is bound to it and startRun reuses it instead of negotiating again.
+      const launchAttemptId = newRunId();
+      const route = await this.routeProjectExecution(confirmationTarget.role, projectRoot, { activeHost, taskId, attemptId: launchAttemptId });
       const resolvedCandidate = confirmationTarget.selection === "assigned"
         ? (route.decision === "ROUTED" ? route.model : null)
         : (route.decision === "WAIT_FOR_PROJECT_TEAM" ? route.suggestedAlternative?.model ?? null : null);
@@ -2767,7 +3378,7 @@ export function createConversationService(deps = {}) {
         }
       }
       const modeKey = targetMode === READ_ONLY_MODE ? { mode: targetMode } : {};
-      const runId = newRunId();
+      const runId = launchAttemptId;
       const createdAt = new Date().toISOString();
       try {
         await reserveExecution(projectRoot, taskId, { runId, agentId: resolvedAgentId, role: confirmationTarget.role ?? null, ...modeKey, state: "reserved", createdAt, updatedAt: createdAt });
@@ -2791,7 +3402,8 @@ export function createConversationService(deps = {}) {
           // is the one reading it back live (via the run event log),
           // never a background/unattended context, so showing the run's
           // own real output where it's already displayed makes sense.
-          captureTranscript: true, strategy: "direct", wait: false, role: confirmationTarget.role ?? null
+          captureTranscript: true, strategy: "direct", wait: false, role: confirmationTarget.role ?? null,
+          taskId, attemptId: runId, ...(route.launchDirective ? { launchDirective: route.launchDirective } : {})
         });
       } catch (error) {
         // The launch failed: record it, but never let a failure of the record mask the launch error.
@@ -2805,6 +3417,18 @@ export function createConversationService(deps = {}) {
         }
         throw error;
       }
+      // Observation only: plan launches must not enter the distribution ledger.
+      try {
+        await (deps.appendRoutingTrace ?? appendRoutingTrace)(homeDir, projectRoot, {
+          source: "architect", taskIdentity: bindTaskExecution(await resolveTaskIdentity(projectRoot, taskId), runId),
+          role: confirmationTarget.role, selectedProvider: resolvedAgentId, selectedModel: resolvedModel,
+          routingDecision: { kind: "caller_selected" },
+          effectiveLaunch: { provider: resolvedAgentId, model: resolvedModel, evidence: "requested" },
+          // The route's own per-task replacement record (kairo.route-substitution/v1) travels with the launch it routed; the trace rebuilds
+          // it from explicit fields and the launch record reports it as a route_declared reassignment.
+          ...(route.decision === "ROUTED" && route.substitution && resolvedCandidate === route.model ? { routeSubstitution: route.substitution } : {})
+        });
+      } catch { /* Trace failures never change a live run's result. */ }
       // From here the run is live. A bookkeeping failure must be reported, never recorded as a failed run.
       const warnings = [];
       try {

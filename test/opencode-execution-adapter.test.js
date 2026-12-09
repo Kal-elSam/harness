@@ -101,3 +101,17 @@ test("REGRESSION: opencode adapter is launchable when the real CLI is on PATH â€
   const availability = opencodeAdapter.availability();
   assert.equal(availability.launchable, availability.available);
 });
+
+// Security closure after P1-C: OPENCODE_API_KEY is never consent. The Go plan key and the Zen PAYG key share one name, the adapter
+// shares one id for both, and the tier is never inferred, so the launch strips the key and keeps opencode's own login store reachable.
+test("opencode buildLaunch strips OPENCODE_API_KEY (no authorization names a tier) and keeps the login store variables", () => {
+  const env = {
+    PATH: "/bin", HOME: "/home/someone", XDG_DATA_HOME: "/home/someone/.local/share", XDG_CONFIG_HOME: "/home/someone/.config",
+    OPENCODE_API_KEY: "canary-opencode-key", GH_TOKEN: "canary-gh-token", ANTHROPIC_API_KEY: "canary-anthropic", UNEXPECTED_INHERITED_VAR: "x"
+  };
+  for (const model of ["opencode-go/kimi-k2.7-code", "opencode/big-pickle", undefined]) {
+    const launch = opencodeAdapter.buildLaunch({ task: "t", cwd: "/work", model, permissions: [], env });
+    assert.deepEqual(launch.env, { PATH: "/bin", HOME: "/home/someone", XDG_DATA_HOME: "/home/someone/.local/share", XDG_CONFIG_HOME: "/home/someone/.config" }, String(model));
+    assert.equal(JSON.stringify(launch).includes("canary-"), false, "no canary in the launch");
+  }
+});

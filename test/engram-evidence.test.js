@@ -14,6 +14,7 @@ import {
 } from "../src/global/integrations/engram-evidence.js";
 import { planEngramConfigure } from "../src/global/integrations/engram-plan.js";
 import { createEngramProvider } from "../src/global/integrations/engram-provider.js";
+import { tmpdir } from "node:os";
 
 test("agent mapping, version classes, and dry-run plan", () => {
   assert.equal(engramSetupSlugForAgent("claude"), "claude-code");
@@ -36,7 +37,7 @@ test("agent mapping, version classes, and dry-run plan", () => {
   });
   assert.equal(old.status, ENGRAM_INTEGRATION_STATUS.UNSUPPORTED);
 
-  const homeDir = mkdtempSync(join(process.cwd(), ".tmp-engram-evidence-"));
+  const homeDir = mkdtempSync(join(tmpdir(), ".tmp-engram-evidence-"));
   try {
     mkdirSync(join(homeDir, ".codex"), { recursive: true });
     writeFileSync(join(homeDir, ".codex", "config.toml"), "[mcp_servers.engram]\ncommand = \"engram\"\n");
@@ -66,7 +67,7 @@ test("agent mapping, version classes, and dry-run plan", () => {
   }
 
   // Claude Code keeps user-scope MCP servers in ~/.claude.json, outside ~/.claude/.
-  const userScopeHome = mkdtempSync(join(process.cwd(), ".tmp-engram-evidence-"));
+  const userScopeHome = mkdtempSync(join(tmpdir(), ".tmp-engram-evidence-"));
   try {
     mkdirSync(join(userScopeHome, ".claude"), { recursive: true });
     writeFileSync(join(userScopeHome, ".claude", "settings.json"), JSON.stringify({ effortLevel: "medium" }));

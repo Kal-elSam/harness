@@ -13,6 +13,7 @@ import { rollbackSddReceipt } from "../src/global/integrations/sdd-rollback.js";
 import { verifySddConfigure } from "../src/global/integrations/sdd-verify.js";
 import { buildSddCoreManagedSection } from "../src/global/components/sdd-core.js";
 import { harnessHomePaths } from "../src/global/paths.js";
+import { tmpdir } from "node:os";
 
 const packageRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 const trackedOf = (receipt) => Object.fromEntries(
@@ -20,7 +21,7 @@ const trackedOf = (receipt) => Object.fromEntries(
 );
 
 test("pi shares ~/.agents/skills with codex/cursor and activates teaching via AGENTS.md", async () => {
-  const homeDir = mkdtempSync(join(process.cwd(), ".tmp-pi-sdd-"));
+  const homeDir = mkdtempSync(join(tmpdir(), ".tmp-pi-sdd-"));
   const paths = harnessHomePaths(homeDir);
   try {
     const groups = groupSddSkillDestinations(["pi", "codex", "cursor"], homeDir);

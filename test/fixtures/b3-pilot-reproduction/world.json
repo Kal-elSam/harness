@@ -1,0 +1,55 @@
+{
+  "schema": "b3-pilot-reproduction/1",
+  "note": "Synthetic world for the B3.0 pilot reproduction. No provider, account, quota or price here is real: every number is invented to reproduce the shape of the pilot (current-generation Codex and Claude families next to superseded ones). Nothing in this file is read from a provider.",
+  "now": "2026-12-02T23:55:00.000Z",
+  "officialRoles": ["Technical Lead", "Explorer", "Builder", "Documenter", "Quality Lead", "Security Reviewer", "Test Repro Runner", "Reviewer", "Deliverer"],
+  "models": [
+    { "adapterId": "claude", "modelId": "claude-haiku-5-5", "index": 40, "price": [1, 5], "costPerTask": 3, "lineageKey": "claude-haiku", "generation": 5.5, "lifecycle": "current" },
+    { "adapterId": "claude", "modelId": "claude-opus-5-5", "index": 60, "price": [10, 50], "costPerTask": 30, "lineageKey": "claude-opus", "generation": 5.5, "lifecycle": "current" },
+    { "adapterId": "claude", "modelId": "claude-sonnet-5-5", "index": 55, "price": [2, 10], "costPerTask": 10.02, "lineageKey": "claude-sonnet", "generation": 5.5, "lifecycle": "current" },
+    { "adapterId": "codex", "modelId": "gpt-6.2-sol", "index": 57, "price": [2, 10], "costPerTask": 1.01, "lineageKey": "gpt-sol", "generation": 6.2, "lifecycle": "current" },
+    { "adapterId": "codex", "modelId": "gpt-6.2-astra", "index": 62, "price": [8, 40], "costPerTask": 4, "lineageKey": "gpt-astra", "generation": 6.2, "lifecycle": "current" },
+    { "adapterId": "codex", "modelId": "gpt-6.1-terra", "index": 51, "price": [1, 5], "costPerTask": 0.96, "lineageKey": "gpt-terra", "generation": 6.1, "lifecycle": "current" },
+    { "adapterId": "codex", "modelId": "gpt-6-luna", "index": 28, "price": [0.1, 0.5], "costPerTask": 0.15, "lineageKey": "gpt-luna", "generation": 6, "lifecycle": "current" },
+    { "adapterId": "codex", "modelId": "gpt-6.1-sol", "index": 55, "price": [2, 10], "costPerTask": 1.27, "lineageKey": "gpt-sol", "generation": 6.1, "lifecycle": "superseded" },
+    { "adapterId": "codex", "modelId": "gpt-6-astra", "index": 57, "price": [10, 50], "costPerTask": 6.24, "lineageKey": "gpt-astra", "generation": 6, "lifecycle": "superseded" },
+    { "adapterId": "codex", "modelId": "gpt-6-sol", "index": 44, "price": [2, 10], "costPerTask": 2.47, "lineageKey": "gpt-sol", "generation": 6, "lifecycle": "superseded" },
+    { "adapterId": "codex", "modelId": "gpt-5.6-luna", "index": 24, "price": [0.2, 1.2], "costPerTask": 0.33, "lineageKey": "gpt-luna", "generation": 5.6, "lifecycle": "superseded" }
+  ],
+  "predecessorModelIds": ["claude-haiku-5-5", "claude-opus-5-5", "claude-sonnet-5-5", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-luna"],
+  "teams": {
+    "claudeBuilder": [
+      ["Builder", "claude-sonnet-5-5", "override"],
+      ["Reviewer", "gpt-6.2-sol", "recommended"],
+      ["Explorer", "gpt-6-luna", "recommended"],
+      ["Documenter", "claude-haiku-5-5", "recommended"]
+    ],
+    "codexBuilder": [
+      ["Builder", "gpt-6.2-sol", "override"],
+      ["Reviewer", "claude-sonnet-5-5", "recommended"],
+      ["Explorer", "gpt-6-luna", "recommended"],
+      ["Documenter", "claude-haiku-5-5", "recommended"]
+    ]
+  },
+  "capacityScenarios": {
+    "claudeSufficientCodexRestricted": { "claude": [90, 90], "codex": [5, 8] },
+    "codexSufficientClaudeRestrictedButAbleToReview": { "claude": [5, 8], "codex": [90, 90] },
+    "bothSufficient": { "claude": [90, 90], "codex": [90, 90] },
+    "claudeExhausted": { "claude": [0, 0], "codex": [90, 90] },
+    "codexExhausted": { "claude": [90, 90], "codex": [0, 0] }
+  },
+  "claudeWeeklyResetDays": 4,
+  "codexWeeklyResetDays": 7,
+  "onlyAdequateWorld": {
+    "providers": ["claude", "codex"],
+    "roles": ["Technical Lead", "Explorer", "Builder", "Quality Lead", "Security Reviewer", "Reviewer", "Deliverer"],
+    "role": "Security Reviewer",
+    "models": [
+      { "adapterId": "claude", "modelId": "claude-m0-5", "index": 59, "price": [3.17, 0.78] },
+      { "adapterId": "claude", "modelId": "claude-m1-5", "index": 31, "price": [5.38, 32.85] },
+      { "adapterId": "codex", "modelId": "gpt-m0-5", "index": 51, "price": [6.82, 24.91] },
+      { "adapterId": "codex", "modelId": "gpt-m1-5", "index": 50, "price": [9.28, 34.61] }
+    ]
+  },
+  "capSweep": { "seed": 12345, "worlds": 40 }
+}

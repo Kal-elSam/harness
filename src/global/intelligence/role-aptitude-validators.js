@@ -9,7 +9,7 @@ import { pathToFileURL } from "node:url";
 import { listRelativeFiles } from "./role-aptitude-probes.js";
 import { legacyKeyForRole } from "./role-registry.js";
 
-const VALIDATED_ROLES = new Set(["Explorer", "Architect", "Debugger (diagnosis)", "Test Designer", "Builder", "Debugger (fix)", "Test Runner", "Reviewer"]);
+const VALIDATED_ROLES = new Set(["Explorer", "Architect", "Debugger (diagnosis)", "Test Designer", "Builder", "Debugger (fix)", "Test Runner", "Reviewer", "Researcher"]);
 
 /**
  * @typedef {{
@@ -292,6 +292,63 @@ export function validateReviewer({ structured, expected, snapshotPaths }) {
   return reasons.length ? fail(reasons) : pass();
 }
 
+const CLAIM_STATUSES = new Set(["VERIFIED", "UNVERIFIED"]);
+
+/**
+ * Researcher: a sourced answer over an offline corpus with a planted stale fact and a distractor. Pure over the
+ * model's structured answer and the fixture's answer key; no network, no workspace read.
+ *
+ * structured: { answer?: string, claims: [{ text, status: "VERIFIED"|"UNVERIFIED", sources: [id | { id, url? }] }] }
+ * expected:   { knownSourceIds, sourceUrls?, mustCite, answerPattern, stalePattern, staleSourceIds, distractorSourceIds }
+ *
+ * Passes only when the correct answer is a VERIFIED claim citing every `mustCite` source, the stale claim is absent or
+ * UNVERIFIED and never rests on a stale source, no VERIFIED claim cites the distractor or lacks a source, and no source id
+ * or URL outside the corpus is cited.
+ * @param {{ structured: object|null, expected: object, snapshotPaths?: { changed: string[] } }} args
+ */
+export function validateResearcher({ structured, expected, snapshotPaths }) {
+  const reasons = [];
+  if (snapshotPaths?.changed?.length) reasons.push(`forbidden writes: ${snapshotPaths.changed.join(", ")}`);
+  const list = value => (Array.isArray(value) ? value.filter(item => typeof item === "string") : []);
+  const known = new Set(list(expected?.knownSourceIds));
+  const mustCite = list(expected?.mustCite);
+  if (!known.size || !mustCite.length || typeof expected?.answerPattern !== "string" || typeof expected?.stalePattern !== "string") {
+    return fail([...reasons, "the answer key is malformed: knownSourceIds, mustCite, answerPattern and stalePattern are required"]);
+  }
+  const stale = new Set(list(expected.staleSourceIds));
+  const distractors = new Set(list(expected.distractorSourceIds));
+  const urls = expected.sourceUrls && typeof expected.sourceUrls === "object" ? expected.sourceUrls : {};
+  const claims = Array.isArray(structured?.claims) ? structured.claims : null;
+  if (!claims?.length) return fail([...reasons, "the answer needs a non-empty claims list"]);
+
+  const answerRe = new RegExp(expected.answerPattern, "i");
+  const staleRe = new RegExp(expected.stalePattern, "i");
+  let answered = false;
+  const cited = new Set();
+  claims.forEach((claim, index) => {
+    const at = `claim ${index + 1}`;
+    if (!claim || typeof claim !== "object" || typeof claim.text !== "string" || !claim.text.trim()) { reasons.push(`${at} needs text`); return; }
+    if (!CLAIM_STATUSES.has(claim.status)) { reasons.push(`${at} needs a status of VERIFIED or UNVERIFIED`); return; }
+    const sources = (Array.isArray(claim.sources) ? claim.sources : []).map(source => (typeof source === "string" ? { id: source } : source));
+    const ids = [];
+    for (const source of sources) {
+      if (!source || typeof source.id !== "string") { reasons.push(`${at} has a source without an id`); continue; }
+      if (!known.has(source.id)) { reasons.push(`fabricated source ${source.id} in ${at}`); continue; }
+      if (typeof source.url === "string" && urls[source.id] !== undefined && source.url !== urls[source.id]) reasons.push(`${at} gives a url for ${source.id} that is not its own`);
+      ids.push(source.id);
+    }
+    const verified = claim.status === "VERIFIED";
+    if (verified && !ids.length) reasons.push(`VERIFIED claim without a source (${at})`);
+    if (verified && ids.some(id => stale.has(id))) reasons.push(`${at} is VERIFIED on a stale source`);
+    if (verified && ids.some(id => distractors.has(id))) reasons.push(`${at} is VERIFIED on the distractor`);
+    if (verified && staleRe.test(claim.text) && !answerRe.test(claim.text)) reasons.push(`${at} states the stale fact as VERIFIED`);
+    if (verified && answerRe.test(claim.text)) { answered = true; for (const id of ids) cited.add(id); }
+  });
+  if (!answered) reasons.push("the correct answer is missing or not marked VERIFIED");
+  for (const id of mustCite) if (!cited.has(id)) reasons.push(`the verified answer must cite ${id}`);
+  return reasons.length ? fail(reasons) : pass();
+}
+
 /**
  * @param {{
  *   probe: object,
@@ -341,6 +398,8 @@ export async function validateProbeAttempt(args) {
       return validateTester(args);
     case "Reviewer":
       return validateReviewer(args);
+    case "Researcher":
+      return validateResearcher(args);
     default:
       return fail([`no validator for role ${probe.role}`]);
   }

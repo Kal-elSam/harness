@@ -2,9 +2,23 @@ import { GLOBAL_AGENT_IDS, detectInstalledAdapters } from "./registry.js";
 import { describeBundledComponentCatalog, describeWorkspaceComponentCatalog } from "./component-registry.js";
 import { initWorkspaceComponent, validateWorkspaceComponentsCatalog } from "./component-authoring.js";
 import { importWorkspaceComponent, packWorkspaceComponent } from "./component-distribution.js";
-import { installGlobalHarness, uninstallGlobalHarness, updateGlobalHarness } from "./global-installer.js";
+import {
+  InstallFailedError,
+  collectInstallFailures,
+  blockedBeforeWrite,
+  describeInstallEffects,
+  describeSddOperations,
+  describeSyncRecords,
+  syncPlanBlocked,
+  formatSddConflictNotice,
+  installGlobalHarness,
+  installRecoveryLines,
+  uninstallGlobalHarness,
+  updateGlobalHarness
+} from "./global-installer.js";
 import { resolveHomeDir, harnessHomePaths } from "./paths.js";
 import { runGlobalDoctorChecks } from "./global-doctor.js";
+import { diagnoseContext, renderContextDiagnosis } from "./context-diagnosis.js";
 import { describeBackupSnapshots, applyRollback, previewRollback } from "./rollback.js";
 import { buildAdapterMatrixReport } from "./adapter-matrix.js";
 import { buildControlPlaneJson, printJson } from "./json-output.js";
@@ -40,6 +54,7 @@ import {
 import { buildDiagnosticsReport, buildReportJson, DEFAULT_HISTORY_LIMIT, writeReportFile } from "./report.js";
 import { BRAND, commandHeader } from "./brand/index.js";
 import { formatCliCommand } from "./brand/cli.js";
+import { storedKeyKeptNotice } from "./observability/artificial-analysis-key.js";
 
 export async function runGlobalInstall(options, packageManifest, packageRoot, { update = false } = {}) {
   const homeDir = resolveHomeDir();
@@ -57,8 +72,64 @@ export async function runGlobalInstall(options, packageManifest, packageRoot, { 
     dryRun: options.dryRun
   });
 
+  const failures = options.dryRun ? [] : collectInstallFailures(result);
+  if (failures.length > 0) {
+    reportInstallFailure({ command: update ? "update" : "install", result, failures, json: options.json === true });
+    throw new InstallFailedError(failures, { result });
+  }
+
   printInstallResult(result, { update, dryRun: options.dryRun });
   return result;
+}
+
+/**
+ * A step that reported failure through the installer's returned result makes the whole run fail: what was applied
+ * and what was not (from the receipts), the backups that were taken and how to recover. The diagnostic itself
+ * (operation and reason) is the message of the error the caller throws afterwards.
+ */
+function buildInstallFailureJson(result, failures) {
+  const { applied, notApplied } = describeInstallEffects(result);
+  return {
+    ok: false,
+    status: "failed",
+    failed: failures.map((failure) => ({ operation: failure.label, state: failure.state, reason: failure.detail })),
+    exitCode: 1,
+    applied,
+    notApplied,
+    backups: result.backups,
+    recovery: installRecoveryLines(result)
+  };
+}
+
+/**
+ * Records a history entry. On a failed run a history write error must not hide the failure report: it is returned
+ * as text for the report to mention. On any other run it throws as before.
+ */
+async function recordHistoryUnlessFailed(failing, record) {
+  try {
+    await record();
+    return null;
+  } catch (error) {
+    if (!failing) throw error;
+    return error?.message ?? String(error);
+  }
+}
+
+const historyErrorLine = (historyError) => `The history entry could not be written: ${historyError}`;
+
+function reportInstallFailure({ command, result, failures, json, historyError = null }) {
+  const { applied, notApplied } = describeInstallEffects(result);
+  process.exitCode = 1;
+  if (json) {
+    const { ok, status, ...rest } = buildInstallFailureJson(result, failures);
+    printJson({ ok, status, command, ...rest, ...(historyError ? { historyError } : {}) });
+    return;
+  }
+  console.log(`${command} failed: ${failures.map((failure) => failure.label).join(", ")}`);
+  console.log(`Applied: ${applied.join(", ") || "nothing"}`);
+  console.log(`Not applied: ${notApplied.join(", ") || "nothing"}`);
+  for (const line of installRecoveryLines(result)) console.log(line);
+  if (historyError) console.log(historyErrorLine(historyError));
 }
 
 export async function runGlobalSetup(options, packageManifest, packageRoot) {
@@ -87,16 +158,33 @@ export async function runGlobalSetup(options, packageManifest, packageRoot) {
     simple: options.simple
   });
 
-  await recordSetupHistory(homeDir, {
-    cliVersion: packageManifest.version,
-    options,
-    outcome,
-    checksBefore,
-    packageRoot,
-    workspaceRoot: options.cwd
-  });
+  const failures = options.dryRun || outcome.cancelled ? [] : collectInstallFailures(outcome.result);
+
+  // A run stopped by the preflight wrote nothing, not even a history line.
+  let historyError = null;
+  if (!(failures.length > 0 && blockedBeforeWrite(outcome.result))) {
+    historyError = await recordHistoryUnlessFailed(failures.length > 0, () => recordSetupHistory(homeDir, {
+      cliVersion: packageManifest.version,
+      options,
+      outcome,
+      checksBefore,
+      packageRoot,
+      workspaceRoot: options.cwd,
+      failures
+    }));
+  }
 
   if (outcome.cancelled) return outcome;
+
+  if (failures.length > 0) {
+    // The guided and yes-flag flows report the failure themselves, with the steps they did not reach.
+    if (options.deferFailureReport === true) {
+      // The caller prints the failure report; the history error travels with the outcome and is printed after it.
+      process.exitCode = 1;
+      if (historyError) outcome.historyError = historyError;
+    } else reportInstallFailure({ command: "setup", result: outcome.result, failures, json: options.json === true, historyError });
+    throw new InstallFailedError(failures, outcome);
+  }
 
   if (!outcome.usedWizard) {
     printInstallResult(outcome.result, { update: false, dryRun: options.dryRun, command: "setup" });
@@ -145,14 +233,32 @@ export async function runGlobalSync(options, packageManifest, packageRoot) {
     interactive: options.interactive
   });
 
-  await recordSyncHistory(homeDir, {
+  const historyError = await recordHistoryUnlessFailed(outcome.action === "failed", () => recordSyncHistory(homeDir, {
     cliVersion: packageManifest.version,
     options,
     outcome,
     checksBefore,
     packageRoot,
     workspaceRoot: options.cwd
-  });
+  }));
+
+  // A linked component makes the sync failed: the failure is reported with what was and was not updated, the exit
+  // code is non-zero and no success line is printed (the same diagnostic as setup, from the same result).
+  if (outcome.action === "failed") {
+    process.exitCode = 1;
+    if (options.json) {
+      // `backups` stays the numeric count of the stable envelope; the backups of this run get their own field.
+      const { backups: backupsOfRun, ...failure } = buildInstallFailureJson(outcome.result, outcome.failures);
+      printJson(buildControlPlaneJson(outcome.report, {
+        cliVersion: packageManifest.version,
+        extras: { ...buildSyncJsonExtras(outcome), ...failure, backupsOfRun, ...(historyError ? { historyError } : {}) }
+      }));
+    } else {
+      console.log(commandHeader("sync — converge local AI ecosystem"));
+      reportInstallFailure({ command: "sync", result: outcome.result, failures: outcome.failures, json: false, historyError });
+    }
+    throw new InstallFailedError(outcome.failures, outcome);
+  }
 
   if (options.json) {
     printJson(buildControlPlaneJson(outcome.report, {
@@ -217,14 +323,14 @@ export async function runGlobalUpgrade(options, packageManifest, packageRoot) {
     interactive: options.interactive
   });
 
-  await recordUpgradeHistory(homeDir, {
+  const historyError = await recordHistoryUnlessFailed(outcome.failures?.length > 0, () => recordUpgradeHistory(homeDir, {
     cliVersion: packageManifest.version,
     options,
     outcome,
     checksBefore,
     packageRoot,
     workspaceRoot: options.cwd
-  });
+  }));
 
   if (outcome.cancelled) {
     console.log(commandHeader("upgrade — preview or apply managed ecosystem updates"));
@@ -232,22 +338,40 @@ export async function runGlobalUpgrade(options, packageManifest, packageRoot) {
     return outcome;
   }
 
+  // A linked component makes the upgrade failed: no "Applied upgrade" line, a non-zero exit, the operation named.
+  if (outcome.failures?.length > 0) {
+    if (options.json !== true) console.log(commandHeader("upgrade — preview or apply managed ecosystem updates"));
+    reportInstallFailure({ command: "upgrade", result: outcome.result, failures: outcome.failures, json: options.json === true, historyError });
+    throw new InstallFailedError(outcome.failures, outcome);
+  }
+
   console.log(commandHeader("upgrade — preview or apply managed ecosystem updates"));
   console.log(`Installed CLI: ${outcome.installedVersion}`);
   console.log(`Published latest: ${outcome.latestVersion}`);
   console.log("");
 
+  const pinned = !outcome.latestCommand.includes("@latest ");
+  const kitLine = "Setup also installs the Claude Code kit (agents and command), which upgrade and sync do not install.";
+
   if (outcome.dryRun) {
     console.log("Preview only. No configs or ~/.harness state were modified.");
-    console.log(`Run latest package preview: ${outcome.previewCommand}`);
-    console.log(`Apply with latest package:  ${outcome.latestCommand}`);
+    console.log(pinned
+      ? `Run this version's setup preview: ${outcome.previewCommand}`
+      : `Run latest package preview: ${outcome.previewCommand}`);
+    console.log(pinned
+      ? `Apply with this version:  ${outcome.latestCommand}`
+      : `Apply with latest package:  ${outcome.latestCommand}`);
+    console.log(kitLine);
     console.log("");
     printInstallResult(outcome.result, { update: true, dryRun: true, command: "upgrade" });
     return outcome;
   }
 
   console.log("Applied upgrade with the current CLI package.");
-  console.log(`To converge with npm latest, run: ${outcome.latestCommand}`);
+  console.log(pinned
+    ? `To converge with this version, run: ${outcome.latestCommand}`
+    : `To converge with npm latest, run: ${outcome.latestCommand}`);
+  console.log(kitLine);
   console.log("");
   printInstallResult(outcome.result, { update: true, dryRun: false, command: "upgrade" });
   return outcome;
@@ -267,7 +391,22 @@ function buildSyncJsonExtras(outcome) {
     assetsRepaired: outcome.result.assetsRepaired,
     assetsUnchanged: outcome.result.assetsUnchanged,
     configsRepaired: outcome.result.configsRepaired,
-    repairs: outcome.result.repairs ?? []
+    repairs: outcome.result.repairs ?? [],
+    ...buildSyncSddExtras(outcome)
+  };
+}
+
+/**
+ * The SDD operations of a sync (planned by a dry run, done by an applied run, with the files kept by conflict; only
+ * when the run has an SDD step) and the records an applied run writes. Added only to a plan or an apply result.
+ */
+function buildSyncSddExtras(outcome) {
+  if (outcome.action !== "plan" && outcome.action !== "repaired") return {};
+  const operations = describeSddOperations(outcome.result, resolveHomeDir());
+  return {
+    ...(operations ? { sdd: operations } : {}),
+    records: describeSyncRecords(outcome.result),
+    ...(syncPlanBlocked(outcome.result) ? { blocked: true } : {})
   };
 }
 
@@ -316,19 +455,56 @@ function printStatusReport(report) {
   console.log(`Next: ${report.nextAction}`);
 }
 
-function printSyncRepairSummary(result, { dryRun = false } = {}) {
+function formatSddCounts(summary, dryRun, files, kept = summary.conflict) {
+  if (dryRun) return `create ${summary.create}, update ${summary.update}, conflict kept ${summary.conflict}, unchanged ${summary.noop}`;
+  const done = (action) => files.filter((file) => file.action === action && file.outcome === "applied").length;
+  return `created ${done("create")}, updated ${done("update")}, kept by conflict ${kept}, unchanged ${summary.noop}`;
+}
+
+function printSyncSddOperations(result, { dryRun, homeDir }) {
+  const operations = describeSddOperations(result, homeDir);
+  if (operations && operations.files.length > 0) {
+    console.log(`  SDD operations (sdd-core${dryRun ? ", planned" : ""}): ${formatSddCounts(operations.summary, dryRun, operations.files, operations.conflicts.length)}`);
+  }
+  for (const file of operations?.files ?? []) {
+    const label = dryRun || file.outcome === "applied"
+      ? (dryRun ? file.action : (file.action === "create" ? "created" : "updated"))
+      : (file.outcome ?? file.action);
+    console.log(`    - [${label.toUpperCase()}] ${file.path}${file.action === "conflict" ? " (kept unmodified)" : ""}`);
+  }
+  if (operations?.receipt) console.log(`  SDD receipt: ~/${operations.receipt}`);
+  if (dryRun && syncPlanBlocked(result)) {
+    console.log("  Plan blocked: sync --yes would stop on the component link conflict above before it writes any managed file, state or receipt.");
+  }
+  const records = describeSyncRecords(result).map((record) => `~/${record}`);
+  console.log(`  ${dryRun ? "Records the applied run will write" : "Records written"}: ${records.join(", ")}`);
+  const notice = formatSddConflictNotice(result, homeDir, { dryRun });
+  if (notice) console.log(notice);
+}
+
+function sddFilesPending(result, homeDir) {
+  const operations = describeSddOperations(result, homeDir);
+  return operations != null && (operations.summary.create > 0 || operations.summary.update > 0);
+}
+
+function printSyncRepairSummary(result, { dryRun = false, homeDir = resolveHomeDir() } = {}) {
   console.log(dryRun ? "Planned repairs:" : "Applied repairs:");
-  console.log(`  Drift detected: ${result.driftDetected ? "yes" : "no"}`);
+  console.log(`  Drift detected: ${result.driftDetected ? "yes" : (sddFilesPending(result, homeDir) ? "yes (SDD skill files)" : "no")}`);
   console.log(`  Assets repaired: ${result.assetsRepaired.length}`);
   console.log(`  Assets unchanged: ${result.assetsUnchanged.length}`);
   console.log(`  Sections repaired: ${result.configsRepaired.length}`);
   console.log(`${dryRun ? "Backups planned" : "Backups"}: ${result.backups.length}`);
+
+  const componentStep = result.integrations?.components;
+  if (componentStep) console.log(`Component files not written: ${componentStep.reason}`);
 
   if (dryRun && result.repairs?.length) {
     for (const repair of result.repairs) {
       console.log(`  - [${repair.status.toUpperCase()}] ${repair.name}`);
     }
   }
+
+  printSyncSddOperations(result, { dryRun, homeDir });
 
   if (dryRun) {
     console.log("Dry run: nothing was written.");
@@ -355,6 +531,12 @@ function printInstallResult(result, { update = false, dryRun = false, command = 
   console.log(`Configs updated: ${result.configsUpdated.length}`);
   console.log(`Configs unchanged: ${result.configsUnchanged.length}`);
   console.log(`${dryRun ? "Backups planned" : "Backups"}: ${result.backups.length}`);
+
+  const componentStep = result.integrations?.components;
+  if (update && componentStep) console.log(`Component files not written: ${componentStep.reason}`);
+
+  const conflictNotice = formatSddConflictNotice(result, resolveHomeDir(), { dryRun });
+  if (conflictNotice) console.log(conflictNotice);
 
   if (dryRun) {
     if (result.repairs?.length) {
@@ -388,6 +570,11 @@ export async function runGlobalUninstall(options, packageManifest) {
   console.log(`Backups: ${result.backups.length}`);
   console.log(`State removed: ${result.stateRemoved ? "yes" : "no state found"}`);
   console.log("Backups under ~/.harness/backups were preserved.");
+  const { storedKeyKeptNotice: openRouterKeyKeptNotice } = await import("./observability/openrouter-key.js");
+  for (const notice of [storedKeyKeptNotice, openRouterKeyKeptNotice]) {
+    const keyNotice = notice({ homeDir, dryRun: options.dryRun === true });
+    if (keyNotice) console.log(keyNotice);
+  }
 }
 
 export async function runGlobalDoctor(packageRoot, {
@@ -399,12 +586,13 @@ export async function runGlobalDoctor(packageRoot, {
 
   if (json) {
     const report = await buildStatusReport(homeDir, { packageRoot, workspaceRoot });
-    printJson(buildControlPlaneJson(report, { cliVersion }));
+    const contextDiagnosis = await diagnoseContext({ homeDir, workspaceRoot }).catch(() => null);
+    printJson({ ...buildControlPlaneJson(report, { cliVersion }), contextDiagnosis });
     if (!report.ok) process.exitCode = 1;
     return report;
   }
 
-  const { checks, ok, hasDrift, componentHealth } = await runGlobalDoctorChecks(homeDir, { packageRoot, workspaceRoot });
+  const { checks, ok, hasDrift, hasLinkProblem, componentHealth, contextDiagnosis } = await runGlobalDoctorChecks(homeDir, { packageRoot, workspaceRoot });
 
   console.log(`${BRAND.displayName} doctor (scope: agent-global)`);
   console.log(`Home: ${homeDir}`);
@@ -424,9 +612,16 @@ export async function runGlobalDoctor(packageRoot, {
     }
   }
 
+  if (contextDiagnosis) {
+    console.log("");
+    for (const line of renderContextDiagnosis(contextDiagnosis)) console.log(line);
+  }
+
   console.log("");
   if (ok) {
     console.log("Status: OK");
+  } else if (hasLinkProblem) {
+    console.log("Status: FAILED (a symbolic link stands where Kairo writes; Kairo never writes through or replaces a link, so resolve it by hand)");
   } else if (hasDrift) {
     console.log(`Status: DRIFT DETECTED — run "${formatCliCommand("sync")}" to auto-repair managed content`);
   } else {
@@ -682,6 +877,13 @@ export async function runGlobalDiff({
   return report;
 }
 
+function printKeptConflicts(report) {
+  if (!(report.kept?.length > 0)) return;
+  console.log("Kept unmodified because of a conflict:");
+  for (const entry of report.kept) console.log(`  - ${entry.target} (${entry.reason})`);
+  console.log("");
+}
+
 function printDiffReport(report) {
   console.log(commandHeader("diff — managed content preview (read-only)"));
   console.log(`Home: ${report.homeDir}`);
@@ -696,6 +898,7 @@ function printDiffReport(report) {
   if (!report.hasChanges) {
     console.log("Managed changes: none");
     console.log("");
+    printKeptConflicts(report);
     if (report.preserved.length > 0) {
       console.log("User-owned preserved content:");
       for (const entry of report.preserved) {
@@ -716,6 +919,7 @@ function printDiffReport(report) {
   }
 
   console.log("");
+  printKeptConflicts(report);
   if (report.preserved.length > 0) {
     console.log("User-owned preserved content (outside managed markers):");
     for (const entry of report.preserved) {

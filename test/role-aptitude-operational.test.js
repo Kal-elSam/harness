@@ -427,11 +427,14 @@ test("service injects one store per instance; real-bridge pass updates selection
   assert.notEqual(serviceA.getOwnedEvidenceStore(), serviceB.getOwnedEvidenceStore());
   assert.equal(serviceA.getOwnedEvidenceAccountKey(), "acct-a");
 
+  // The adapter reports the served model the provider itself confirmed: a pass whose identity stays unconfirmed does not
+  // compete for a seat (identityPermitsApproval), see test/owned-evidence-identity.test.js.
+  const confirmingAdapter = async () => ({ ...(await explorerPassAdapter()()), servedModel: { servedModelId: "gpt-ops", identitySource: "provider_output" } });
   await runOps({
     probeId: "explorer.find-symbol-v1",
     authorization: grant({ accountKey: "acct-a" }),
     store: storeA,
-    invokeAdapter: asRealBridgeInvokeAdapter(explorerPassAdapter())
+    invokeAdapter: asRealBridgeInvokeAdapter(confirmingAdapter)
   });
 
   const models = [

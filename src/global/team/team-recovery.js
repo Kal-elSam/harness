@@ -13,9 +13,11 @@
 // the previous team stays exactly as it was. Every step's I/O is injected,
 // so the decision logic has no hidden dependencies.
 
+import { tierReapprovalDocument, withRoleCatalog } from "../intelligence/role-registry.js";
 import { recommendationQualifies } from "./analyst-qualification.js";
 import { availabilityFingerprint } from "./availability-fingerprint.js";
 import { computeProposalId } from "./pending-team-proposal-store.js";
+import { isCapabilityAcknowledged } from "../intelligence/role-aptitude-selection.js";
 import { applyProjectTeamOverride, structuralReasons, structuralSnapshot } from "./project-strategy.js";
 
 export { structuralReasons, structuralSnapshot };
@@ -151,10 +153,22 @@ export function carryOverOverrides(rebuilt, previous, allowedProviders = null) {
   for (const entry of previous?.projectTeam ?? []) {
     if (entry.assignmentSource !== "override" || !entry.model) continue;
     if (allowedProviders && !allowedProviders.includes(entry.model.adapterId)) continue;
-    if (!result.projectTeam?.some((candidate) => candidate.role === entry.role)) continue;
-    result = applyProjectTeamOverride(result, entry.role, { ...(entry.overrideEvidence ?? {}), ...entry.model });
+    if (!result.projectTeam?.some((candidate) => candidate.role === entry.role) && !result.unseatedRoles?.some((row) => row.role === entry.role)) continue;
+    // The acknowledgement travels only when the previous seat really carried it for this model; it is never created here.
+    const { capabilityAcknowledged: _flag, acknowledgedModel: _given, ...evidence } = entry.overrideEvidence ?? {};
+    result = applyProjectTeamOverride(result, entry.role, { ...evidence, ...entry.model, ...(isCapabilityAcknowledged(entry) ? { capabilityAcknowledged: true } : {}) });
   }
   return result;
+}
+
+/**
+ * Without the validated carry-over (context.carryOver) no manual seat is restored: recovery and reform never trust a stored
+ * record on its own. The seats stay as formation produced them and each manual seat is reported with role, model and reason.
+ */
+function withoutUnvalidatedSeats(rebuilt, previous) {
+  const dropped = (previous?.projectTeam ?? []).filter((entry) => entry.assignmentSource === "override" && entry.model)
+    .map((entry) => ({ role: entry.role, model: entry.model.displayName ?? entry.model.modelId, reason: "it could not be validated: no validated carry-over was supplied" }));
+  return { strategy: rebuilt, dropped };
 }
 
 /**
@@ -303,11 +317,13 @@ export async function runTeamRecovery(context) {
     if (availabilityFingerprint(eligibilityAfter).key !== fingerprint.key) return keepPrevious("availability-changed");
     if (!rebuilt?.projectTeam?.some((entry) => isRoutableNow(entry.model, eligibilityAfter))) return keepPrevious("no-usable-provider");
 
+    // Manual seats are restored only when they still pass today's validation (the service supplies it); dropped ones are named.
+    const carried = context.carryOver ? await context.carryOver({ rebuilt, previous: strategy }) : withoutUnvalidatedSeats(rebuilt, strategy);
     const proposal = {
-      ...carryOverOverrides(rebuilt, strategy),
+      ...carried.strategy,
       status: "suggested",
       proposedAt: new Date(now()).toISOString(),
-      proposal: { source: "automatic-recovery", fingerprint: fingerprint.key }
+      proposal: { source: "automatic-recovery", fingerprint: fingerprint.key, ...(carried.dropped?.length ? { manualAssignments: { dropped: carried.dropped } } : {}) }
     };
     const affected = affectedEntries(strategy, eligibility);
     // basedOn pins the exact active team this proposal was built against
@@ -439,6 +455,9 @@ export async function runStructuralReform(context) {
   const now = context.now ?? (() => Date.now());
   const strategy = await context.readStrategy();
   if (strategy?.status !== "active" || !strategy.approvedAt) return { outcome: "skipped", reason: "no-active-team" };
+  const needsPriceReapproval = stored => Array.isArray(context.migrationModels) && withRoleCatalog(context.roleCatalog,
+    () => tierReapprovalDocument(stored, context.migrationModels).projectTeam?.some(row => row.migration?.reason?.startsWith("catalog_price_position:")));
+  if (needsPriceReapproval(strategy)) return { outcome: "kept-previous", reason: "catalog_price_position_reapproval_required" };
   const structure = await context.currentStructure();
   const decision = decideStructuralReform({ strategy, structure });
   if (decision.action === "skip") return { outcome: "skipped", reason: decision.reason };
@@ -448,16 +467,19 @@ export async function runStructuralReform(context) {
     // The team may have changed while waiting for the lock: decide again.
     const fresh = await context.readStrategy();
     if (fresh?.status !== "active" || fresh.approvedAt !== strategy.approvedAt) return { outcome: "skipped", reason: "strategy-changed" };
+    if (needsPriceReapproval(fresh)) return { outcome: "kept-previous", reason: "catalog_price_position_reapproval_required" };
     const rebuilt = await context.form({ strategy: fresh, structure, reasons: decision.reasons });
     if (!rebuilt?.projectTeam?.some(entry => entry.model && entry.assignmentState !== "blocked" && entry.pool?.length > 0)) return { outcome: "kept-previous", reason: "no-usable-provider" };
     const roles = new Set(rebuilt.projectTeam.map(entry => entry.role));
     const reasons = decision.reasons.filter(reason => reason.kind !== "role_activated" || roles.has(reason.role));
     const at = new Date(now()).toISOString();
-    const { proposal: _proposal, proposedAt: _proposedAt, ...rest } = carryOverOverrides(rebuilt, fresh, structure.teamProviders);
+    const carried = context.carryOver ? await context.carryOver({ rebuilt, previous: fresh, teamProviders: structure.teamProviders })
+      : withoutUnvalidatedSeats(rebuilt, fresh);
+    const { proposal: _proposal, proposedAt: _proposedAt, ...rest } = carried.strategy;
     const activated = { ...rest, status: "active", approvedAt: at, activation: { source: "auto-reform", reasons } };
     await context.validate?.(activated);
     const entry = {
-      at, reasons,
+      at, reasons, ...(carried.dropped?.length ? { manualAssignments: { dropped: carried.dropped } } : {}),
       before: (fresh.projectTeam ?? []).map(row => row.role), after: activated.projectTeam.map(row => row.role)
     };
     const log = (await context.readLog()) ?? {};

@@ -1,0 +1,393 @@
+{
+  "schema": "kairo.pending-team-proposal/v1",
+  "proposal": {
+    "status": "suggested",
+    "projectName": "Synthetic Orchard",
+    "projectTeam": [
+      {
+        "role": "Builder",
+        "model": {
+          "adapterId": "harbor",
+          "modelId": "cedar"
+        },
+        "pool": [
+          {
+            "adapterId": "harbor",
+            "modelId": "cedar",
+            "utility": 0.3
+          },
+          {
+            "adapterId": "meadow",
+            "modelId": "birch",
+            "utility": 0.5
+          },
+          {
+            "adapterId": "harbor",
+            "modelId": "elm",
+            "utility": 0.7
+          }
+        ],
+        "decisionEvidence": {
+          "coverage": {
+            "coding": {
+              "have": 1,
+              "active": 1
+            }
+          },
+          "confidence": "high",
+          "requiredFloor": 0.6
+        }
+      },
+      {
+        "role": "Reviewer",
+        "model": {
+          "adapterId": "meadow",
+          "modelId": "birch"
+        },
+        "pool": [
+          {
+            "adapterId": "harbor",
+            "modelId": "cedar",
+            "utility": 0.3
+          },
+          {
+            "adapterId": "meadow",
+            "modelId": "birch",
+            "utility": 0.5
+          },
+          {
+            "adapterId": "harbor",
+            "modelId": "elm",
+            "utility": 0.7
+          }
+        ],
+        "decisionEvidence": {
+          "coverage": {
+            "coding": {
+              "have": 1,
+              "active": 1
+            }
+          },
+          "confidence": "high",
+          "requiredFloor": 0.6
+        }
+      },
+      {
+        "role": "Explorer",
+        "model": {
+          "adapterId": "harbor",
+          "modelId": "cedar"
+        },
+        "pool": [
+          {
+            "adapterId": "harbor",
+            "modelId": "cedar",
+            "utility": 0.3
+          },
+          {
+            "adapterId": "meadow",
+            "modelId": "birch",
+            "utility": 0.5
+          },
+          {
+            "adapterId": "harbor",
+            "modelId": "elm",
+            "utility": 0.7
+          }
+        ],
+        "decisionEvidence": {
+          "coverage": {
+            "coding": {
+              "have": 1,
+              "active": 1
+            }
+          },
+          "confidence": "high",
+          "requiredFloor": 0.6
+        }
+      },
+      {
+        "role": "Documenter",
+        "model": {
+          "adapterId": "harbor",
+          "modelId": "elm"
+        },
+        "pool": [
+          {
+            "adapterId": "harbor",
+            "modelId": "cedar",
+            "utility": 0
+          },
+          {
+            "adapterId": "meadow",
+            "modelId": "birch",
+            "utility": 0
+          },
+          {
+            "adapterId": "harbor",
+            "modelId": "elm",
+            "utility": 0
+          }
+        ],
+        "decisionEvidence": {
+          "coverage": {
+            "coding": {
+              "have": 1,
+              "active": 1
+            }
+          },
+          "confidence": "high",
+          "requiredFloor": 0.6
+        }
+      },
+      {
+        "role": "Deliverer",
+        "model": {
+          "adapterId": "harbor",
+          "modelId": "oak"
+        },
+        "pool": [
+          {
+            "adapterId": "harbor",
+            "modelId": "oak",
+            "utility": 0
+          }
+        ],
+        "decisionEvidence": {
+          "requiredFloor": 0.6
+        }
+      }
+    ],
+    "efficientTeam": [
+      {
+        "role": "Builder",
+        "selection": {
+          "evaluated": [
+            {
+              "adapterId": "harbor",
+              "modelId": "cedar",
+              "candidateKey": "harbor::cedar",
+              "gapValue": 0.8,
+              "volumeWeight": 1,
+              "costPerTask": 3,
+              "costSource": "aa-cost-per-task",
+              "costScale": "task-equivalent",
+              "inBand": true,
+              "blockedBy": null
+            },
+            {
+              "adapterId": "meadow",
+              "modelId": "birch",
+              "candidateKey": "meadow::birch",
+              "gapValue": 0.8500000000000001,
+              "volumeWeight": 1,
+              "costPerTask": 2,
+              "costSource": "aa-cost-per-task",
+              "costScale": "task-equivalent",
+              "inBand": true,
+              "blockedBy": null
+            },
+            {
+              "adapterId": "harbor",
+              "modelId": "elm",
+              "candidateKey": "harbor::elm",
+              "gapValue": 0.9,
+              "volumeWeight": 1,
+              "costPerTask": 1,
+              "costSource": "aa-cost-per-task",
+              "costScale": "task-equivalent",
+              "inBand": true,
+              "blockedBy": "model_cap"
+            }
+          ],
+          "volumeWeight": 1
+        }
+      },
+      {
+        "role": "Reviewer",
+        "selection": {
+          "evaluated": [
+            {
+              "adapterId": "harbor",
+              "modelId": "cedar",
+              "candidateKey": "harbor::cedar",
+              "gapValue": 0.8,
+              "volumeWeight": 1,
+              "costPerTask": 3,
+              "costSource": "aa-cost-per-task",
+              "costScale": "task-equivalent",
+              "inBand": true,
+              "blockedBy": null
+            },
+            {
+              "adapterId": "meadow",
+              "modelId": "birch",
+              "candidateKey": "meadow::birch",
+              "gapValue": 0.8500000000000001,
+              "volumeWeight": 1,
+              "costPerTask": 2,
+              "costSource": "aa-cost-per-task",
+              "costScale": "task-equivalent",
+              "inBand": true,
+              "blockedBy": null
+            },
+            {
+              "adapterId": "harbor",
+              "modelId": "elm",
+              "candidateKey": "harbor::elm",
+              "gapValue": 0.9,
+              "volumeWeight": 1,
+              "costPerTask": 1,
+              "costSource": "aa-cost-per-task",
+              "costScale": "task-equivalent",
+              "inBand": true,
+              "blockedBy": null
+            }
+          ],
+          "volumeWeight": 1
+        }
+      },
+      {
+        "role": "Explorer",
+        "selection": {
+          "evaluated": [
+            {
+              "adapterId": "harbor",
+              "modelId": "cedar",
+              "candidateKey": "harbor::cedar",
+              "gapValue": 0.8,
+              "volumeWeight": 1,
+              "costPerTask": 3,
+              "costSource": "aa-cost-per-task",
+              "costScale": "task-equivalent",
+              "inBand": true,
+              "blockedBy": null
+            },
+            {
+              "adapterId": "meadow",
+              "modelId": "birch",
+              "candidateKey": "meadow::birch",
+              "gapValue": 0.8500000000000001,
+              "volumeWeight": 1,
+              "costPerTask": 2,
+              "costSource": "aa-cost-per-task",
+              "costScale": "task-equivalent",
+              "inBand": true,
+              "blockedBy": null
+            },
+            {
+              "adapterId": "harbor",
+              "modelId": "elm",
+              "candidateKey": "harbor::elm",
+              "gapValue": 0.9,
+              "volumeWeight": 1,
+              "costPerTask": 1,
+              "costSource": "aa-cost-per-task",
+              "costScale": "task-equivalent",
+              "inBand": true,
+              "blockedBy": null
+            }
+          ],
+          "volumeWeight": 1
+        }
+      },
+      {
+        "role": "Documenter",
+        "selection": {
+          "evaluated": [
+            {
+              "adapterId": "harbor",
+              "modelId": "cedar",
+              "candidateKey": "harbor::cedar",
+              "gapValue": 0.8,
+              "volumeWeight": 1,
+              "costPerTask": 3,
+              "costSource": "aa-cost-per-task",
+              "costScale": "task-equivalent",
+              "inBand": true,
+              "blockedBy": null
+            },
+            {
+              "adapterId": "meadow",
+              "modelId": "birch",
+              "candidateKey": "meadow::birch",
+              "gapValue": 0.8500000000000001,
+              "volumeWeight": 1,
+              "costPerTask": 2,
+              "costSource": "aa-cost-per-task",
+              "costScale": "task-equivalent",
+              "inBand": true,
+              "blockedBy": null
+            },
+            {
+              "adapterId": "harbor",
+              "modelId": "elm",
+              "candidateKey": "harbor::elm",
+              "gapValue": 0.9,
+              "volumeWeight": 1,
+              "costPerTask": 1,
+              "costSource": "aa-cost-per-task",
+              "costScale": "task-equivalent",
+              "inBand": true,
+              "blockedBy": null
+            }
+          ],
+          "volumeWeight": 1
+        }
+      },
+      {
+        "role": "Deliverer",
+        "selection": {
+          "evaluated": [
+            {
+              "adapterId": "harbor",
+              "modelId": "reed",
+              "candidateKey": "harbor::reed",
+              "gapValue": 0.25,
+              "volumeWeight": 0.1,
+              "costPerTask": 0.1,
+              "costSource": "aa-cost-per-task",
+              "costScale": "task-equivalent",
+              "inBand": false,
+              "blockedBy": "outside_band"
+            },
+            {
+              "adapterId": "harbor",
+              "modelId": "willow",
+              "candidateKey": "harbor::willow",
+              "gapValue": 0.7,
+              "volumeWeight": 0.1,
+              "costPerTask": 0.2,
+              "costSource": "aa-cost-per-task",
+              "costScale": "task-equivalent",
+              "inBand": false,
+              "blockedBy": "outside_band"
+            },
+            {
+              "adapterId": "harbor",
+              "modelId": "oak",
+              "candidateKey": "harbor::oak",
+              "gapValue": 0.8,
+              "volumeWeight": 0.1,
+              "costPerTask": 3,
+              "costSource": "aa-cost-per-task",
+              "costScale": "task-equivalent",
+              "inBand": true,
+              "blockedBy": null
+            }
+          ]
+        }
+      }
+    ],
+    "providerCapacity": {
+      "harbor": {
+        "quotaRemainingPercent": 80,
+        "quotaPaceFactor": 0.8
+      },
+      "meadow": {
+        "quotaRemainingPercent": 50,
+        "quotaPaceFactor": 0.5
+      }
+    }
+  }
+}

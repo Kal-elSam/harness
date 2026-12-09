@@ -10,7 +10,7 @@ import { fixture, tree } from './team-route-fixture.test.js';
 
 const catalog = { registry: { 'odd-worker': { description: 'Implements one bounded unit.' }, 'odd-verify': { description: 'Verifies.' } } };
 const picks = {
-  'odd-worker': { adapterId: 'claude', model: 'son-a', source: 'route' },
+  'odd-worker': { adapterId: 'claude', model: 'claude-haiku-1-1', source: 'route' },
   'odd-verify': { adapterId: 'codex', model: 'gpt-a', source: 'approved-fallback' }
 };
 const planRoleFiles = options => planFiles({ env: {}, ...options });
@@ -57,13 +57,13 @@ test('update keeps an exclusive backup', async t => {
   const root = await project(t);
   await applyRoleFiles({ host: 'claude-code', projectRoot: root, catalog, picks, yes: true });
   const old = await readFile(worker(root), 'utf8');
-  const next = { ...picks, 'odd-worker': { adapterId: 'claude', model: 'son-b', source: 'route' } };
+  const next = { ...picks, 'odd-worker': { adapterId: 'claude', model: 'claude-opus-1-2', source: 'route' } };
   const res = await applyRoleFiles({ host: 'claude-code', projectRoot: root, catalog, picks: next, yes: true, now: () => 42 });
   const entry = res.roles.find(r => r.role === 'odd-worker');
   assert.equal(entry.action, 'update');
   assert.match(entry.backupPath, /odd-worker\.md\.kairo-backup\.42$/);
   assert.equal(await readFile(entry.backupPath, 'utf8'), old);
-  assert.match(await readFile(worker(root), 'utf8'), /model: son-b/);
+  assert.match(await readFile(worker(root), 'utf8'), /model: claude-opus-1-2/);
 });
 
 test('foreign file and symlink are untouched by apply and retire', async t => {
@@ -73,7 +73,7 @@ test('foreign file and symlink are untouched by apply and retire', async t => {
   await writeFile(worker(root), 'mine\n');
   const target = join(root, 'elsewhere.md');
   await writeFile(target, 'target\n');
-  const linkPicks = { 'odd-verify': { adapterId: 'claude', model: 'son-a', source: 'route' } };
+  const linkPicks = { 'odd-verify': { adapterId: 'claude', model: 'claude-haiku-1-1', source: 'route' } };
   await symlink(target, join(dir, 'odd-verify.md'));
   const plan = await planRoleFiles({ host: 'claude-code', projectRoot: root, catalog, picks: { ...picks, ...linkPicks } });
   assert.deepEqual(plan.roles.map(r => r.action), ['skip-foreign', 'skip-foreign']);

@@ -5,7 +5,10 @@ import { runTeamRouteCli } from '../src/global/team/routing-input-cache.js';
 import { resolveProjectRoute } from '../src/global/team/project-router.js';
 import { writeProjectStrategy } from '../src/global/team/project-strategy-store.js';
 import { fixture, tree } from './team-route-fixture.test.js';
+import { scoredModels } from './helpers/synthetic-evidence.js';
 
+// The cached models carry benchmark evidence the scorer qualifies (03B: an approved seat is not a qualified model).
+const cacheScored = f => f.cache({ models: scoredModels(f.inputs.models), roles: { Builder: { pool: scoredModels(f.inputs.roles.Builder.pool) } } });
 const ROW_KEYS = ['role', 'provider', 'modelId', 'displayName', 'decision', 'waitUntil', 'why', 'cell', 'seatKind'];
 
 async function routes(f, deps = {}, options = {}) {
@@ -19,22 +22,23 @@ async function routes(f, deps = {}, options = {}) {
 async function waitingFixture(t, now, reset) {
   const f = await fixture(t);
   const codex = { candidateKey: 'codex::gpt-a', adapterId: 'codex', modelId: 'gpt-a', displayName: 'GPT A', accessMode: 'automatic', utility: 3 };
-  const claude = { candidateKey: 'claude::son-a', adapterId: 'claude', modelId: 'son-a', displayName: 'Son A', accessMode: 'automatic', utility: 2.9 };
+  const claude = { candidateKey: 'claude::claude-haiku-1-1', adapterId: 'claude', modelId: 'claude-haiku-1-1', displayName: 'Son A', accessMode: 'automatic', utility: 2.9 };
   await writeProjectStrategy(f.home, f.cwd, { ...f.strategy, projectTeam: [{ role: 'Builder', model: codex, assignmentSource: 'recommended' }] });
   const windows = (remainingPercent, resetsAt) => [{ kind: '5h', remainingPercent, resetsAt }, { kind: 'weekly', remainingPercent: 80, resetsAt: now + 5 * 86400000 }];
-  await f.cache({ generatedAt: now, roles: { Builder: { pool: [claude] } }, models: [codex, claude],
+  await f.cache({ generatedAt: now, roles: { Builder: { pool: scoredModels([claude]) } }, models: scoredModels([codex, claude]),
     eligibility: { codex: { ok: false, cause: 'quota_exhausted', reason: '5h quota exhausted', limit: { resetsAt: new Date(reset).toISOString() } }, claude: { ok: true } },
-    providerCapacity: { codex: { quotaRemainingPercent: 0, quotaWindows: windows(0, reset) }, claude: { quotaRemainingPercent: 25, quotaWindows: windows(25, now + 4 * 3600000) } } });
+    // Stage 02 Unit 2: without task-cost history Claude is admitted by availability, so it waits only with no Claude quota left.
+    providerCapacity: { codex: { quotaRemainingPercent: 0, quotaWindows: windows(0, reset) }, claude: { quotaRemainingPercent: 0, quotaWindows: windows(0, now + 4 * 3600000) } } });
   const readUsageSamples = async (_home, provider) => provider === 'claude'
-    ? [{ provider: 'claude', window: '5h', timestamp: now - 1000, remainingPercent: 25, resetsAt: now + 4 * 3600000 }] : [];
+    ? [{ provider: 'claude', window: '5h', timestamp: now - 1000, remainingPercent: 0, resetsAt: now + 4 * 3600000 }] : [];
   return { f, deps: { now: () => now, readUsageSamples } };
 }
 
 test('routes reports a routed role with the contract shape', async t => {
   const f = await fixture(t);
-  await f.cache();
+  await cacheScored(f);
   const { out } = await routes(f);
-  assert.deepEqual(Object.keys(out), ['status', 'rows', 'fingerprint', 'orchestrator', 'escalation']);
+  assert.deepEqual(Object.keys(out), ['status', 'rows', 'fingerprint', 'orchestrator', 'escalation', 'orchestratorWrites']);
   assert.deepEqual(out.orchestrator, { role: 'Master Orchestrator', model: 'session model', permission: 'read-only' });
   assert.equal(out.status, 'active');
   assert.equal(out.rows.length, 1);
@@ -97,7 +101,7 @@ test('routes writes nothing under HOME and does not announce re-form notices', a
 
 test('routes without --json prints the orchestrator and the cell tree', async t => {
   const f = await fixture(t);
-  await f.cache();
+  await cacheScored(f);
   const { lines } = await routes(f, {}, { json: false });
   assert.equal(lines.length, 1);
   assert.deepEqual(lines[0].split('\n'), [
@@ -109,11 +113,11 @@ test('routes without --json prints the orchestrator and the cell tree', async t 
 
 test('team route output is unchanged by the shared-read refactor', async t => {
   const f = await fixture(t);
-  await f.cache();
+  await cacheScored(f);
   const lines = [];
   // No host markers: the caller's own CLI session must not leak into the route.
   await runTeamRouteCli({ role: 'Builder', cwd: f.cwd, json: true }, { homeDir: f.home, env: {}, log: line => lines.push(line) });
-  const expected = resolveProjectRoute({ role: 'Builder', strategy: f.strategy, ...f.inputs, pool: f.inputs.roles.Builder.pool, ledger: [], capacity: f.inputs.providerCapacity, now: Date.now() });
+  const expected = resolveProjectRoute({ role: 'Builder', strategy: f.strategy, ...f.inputs, models: scoredModels(f.inputs.models), pool: scoredModels(f.inputs.roles.Builder.pool), ledger: [], capacity: f.inputs.providerCapacity, now: Date.now() });
   // S16: team route output now carries effort and effortReason; every other field must stay byte-identical to the resolver.
   const { effort, effortReason, ...output } = JSON.parse(lines[0]);
   assert.equal(typeof effort, 'string');

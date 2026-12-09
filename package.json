@@ -1,6 +1,6 @@
 {
   "name": "@kal-elsam/kairo-runtime",
-  "version": "0.36.0",
+  "version": "0.37.0-beta.1",
   "description": "Kairo — the cost and quota layer for gentle-ai: picks the model and provider for every role across Claude, Codex, OpenCode and Cursor while keeping quota in view.",
   "type": "module",
   "homepage": "https://github.com/Kal-elSam/harness#readme",
@@ -23,9 +23,24 @@
     "bin",
     "src",
     "scripts",
+    "!scripts/fixtures",
     "repo-template",
     "global-template",
     "prompts",
+    "docs/cli-reference.md",
+    "docs/install.md",
+    "docs/getting-started.md",
+    "docs/existing-setups.md",
+    "docs/context-diagnosis.md",
+    "docs/artificial-analysis.md",
+    "docs/openrouter-benchmarks.md",
+    "docs/intelligence.md",
+    "docs/gentle-companion.md",
+    "docs/mcp.md",
+    "docs/mcp-per-project.md",
+    "docs/kairo-pane.md",
+    "docs/context-budget.md",
+    "!docs/README.md",
     "README.md",
     "LICENSE",
     "CHANGELOG.md"
@@ -36,8 +51,10 @@
     ]
   },
   "scripts": {
-    "test": "node --test 'test/**/*.js' 'test/**/*.mjs' 'test/**/*.cjs'",
-    "test:cool": "node --test --test-concurrency=1 'test/**/*.js' 'test/**/*.mjs' 'test/**/*.cjs'",
+    "test": "node --import ./test/helpers/test-isolation-preload.mjs --test 'test/*.js' 'test/*.mjs' 'test/*.cjs' 'test/helpers/**/*.js' 'test/core-hook/**/*.js'",
+    "test:cool": "node --import ./test/helpers/test-isolation-preload.mjs --test --test-concurrency=1 'test/*.js' 'test/*.mjs' 'test/*.cjs' 'test/helpers/**/*.js' 'test/core-hook/**/*.js'",
+    "test:core-hook": "node --import ./test/helpers/test-isolation-preload.mjs --test test/core-hook-t0/index.js",
+    "test:router-plugin": "node scripts/run-router-plugin-test.mjs",
     "doctor": "node ./bin/kairo.js doctor",
     "smoke": "bash scripts/smoke-test.sh",
     "ux:smoke": "bash scripts/ux-smoke-test.sh",
@@ -79,7 +96,6 @@
   "dependencies": {
     "@clack/prompts": "^1.7.0",
     "@modelcontextprotocol/server": "2.0.0",
-    "ansi-escapes": "^7.3.0",
     "zod": "4.4.3"
   }
 }

@@ -1,0 +1,9 @@
+[
+  {"source":"openrouter","model_permaslug":"anthropic/claude-sonnet-5.5-20260928","benchmark_type":"gpqa_diamond","accuracy":0.82,"accuracy_stddev":0.01,"total_tasks":100,"last_run_timestamp":"2026-10-01T00:00:00Z"},
+  {"source":"openrouter","model_permaslug":"openai/gpt-6.1-sol-20260929","benchmark_type":"gpqa_diamond","accuracy":0.79,"accuracy_stddev":0.02,"total_tasks":100,"last_run_timestamp":"2026-10-01T00:00:00Z"},
+  {"source":"openrouter","model_permaslug":"openai/gpt-6-astra-20260903","benchmark_type":"tau_bench_verified_airline","accuracy":0.76,"accuracy_stddev":0.01,"total_tasks":50,"last_run_timestamp":"2026-10-02T00:00:00Z"},
+  {"source":"openrouter","model_permaslug":"openai/gpt-6-astra-pro-20260903","benchmark_type":"gpqa_diamond","accuracy":0.99},
+  {"source":"openrouter","model_permaslug":"anthropic/claude-4.5-haiku-20251001","benchmark_type":"gpqa_diamond","accuracy":0.64},
+  {"source":"design-arena","model_permaslug":"anthropic/claude-sonnet-5.5-20260928","arena":"models","category":"codecategories","elo":1234,"win_rate":56.8},
+  {"source":"artificial-analysis","model_permaslug":"openai/gpt-6-astra-20260903","display_name":"GPT 6 Astra","intelligence_index":72,"coding_index":68,"agentic_index":74}
+]

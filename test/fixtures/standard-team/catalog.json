@@ -1,0 +1,12 @@
+{
+ "claude": [
+  "fx-claude-big",
+  "fx-claude-mid",
+  "fx-claude-noinfo"
+ ],
+ "codex": [
+  "fx-codex-mid",
+  "fx-codex-small",
+  "fx-codex-noinfo"
+ ]
+}

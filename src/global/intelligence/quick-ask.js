@@ -2,10 +2,44 @@ import { spawn as defaultSpawn } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildClaudeExecutionEnv } from "../runtime/execution-adapters/claude.js";
+import { createProviderSpawn } from "../runtime/provider-env.js";
 import { buildKairoAskConfigContent, KAIRO_ASK_AGENT_NAME, KAIRO_ASK_CONFIG_ENV } from "./opencode-ask-agent.js";
 import { toRuntimeModelRef } from "./transport-registry.js";
 import { killProcessTree } from "./process-tree.js";
+import { resolveHomeDir } from "../paths.js";
+import { resolveProjectRoot } from "../architect/architect-store.js";
+
+/**
+ * MA4 (F9) / MA4b: auxiliary prompts (ASK, entitlement and auth probes) stay outside decideLaunch, but they must not spend a provider whose
+ * exhaustion is confirmed. Reads the existing marker state (exhaustionState) for the provider about to be prompted, in the home `env` selects.
+ * Markers are project-scoped, so two scopes are checked and a marker on EITHER refuses: the project `cwd` resolves to (where the process runs)
+ * and the originating `projectRoot` the caller holds (a bootstrap run executes in a temp or snapshot directory that resolves to no project).
+ * A caller can therefore only add protection by naming a project, never lower it. Returns the refusal reason on a confirmed marker; null when
+ * there is no marker, the marker source is unreadable, or no scope resolves (a cwd outside a repository, with no originating project, is
+ * deliberately not covered). Never throws: when the guard itself cannot be loaded or evaluated, exhaustion cannot be verified and the prompt
+ * is refused (fail closed) through the same typed refusal the callers already return.
+ */
+export async function confirmedExhaustionReason({ provider, cwd, projectRoot, env = process.env }) {
+  const roots = new Set();
+  // An absent cwd resolves from the process cwd (previous behaviour); an absent originating project adds no scope.
+  for (const candidate of projectRoot == null ? [cwd] : [cwd, projectRoot]) {
+    try { roots.add(await resolveProjectRoot(candidate)); } catch { /* not a repository: this scope does not exist */ }
+  }
+  if (roots.size === 0) return null;
+  try {
+    // Lazy: launch-gate reaches claude-model-entitlement (via project-strategy), which imports this helper; a static import is a cycle.
+    const { exhaustionState } = await import("../team/launch-gate.js");
+    const homeDir = resolveHomeDir(env);
+    for (const root of roots) {
+      if (await exhaustionState({ homeDir, projectRoot: root, provider }) === "marker") {
+        return `confirmed exhaustion of ${provider} (usage limit); nothing was prompted.`;
+      }
+    }
+  } catch (error) {
+    return `exhaustion of ${provider} could not be verified (${error?.code ?? error?.message ?? "guard unavailable"}); nothing was prompted.`;
+  }
+  return null;
+}
 
 // A real, read-only question -> answer call — no task, no plan, no
 // approval gate. This spends real provider usage (unlike the zero-cost
@@ -14,43 +48,14 @@ import { killProcessTree } from "./process-tree.js";
 // `status: "error"`, never a fabricated answer.
 const DEFAULT_TIMEOUT_MS = 30_000;
 
-// The child process never inherits Kairo's own real environment
-// unscrubbed — `cwd` alone (even a sanitized snapshot dir) says nothing
-// about what env vars a spawned process can read, and Kairo's own
-// process env can carry real secrets (provider API keys, tokens) that
-// have nothing to do with the question being asked. Mirrors
-// execution-adapters/claude.js's own SAFE_ENV_KEYS precedent — reused
-// directly for Claude; Codex gets an analogous, separately-scoped list
-// (CODEX_HOME instead of CLAUDE_CONFIG_DIR) rather than a shared
-// abstraction neither adapter asked for.
-const CODEX_SAFE_ENV_KEYS = Object.freeze([
-  "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE",
-  "TMPDIR", "TERM", "CODEX_HOME", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
-  "http_proxy", "https_proxy", "no_proxy", "NODE_EXTRA_CA_CERTS"
-]);
-function buildCodexExecutionEnv(sourceEnv = process.env) {
-  const env = Object.create(null);
-  for (const key of CODEX_SAFE_ENV_KEYS) {
-    if (sourceEnv[key] != null && sourceEnv[key] !== "") env[key] = sourceEnv[key];
-  }
-  return env;
-}
-
-// Same real scrubbing principle as Codex/Claude above — CURSOR_API_KEY/
-// CURSOR_API_ENDPOINT are cursor-agent's own documented real auth env
-// vars (verified via `cursor-agent -p --help`), never a guess.
-const CURSOR_SAFE_ENV_KEYS = Object.freeze([
-  "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE",
-  "TMPDIR", "TERM", "CURSOR_API_KEY", "CURSOR_API_ENDPOINT", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
-  "http_proxy", "https_proxy", "no_proxy", "NODE_EXTRA_CA_CERTS"
-]);
-function buildCursorExecutionEnv(sourceEnv = process.env) {
-  const env = Object.create(null);
-  for (const key of CURSOR_SAFE_ENV_KEYS) {
-    if (sourceEnv[key] != null && sourceEnv[key] !== "") env[key] = sourceEnv[key];
-  }
-  return env;
-}
+// The child process never inherits Kairo's own real environment unscrubbed: its env can carry real secrets (provider API keys,
+// tokens) that have nothing to do with the question being asked. Every provider's environment is now decided once by the
+// canonical policy (runtime/provider-env.js) at the exact point of the spawn: claude and codex run on the subscription login
+// only, cursor's CURSOR_API_KEY/CURSOR_API_ENDPOINT are disabled by default (explicit authorization required, none given here) and
+// opencode's OPENCODE_API_KEY is disabled too (one key serves the Go plan and Zen pay as you go; an authorization must name the tier and none is
+// given here): opencode runs on its own login store, which HOME and XDG_* keep reachable.
+// `askProvider` wraps the injected spawn once per provider, so even a raw sourceEnv with billing variables cannot reach a child.
+const askSpawn = (provider, spawn, extraEnv) => createProviderSpawn({ provider, kind: "exec", spawnImpl: spawn, extraEnv });
 
 function unknown(error) {
   return { status: "error", answer: null, error: String(error) };
@@ -323,22 +328,6 @@ function askCursor({ question, model, cwd, spawn, timeoutMs, env, control }) {
   });
 }
 
-// Same real scrubbing principle as the others — OPENCODE_API_KEY is
-// opencode's own documented real auth env var (types.js's
-// OPENCODE_API_KEY_ENV).
-const OPENCODE_SAFE_ENV_KEYS = Object.freeze([
-  "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE",
-  "TMPDIR", "TERM", "OPENCODE_API_KEY", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
-  "http_proxy", "https_proxy", "no_proxy", "NODE_EXTRA_CA_CERTS"
-]);
-function buildOpencodeExecutionEnv(sourceEnv = process.env) {
-  const env = Object.create(null);
-  for (const key of OPENCODE_SAFE_ENV_KEYS) {
-    if (sourceEnv[key] != null && sourceEnv[key] !== "") env[key] = sourceEnv[key];
-  }
-  return env;
-}
-
 /**
  * OpenCode's real CLI has no flag-driven read-only mode (verified via
  * `opencode run --help`) — its permission model lives only in
@@ -359,7 +348,7 @@ async function askOpencode({ question, model, cwd, spawn, timeoutMs, env: baseEn
   if (control.signal?.aborted) return cancelled();
   // Per-run isolated config: the read-only agent travels in the child's env,
   // never in the user's global opencode.json.
-  const env = Object.assign(Object.create(null), baseEnv, { [KAIRO_ASK_CONFIG_ENV]: buildKairoAskConfigContent() });
+  const launch = askSpawn("opencode", spawn, { [KAIRO_ASK_CONFIG_ENV]: buildKairoAskConfigContent() });
   const args = ["run", "--agent", KAIRO_ASK_AGENT_NAME, "--format", "json"];
   if (model) args.push("--model", model);
   args.push(question);
@@ -367,7 +356,7 @@ async function askOpencode({ question, model, cwd, spawn, timeoutMs, env: baseEn
   return new Promise((resolve) => {
     let child;
     try {
-      child = spawn("opencode", args, spawnOptions(cwd, env, control.signal));
+      child = launch("opencode", args, spawnOptions(cwd, baseEnv, control.signal));
     } catch (error) {
       resolve(unknown(error?.message ?? error));
       return;
@@ -488,6 +477,7 @@ async function askCodex({ question, model, cwd, spawn, timeoutMs, env, control }
  * @param {string} args.question
  * @param {string|null} [args.model]
  * @param {string} args.cwd
+ * @param {string} [args.projectRoot] originating project when `cwd` is a temp or snapshot directory; only used to check confirmed exhaustion
  * @param {AbortSignal} [args.signal] abort terminates the provider process
  *   tree (SIGTERM to the group, SIGKILL after `killGraceMs`); the call then
  *   resolves `{status:"cancelled", answer:null, error:null}` on child close, or
@@ -500,7 +490,7 @@ async function askCodex({ question, model, cwd, spawn, timeoutMs, env, control }
  * @returns {Promise<{status:"answered"|"error"|"unsupported"|"cancelled", answer:string|null, error:string|null}>}
  */
 export async function askProvider({
-  provider, question, model = null, cwd, spawn = defaultSpawn, timeoutMs = DEFAULT_TIMEOUT_MS, sourceEnv = process.env,
+  provider, question, model = null, cwd, projectRoot = undefined, spawn = defaultSpawn, timeoutMs = DEFAULT_TIMEOUT_MS, sourceEnv = process.env,
   signal = undefined, onEvent = undefined,
   killGraceMs = DEFAULT_KILL_GRACE_MS, killProcess = undefined
 }) {
@@ -508,9 +498,21 @@ export async function askProvider({
   // adapter behaves (and spawns) exactly as before.
   const control = { signal, onEvent: typeof onEvent === "function" ? onEvent : undefined, killGraceMs, killProcess };
   if (signal?.aborted) return cancelled();
-  if (provider === "claude") return askClaude({ question, model, cwd, spawn, timeoutMs, env: buildClaudeExecutionEnv(sourceEnv), control });
-  if (provider === "codex") return askCodex({ question, model, cwd, spawn, timeoutMs, env: buildCodexExecutionEnv(sourceEnv), control });
-  if (provider === "cursor") return askCursor({ question, model, cwd, spawn, timeoutMs, env: buildCursorExecutionEnv(sourceEnv), control });
+  if (provider === "claude" || provider === "codex") {
+    // Billing (slice 1, correction batch L8) before anything is read or spawned, on the effective identity: Claude through alias
+    // remaps of the environment and settings (a question without an explicit model would inherit the host default, refused);
+    // Codex resolved (explicit, Codex config, account catalog default), validated against the account catalog and passed explicitly.
+    // Loaded lazily: billing-policy -> hint-policy -> model-candidate-catalog -> claude-model-entitlement imports this module back.
+    const { effectiveLaunchBilling } = await import("./effective-model.js");
+    const billing = effectiveLaunchBilling({ provider, model, env: sourceEnv, cwd: projectRoot ?? cwd });
+    if (billing.gate) return { status: "error", answer: null, error: `ASK refused: ${billing.gate.message}` };
+    if (provider === "codex") model = billing.model;
+  }
+  const exhausted = await confirmedExhaustionReason({ provider, cwd, projectRoot, env: sourceEnv });
+  if (exhausted) return { status: "error", answer: null, error: `ASK refused: ${exhausted}` };
+  if (provider === "claude") return askClaude({ question, model, cwd, spawn: askSpawn("claude", spawn), timeoutMs, env: sourceEnv, control });
+  if (provider === "codex") return askCodex({ question, model, cwd, spawn: askSpawn("codex", spawn), timeoutMs, env: sourceEnv, control });
+  if (provider === "cursor") return askCursor({ question, model, cwd, spawn: askSpawn("cursor", spawn), timeoutMs, env: sourceEnv, control });
   if (provider === "opencode-go" || provider === "opencode-zen") {
     // The real catalog stores bare model ids (see opencode-models.js's
     // normalizeModel) — the CLI needs the real, fully-qualified
@@ -519,7 +521,7 @@ export async function askProvider({
     // service.js's executePlan already does for real task execution.
     const runtimeModel = model ? toRuntimeModelRef(provider === "opencode-go" ? "go" : "zen", model) : null;
     return askOpencode({
-      question, model: runtimeModel, cwd, spawn, timeoutMs, env: buildOpencodeExecutionEnv(sourceEnv), control
+      question, model: runtimeModel, cwd, spawn, timeoutMs, env: sourceEnv, control
     });
   }
   return { status: "unsupported", answer: null, error: `ASK is not supported for provider "${provider}" yet.` };

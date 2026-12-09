@@ -6,18 +6,24 @@ import { performance } from 'node:perf_hooks';
 import { fixture, tree } from './team-route-fixture.test.js';
 import { resolveProjectRoute } from '../src/global/team/project-router.js';
 import { createConversationService } from '../src/global/team/service.js';
+import { scoredModels } from './helpers/synthetic-evidence.js';
+
+// The cached models and role pools carry benchmark evidence the scorer qualifies (03B: an approved seat is not a qualified model).
+const scoredRoles = roles => Object.fromEntries(Object.entries(roles).map(([role, entry]) => [role, { ...entry, pool: scoredModels(entry.pool) }]));
+const scoredInputs = f => ({ ...f.inputs, models: scoredModels(f.inputs.models), roles: scoredRoles(f.inputs.roles) });
+const cacheScored = (f, changes = {}) => f.cache({ models: scoredModels(f.inputs.models), roles: scoredRoles(f.inputs.roles), ...changes });
 
 for (const mode of ['fresh', 'pressured']) test(`CLI ${mode} cache equals T3 and writes nothing`, async t => {
   const f = await fixture(t);
   if (mode === 'pressured') f.inputs.providerCapacity.codex.quotaPaceFactor = 0.3;
-  await f.cache();
+  await cacheScored(f);
   const before = await tree(f.home);
   const started = performance.now();
   const result = f.cli('--role', 'Builder');
   t.diagnostic(`route call ${ (performance.now() - started).toFixed(2) } ms`);
   assert.equal(result.status, 0, result.stderr);
   const actual = JSON.parse(result.stdout);
-  const expected = resolveProjectRoute({ role: 'Builder', strategy: f.strategy, ...f.inputs, pool: f.inputs.roles.Builder.pool, ledger: [], capacity: f.inputs.providerCapacity, now: Date.now() });
+  const expected = resolveProjectRoute({ role: 'Builder', strategy: f.strategy, ...scoredInputs(f), pool: scoredInputs(f).roles.Builder.pool, ledger: [], capacity: f.inputs.providerCapacity, now: Date.now() });
   const { effort, effortReason, ...routed } = actual; // effort is layered on the resolver output (S16)
   assert.equal(effort, 'medium');
   assert.deepEqual(routed, { ...expected, agentName: 'team-builder-' + expected.provider });
@@ -86,10 +92,10 @@ test('persistent cache round-trips capability registry evidence and atomic repla
   const registry = createCapabilityRegistry();
   const id = registry.registerIdentity('codex', 'gpt-a');
   registry.addEvidence(id, { metric: 'codingIndex', value: 95, source: 'fixture', verified: true });
-  await f.cache();
+  await cacheScored(f);
   const original = await readFile(f.path, 'utf8');
   let published = false;
-  await writeRoutingInputCache(f.home, f.cwd, { ...f.inputs, registry }, {
+  await writeRoutingInputCache(f.home, f.cwd, { ...scoredInputs(f), registry }, {
     writeAtomicText: (path, text) => writeAtomicText(path, text, { rename: async (temp, target) => {
       assert.equal(await readFile(target, 'utf8'), original);
       const staged = JSON.parse(await readFile(temp, 'utf8'));
@@ -105,14 +111,14 @@ test('persistent cache round-trips capability registry evidence and atomic repla
 });
 test('fresh CLI route uses live run-store ledger without recovering dead runs', async t => {
   const f = await fixture(t);
-  await f.cache();
+  await cacheScored(f);
   const { createRunRecord, runRecordsToLedger } = await import('../src/global/runtime/run-store.js');
   const records = [{ runId: 'run_fixture', cwd: f.cwd, role: 'Builder', agentId: 'codex', model: 'gpt-a', state: 'running', pid: 99999999, startedAt: new Date().toISOString() }];
   await createRunRecord(f.home, records[0]);
   const before = await tree(f.home);
   const r = f.cli('--role', 'Builder');
   assert.equal(r.status, 0, r.stderr);
-  const expected = resolveProjectRoute({ role: 'Builder', strategy: f.strategy, ...f.inputs, pool: f.inputs.roles.Builder.pool, ledger: runRecordsToLedger(records, { projectRoot: f.cwd, role: 'Builder' }), capacity: f.inputs.providerCapacity, now: Date.now() });
+  const expected = resolveProjectRoute({ role: 'Builder', strategy: f.strategy, ...scoredInputs(f), pool: scoredInputs(f).roles.Builder.pool, ledger: runRecordsToLedger(records, { projectRoot: f.cwd, role: 'Builder' }), capacity: f.inputs.providerCapacity, now: Date.now() });
   assert.equal(expected.provider, 'claude');
   const { effort, effortReason, ...routed } = JSON.parse(r.stdout); // effort is layered on the resolver output (S16)
   assert.ok(effort && effortReason);
@@ -129,7 +135,7 @@ for (const mode of ['objects', 'plain', 'stale']) test(`CLI agent resolves role 
   await writeFile(join(f.cwd, '.kairo', 'roles.json'), JSON.stringify({ roles: [{ id: 'Builder', agents: mode === 'plain' ? ['team-builder'] : [
     { name: 'team-builder', adapterId: 'claude' }, { name: 'team-builder-codex', adapterId: 'codex' }
   ] }] }));
-  if (mode !== 'stale') await f.cache();
+  if (mode !== 'stale') await cacheScored(f);
   const before = await tree(f.home);
   const result = f.cli('--agent', 'team-builder');
   assert.equal(result.status, 0, result.stderr);
@@ -151,7 +157,7 @@ test('claude-code host only gets a provider agent that exists as a Claude agent'
   await writeFile(join(f.cwd, '.kairo', 'roles.json'), JSON.stringify({ roles: [{ id: 'Builder', agents: [
     { name: 'team-builder', adapterId: 'claude' }, { name: 'builder', adapterId: 'codex' }
   ] }] }));
-  await f.cache();
+  await cacheScored(f);
   const normal = JSON.parse(f.cli('--role', 'Builder').stdout);
   assert.equal(normal.provider, 'codex');
   const missing = JSON.parse(f.cli('--agent', 'team-builder', '--host', 'claude-code').stdout);
@@ -200,7 +206,7 @@ test('CLI joins launch history and quota samples, rejects heavy Codex and explai
   const path = usageSamplesPath(f.home, 'codex');
   await mkdir(dirname(path), { recursive: true });
   await writeFile(path, samples.map(row => JSON.stringify(row)).join('\n'));
-  await f.cache();
+  await cacheScored(f);
   const before = await tree(f.home);
   const result = f.cli('--role', 'Builder');
   assert.equal(result.status, 0, result.stderr);
@@ -234,15 +240,19 @@ test('other-role recorded launches prevent same-role cost attribution', async t 
   const path = usageSamplesPath(f.home, 'codex');
   await mkdir(dirname(path), { recursive: true });
   await writeFile(path, samples.map(row => JSON.stringify(row)).join('\n'));
-  await f.cache();
+  await cacheScored(f);
   const before = await tree(f.home);
   const result = f.cli('--role', 'Builder');
   assert.equal(result.status, 0, result.stderr);
   const route = JSON.parse(result.stdout);
   assert.equal(route.provider, 'claude');
-  assert.equal(route.admission.candidates[0].cost.fiveHourPercent, 30);
-  assert.equal(route.admission.candidates[0].cost.withoutHistory, true);
-  assert.match(route.why, /5h.*18.*30/);
+  // The overlapping Explorer launches prevent attribution: no history, so the amount is unknown (stage 02 Unit 2: no 30% default), the
+  // estimate names level 'none', and the codex candidate is judged by trusted availability only.
+  const codex = route.admission.candidates.find(row => row.provider === 'codex');
+  assert.equal(codex.cost.fiveHourPercent, null);
+  assert.equal(codex.cost.withoutHistory, true);
+  assert.deepEqual(codex.cost.provenance, { kind: 'estimate', level: 'none', samples: 0, tier: 'standard' });
+  assert.match(route.why, /codex\/gpt-a: Admitted by availability: no task-cost history \(unknown amount\); 5h 18% and weekly 90% are available\./);
   assert.deepEqual(await tree(f.home), before);
 });
 // S3: frontier status comes from AA intelligence evidence (cutoff 54.5), never from price; levels below mirror the frozen reference pool.
@@ -298,6 +308,9 @@ test('cached lead route never uses the provider frontier model; no price-band su
   assert.equal(route.code, 'unqualified_provider');
   assert.equal(route.model, undefined);
   assert.doesNotMatch(route.message, /light band|demanding band|price band/);
+  // F5: the message says what is wrong (no admitted model), not that a model is 'qualified'; the error code stays pinned.
+  assert.match(route.message, /No codex model is admitted for Technical Lead/);
+  assert.doesNotMatch(route.message, /No qualified/);
 });
 
 // Seed account observations so the public route exercises task admission, not only distribution.
@@ -320,9 +333,9 @@ test('U3 tries both providers and every qualified band alternative before WAIT',
   const f = await fixture(t);
   const evidence = { intelligenceIndex: 50, codingIndex: 80, gpqa: .8, hle: .8 };
   f.inputs.models.forEach(model => Object.assign(model, evidence));
-  const spare = { ...f.inputs.models[1], modelId: 'son-spare' };
+  const spare = { ...f.inputs.models[1], modelId: 'claude-sonnet-1-7' };
   f.inputs.models.push(spare);
-  f.inputs.modelEntitlement = { claude: { 'son-a': { status: 'denied', reason: 'subscription excludes model' } } };
+  f.inputs.modelEntitlement = { claude: { 'claude-haiku-1-1': { status: 'denied', reason: 'subscription excludes model' } } };
   f.inputs.providerCapacity = { codex: u3Capacity(0), claude: u3Capacity(80) };
   await u3Usage(f);
   await f.cache();
@@ -331,7 +344,7 @@ test('U3 tries both providers and every qualified band alternative before WAIT',
   const route = JSON.parse(result.stdout);
   assert.equal(route.decision, 'ROUTED');
   assert.equal(route.provider, 'claude');
-  assert.equal(route.model.modelId, 'son-spare');
+  assert.equal(route.model.modelId, 'claude-sonnet-1-7');
 });
 
 // S6: every refused alternative must explain its provider, model and rejection category in JSON and prose.
@@ -340,8 +353,8 @@ test('U3 WAIT exposes exhausted, unqualified, outside-band and entitlement rejec
   const evidence = { intelligenceIndex: 50, codingIndex: 80, gpqa: .8, hle: .8 };
   f.inputs.models.forEach(model => Object.assign(model, evidence));
   f.inputs.models.push({ ...f.model, modelId: 'weak', codingIndex: 1, gpqa: .01, hle: .01 });
-  f.inputs.models.push({ ...f.inputs.models[1], modelId: 'frontier', intelligenceIndex: 60 });
-  f.inputs.modelEntitlement = { claude: { 'son-a': { status: 'denied', reason: 'subscription excludes model' } } };
+  f.inputs.models.push({ ...f.inputs.models[1], modelId: 'claude-opus-1-8', intelligenceIndex: 60 });
+  f.inputs.modelEntitlement = { claude: { 'claude-haiku-1-1': { status: 'denied', reason: 'subscription excludes model' } } };
   f.inputs.providerCapacity = { codex: u3Capacity(0), claude: u3Capacity(80) };
   await u3Usage(f);
   await f.cache();
@@ -349,8 +362,8 @@ test('U3 WAIT exposes exhausted, unqualified, outside-band and entitlement rejec
   assert.equal(result.status, 0, result.stderr);
   const route = JSON.parse(result.stdout);
   assert.equal(route.decision, 'WAIT_FOR_PROJECT_TEAM');
-  for (const [provider, model, reason] of [ ['codex', 'gpt-a', 'exhausted'], ['claude', 'son-a', 'not entitled'],
-    ['codex', 'weak', 'unqualified'], ['claude', 'frontier', 'outside band'] ]) {
+  for (const [provider, model, reason] of [ ['codex', 'gpt-a', 'exhausted'], ['claude', 'claude-haiku-1-1', 'not entitled'],
+    ['codex', 'weak', 'unqualified'], ['claude', 'claude-opus-1-8', 'outside band'] ]) {
     assert.ok(route.rejections?.some(row => row.provider === provider && row.model === model && row.reason === reason), JSON.stringify(route));
     assert.ok(route.why.includes(provider + '/' + model + ': ' + reason), route.why);
   }
@@ -365,7 +378,7 @@ test('U3 unknown quotas retain chosen in-band models for every approved role', a
   f.inputs.roles = Object.fromEntries(roles.map(role => [role, { pool: [...f.inputs.models] }]));
   f.inputs.providerCapacity = { codex: {}, claude: {} };
   await u3Usage(f);
-  await f.cache();
+  await cacheScored(f);
   for (const role of roles) {
     const result = f.cli('--role', role);
     assert.equal(result.status, 0, result.stderr);
@@ -381,7 +394,7 @@ test('U3 fresh CLI reuses 29-minute persisted quota across processes', async t =
   const f = await fixture(t);
   f.inputs.providerCapacity = { codex: u3Capacity(0), claude: u3Capacity(80) };
   await u3Usage(f);
-  await f.cache({ generatedAt: Date.now() - 29 * 60000 });
+  await cacheScored(f, { generatedAt: Date.now() - 29 * 60000 });
   const before = await tree(f.home);
   for (let i = 0; i < 2; i++) {
     const result = f.cli('--role', 'Builder');
@@ -399,7 +412,7 @@ test('U3 truly exhausted pool still waits', async t => {
   const f = await fixture(t);
   f.inputs.providerCapacity = { codex: u3Capacity(0), claude: u3Capacity(0) };
   await u3Usage(f);
-  await f.cache();
+  await cacheScored(f);
   const result = f.cli('--role', 'Builder');
   assert.equal(result.status, 0, result.stderr);
   const route = JSON.parse(result.stdout);
@@ -411,7 +424,7 @@ test('U3 truly exhausted pool still waits', async t => {
 // S16: kairo team route --json returns effort and its reason for the routed role.
 test('route returns the role effort with its reason', async t => {
   const f = await fixture(t);
-  await f.cache();
+  await cacheScored(f);
   const route = JSON.parse(f.cli('--role', 'Builder').stdout);
   assert.equal(route.decision, 'ROUTED');
   assert.equal(route.effort, 'medium');
@@ -422,7 +435,7 @@ test('route returns the role effort with its reason', async t => {
 test('route lowers effort when the routed provider quota is tight', async t => {
   const f = await fixture(t);
   f.inputs.providerCapacity = { codex: { quotaRemainingPercent: 20 }, claude: { quotaRemainingPercent: 20 } };
-  await f.cache();
+  await cacheScored(f);
   const route = JSON.parse(f.cli('--role', 'Builder').stdout);
   assert.equal(route.decision, 'ROUTED');
   assert.equal(route.effort, 'low');
@@ -433,7 +446,7 @@ test('route lowers effort when the routed provider quota is tight', async t => {
 test('route without quota data still routes', async t => {
   const f = await fixture(t);
   f.inputs.providerCapacity = { codex: {}, claude: {} };
-  await f.cache();
+  await cacheScored(f);
   const route = JSON.parse(f.cli('--role', 'Builder').stdout);
   assert.equal(route.decision, 'ROUTED');
   assert.equal(route.effort, 'medium');

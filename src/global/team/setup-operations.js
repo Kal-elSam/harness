@@ -22,7 +22,7 @@ import { ENTITLEMENT } from "../observability/claude-model-entitlement.js";
 import { CURSOR_ACCESS_STATUS, classifyCursorPool } from "../observability/cursor-entitlement.js";
 import { isCursorAutoModel } from "../observability/cursor-models.js";
 import { safeText, scalar, ConversationOperationError } from "./operation-core.js";
-import { roleIdsOnRead } from "../intelligence/role-registry.js";
+import { roleIdsOnRead, ROLE_REGISTRY } from "../intelligence/role-registry.js";
 
 export const SETUP_ACTIONS = Object.freeze(["run_analysis", "approve_team", "set_assignment"]);
 
@@ -246,13 +246,19 @@ function planApproval(facts) {
   };
 }
 
+/** The one statement of what choosing a model without a capability evaluation means; preview and CLI both show it. */
+export const CAPABILITY_PREFIX = "Capability is unverified for ";
+export const CAPABILITY_WARNING = (model, role) => `${CAPABILITY_PREFIX}${model} in ${role}: no capability evaluation is available for this role. The assignment is your decision and gives no capability credit.`;
+
 function planAssignment(facts, { role: requestedRole, candidateKey }) {
   const role = roleIdsOnRead(requestedRole)[0]; // S4: legacy ids resolve to their v2 seat
   const action = "set_assignment";
   const strategy = facts.strategy;
   if (!strategy) return refused(action, "no_strategy", "There is no team to edit yet; run the analysis first.");
   if (strategy.status !== "suggested") return refused(action, "strategy_not_draft", `Assignments can only change while the team is a draft; this one is ${strategyStatusOf(strategy)}.`);
-  const current = (strategy.projectTeam ?? []).find((e) => e.role === role);
+  // A role the project needs that got no seat is assignable too; it has no current model.
+  const unseated = (strategy.unseatedRoles ?? []).find((e) => e.role === role);
+  const current = (strategy.projectTeam ?? []).find((e) => e.role === role) ?? (unseated ? { role, model: null, assignmentSource: null } : null);
   if (!current) return refused(action, "role_unknown", "That role is not part of this project's team.");
   if (!candidateKey) return refused(action, "candidate_unavailable", "Choose the new assignment explicitly (candidateKey).");
   const option = (facts.editCatalogs?.[role] ?? []).find((m) => m.candidateKey === candidateKey);
@@ -262,14 +268,21 @@ function planAssignment(facts, { role: requestedRole, candidateKey }) {
     if (acc && ACCESS_CODE[acc.status]) return refused(action, ACCESS_CODE[acc.status], `The candidate is not usable: ${acc.reason}`);
     return refused(action, "candidate_unavailable", "That candidate is not a current option for this role; nothing was changed.");
   }
+  // Authority seats need a frontier model; a model with no evaluation cannot be shown to be one, so it never holds one.
+  if (option.capabilityVerified === false && ROLE_REGISTRY[role]?.class === "authority") {
+    return refused(action, "candidate_unavailable", `${role} needs a frontier model and ${option.displayName} has no capability evaluation, so it cannot hold this seat; nothing was changed.`);
+  }
   const to = { adapterId: option.adapterId, modelId: option.modelId, displayName: option.displayName, candidateKey: option.candidateKey };
-  const warnings = option.available === true ? [] : [safeText(`${option.displayName} is not eligible right now.`)];
+  const unverified = option.capabilityVerified === false;
+  const warnings = [...(option.available === true ? [] : [safeText(`${option.displayName} is not eligible right now.`)]),
+    ...(unverified ? [safeText(CAPABILITY_WARNING(option.displayName, role))] : [])];
   const state = fingerprint(["assign", role, keyOf(current.model), current.assignmentSource ?? null, candidateKey, warnings, ...baseState(strategy)]);
   return {
     action, decision: "READY", reasonCode: null, spend: false, generative: false,
     why: "Changes this role's assignment in the draft team only; nothing is launched and no other role changes.",
     warnings,
-    change: { role: safeText(role), from: { ...pubRef(current.model), source: scalar(current.assignmentSource ?? null) }, to: pubRef(to) },
+    change: { role: safeText(role), from: { ...pubRef(current.model), source: scalar(current.assignmentSource ?? null) }, to: pubRef(to),
+      ...(unverified ? { capability: "unverified", capabilityAcknowledged: true } : {}) },
     target: { action, subject: role, candidateKey, stateFingerprint: state }
   };
 }

@@ -91,8 +91,10 @@ test('apply_patch missing or empty text fails closed even with explicit paths', 
   }
 });
 
-test('Codex sync registers a removable, idempotent guard without changing user hooks or pacing', async () => {
-  const homeDir = join(root, 'home');
+// Runtime Convergence S3: the pacing plan and the PreToolUse guard registration are separate. A sync of routes or
+// pacing never activates the guard incidentally; activation is an explicit, separate plan.
+test('Codex pacing sync never adds the PreToolUse guard and preserves third-party hooks', async () => {
+  const homeDir = join(root, 'home-pacing-only');
   await mkdir(join(homeDir, '.codex'), { recursive: true });
   const path = join(homeDir, '.codex/hooks.json');
   const user = { hooks: [{ type: 'command', command: 'echo user' }] };
@@ -102,18 +104,45 @@ test('Codex sync registers a removable, idempotent guard without changing user h
   assert.equal(JSON.parse(await readFile(path)).hooks.PreToolUse.length, 1, 'planning is read-only');
   await codex.apply(context, plan);
   const installed = JSON.parse(await readFile(path));
-  assert.deepEqual(installed.hooks.PreToolUse[0], user);
+  assert.deepEqual(installed.hooks.PreToolUse, [user], 'sync must not register the guard');
   assert.deepEqual(installed.hooks.Stop, [user]);
-  assert.equal(installed.hooks.PreToolUse.length, 2);
-  assert.match(installed.hooks.PreToolUse[1].hooks[0].command, /codex-guard-hook\.js/);
+  assert.equal(installed.hooks.UserPromptSubmit.length, 1);
   assert.match(installed.hooks.UserPromptSubmit[0].hooks[0].command, /codex-pacing-hook\.js/);
   assert.equal(codex.needsSync(context), false);
   await codex.apply(context, codex.plan(context));
-  assert.deepEqual(JSON.parse(await readFile(path)), installed);
+  assert.deepEqual(JSON.parse(await readFile(path)), installed, 'a second sync changes nothing');
   await codex.uninstall(context, {});
   const remaining = JSON.parse(await readFile(path));
   assert.deepEqual(remaining.hooks.PreToolUse, [user]);
   assert.deepEqual(remaining.hooks.Stop, [user]);
+  assert.equal(remaining.hooks.UserPromptSubmit, undefined);
+});
+
+test('Codex guard registers only on explicit activation; sync keeps and repoints it without duplicates; uninstall removes it', async () => {
+  const { planCodexGuard } = await import('../src/global/hosts/codex-guard-hook.js');
+  const { applyCodexPacing } = await import('../src/global/hosts/codex-pacing-config.js');
+  const homeDir = join(root, 'home-explicit-guard');
+  await mkdir(join(homeDir, '.codex'), { recursive: true });
+  const path = join(homeDir, '.codex/hooks.json');
+  const user = { hooks: [{ type: 'command', command: 'echo user' }] };
+  await writeFile(path, JSON.stringify({ hooks: { PreToolUse: [user] } }));
+  const first = buildAdapterContext({ homeDir, packageRoot: join(root, 'runtime-a'), components: [], timestamp: 'u6a' });
+  await applyCodexPacing(first, planCodexGuard(first, false, { activate: true }));
+  const activated = JSON.parse(await readFile(path));
+  assert.equal(activated.hooks.PreToolUse.length, 2);
+  assert.deepEqual(activated.hooks.PreToolUse[0], user);
+  assert.match(activated.hooks.PreToolUse[1].hooks[0].command, /runtime-a[/\\]src[/\\]global[/\\]hosts[/\\]codex-guard-hook\.js/);
+  // A later sync from another runtime root keeps the already active guard, repoints it in place and adds nothing.
+  const second = buildAdapterContext({ homeDir, packageRoot: join(root, 'runtime-b'), components: [], timestamp: 'u6b' });
+  await codex.apply(second, codex.plan(second));
+  const synced = JSON.parse(await readFile(path));
+  assert.equal(synced.hooks.PreToolUse.length, 2);
+  assert.deepEqual(synced.hooks.PreToolUse[0], user);
+  assert.match(synced.hooks.PreToolUse[1].hooks[0].command, /runtime-b/);
+  assert.doesNotMatch(JSON.stringify(synced), /runtime-a/);
+  assert.equal(synced.hooks.UserPromptSubmit.length, 1);
+  await codex.uninstall(second, {});
+  assert.deepEqual(JSON.parse(await readFile(path)).hooks.PreToolUse, [user]);
 });
 
 test('Codex hook translates core denials and preserves read-only calls through its executable interface', () => {

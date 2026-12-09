@@ -2,7 +2,7 @@ import { resolve } from "node:path";
 import { createArchitecturePlan } from "./architect-manager.js";
 import { PLAN_STATES } from "./architect-types.js";
 import {
-  listTaskRecords, readTaskRecord, resolveProjectRoot, transitionTask
+  listTaskRecords, readCanonicalTaskRecord, readTaskRecord, resolveProjectRoot, transitionTask
 } from "./architect-store.js";
 import { printJson } from "../json-output.js";
 import { commandHeader } from "../brand/index.js";
@@ -85,7 +85,7 @@ export async function runPlansCli(options, deps = {}) {
     return data;
   }
   if (action === "show") {
-    const record = await (deps.readRecord ?? readTaskRecord)(projectRoot, options.taskId);
+    const record = await (deps.readRecord ?? readCanonicalTaskRecord)(projectRoot, options.taskId);
     if (!record) throw new Error(`Plan "${options.taskId}" not found.`);
     const data = publicRecord(projectRoot, record);
     if (options.json) printJson(data);

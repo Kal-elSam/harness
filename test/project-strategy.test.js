@@ -584,7 +584,7 @@ test("REGRESSION: computeProjectTeamEditCatalog preserves a real unscored candid
   assert.equal(unscored.accessMode, "manual", "a real unscored Codex candidate's real manual accessMode must survive, never default to null");
 });
 
-test("REGRESSION: computeProjectTeamEditCatalog filters out a real superseded unscored candidate — it must never appear in the picker as if it were still current", () => {
+test("computeProjectTeamEditCatalog keeps a real superseded unscored candidate — superseded is lineage information, not an exclusion", () => {
   const candidates = {
     ...editCandidates(),
     unscoredModels: [
@@ -593,7 +593,7 @@ test("REGRESSION: computeProjectTeamEditCatalog filters out a real superseded un
     ]
   };
   const catalog = computeProjectTeamEditCatalog("Explorer", candidates);
-  assert.ok(!catalog.models.some((m) => m.modelId === "codex-old"), "a real superseded unscored candidate must never appear in the edit catalog");
+  assert.ok(catalog.models.some((m) => m.modelId === "codex-old"), "a real superseded unscored candidate stays in the edit catalog while accessible");
   assert.ok(catalog.models.some((m) => m.modelId === "codex-current"), "a real current unscored candidate must still appear");
 });
 

@@ -1,5 +1,6 @@
 import { createExecutionAdapter, parseNdjsonLine } from "./create-execution-adapter.js";
 import { isExecutableAvailable } from "../../cli-probe.js";
+import { assertProviderEnv, buildProviderEnv } from "../provider-env.js";
 
 const EXECUTABLE = "opencode";
 
@@ -47,7 +48,7 @@ function checkOpencodeAvailability(context = {}) {
   };
 }
 
-function buildOpencodeLaunch({ task, cwd, model, permissions = [] }) {
+function buildOpencodeLaunch({ task, cwd, model, permissions = [], env = process.env }) {
   // Not the adapter's call to make: which provider prefix ("opencode/" vs
   // "opencode-go/") is safe for a given model id is exactly the unresolved
   // question above. Whatever fully-qualified model ref the caller supplies
@@ -59,7 +60,11 @@ function buildOpencodeLaunch({ task, cwd, model, permissions = [] }) {
   }
   if (model) args.push("--model", model);
   args.push(task);
-  return { command: EXECUTABLE, args, cwd, env: process.env };
+  // OPENCODE_API_KEY (Go plan key and Zen PAYG key share one name, so it cannot prove a subscription) is stripped like every other
+  // billing variable: it passes only with an explicit authorization naming the tier (provider-env.js), and this launch passes none.
+  // opencode keeps working on its own login store (auth.json under HOME / XDG_DATA_HOME), which the allowlist never blocks. The
+  // adapter shares one id for Go and Zen, and the tier is never inferred from the key or from the model ref here.
+  return { command: EXECUTABLE, args, cwd, env: assertProviderEnv({ provider: "opencode", kind: "exec", env: buildProviderEnv({ provider: "opencode", kind: "exec", sourceEnv: env }) }) };
 }
 
 /**

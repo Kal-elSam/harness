@@ -11,7 +11,10 @@ import { harnessHomePaths, resolveHomeDir } from '../paths.js';
 import { projectKeyForPath } from '../next/project-key.js';
 import { resolveProjectRoot } from '../architect/architect-store.js';
 import { loadProjectRoleCatalog, agentNameToRole, WORK_ROLE_ALIASES } from '../intelligence/role-catalog.js';
+import { WRAPPER_COMMANDS } from '../hosts/claude-code.js';
 import { slugRole } from '../hosts/render.js';
+import { agentLaunchBilling } from '../intelligence/effective-model.js';
+import { validExecutionId } from './task-identity.js';
 
 /** Claude Code's own helper agents, never routed through Kairo roles. */
 const HOST_AGENTS = new Set(['claude-code-guide', 'statusline-setup']);
@@ -26,14 +29,31 @@ function namesForRole(catalog, id) {
 
 /**
  * Only Kairo-routable agents may launch: catalog agents and role ids (user,
- * Kairo and gentle-ai roles), Kairo provider wrappers (kairo-*), plugin agents
+ * Kairo and gentle-ai roles), known Kairo provider wrappers, plugin agents
  * (namespace:name), Claude Code's own helpers and the agents the user defined
  * (userAgents). Anything else, including the default general-purpose agent,
  * inherits the orchestrator's model and skips the per-launch route.
  */
 export function evaluateAgentLaunch(subagentType, catalog, userAgents = new Set()) {
   const name = typeof subagentType === 'string' ? subagentType.trim() : '';
-  if (name && (agentNameToRole(catalog).byAgent.has(name) || name.startsWith('kairo-') || name.includes(':') || HOST_AGENTS.has(name) || userAgents.has(name))) {
+  const { byAgent } = agentNameToRole(catalog);
+  const registered = Object.values(catalog.registry).some(entry => (entry.agents ?? [])
+    .some(agent => (typeof agent === 'string' ? agent : agent.name) === name));
+  const wrapper = name.startsWith('kairo-') && Object.hasOwn(WRAPPER_COMMANDS, name.slice('kairo-'.length));
+  if (name.startsWith('kairo-') && !registered && !wrapper && !name.includes(':') && !userAgents.has(name)) {
+    const role = byAgent.get(name) ?? name;
+    const targets = [
+      ...(catalog.registry[role]?.agents ?? []).filter(agent => typeof agent === 'string' || agent.adapterId === 'claude')
+        .map(agent => typeof agent === 'string' ? agent : agent.name),
+      ...[...userAgents].filter(agent => byAgent.get(agent) === role || catalog.registry[byAgent.get(agent)]?.sourceRole === role),
+    ].filter(agent => agent !== name);
+    return {
+      allowed: false,
+      reason: `${role}: no native agent is registered for '${name}'. `
+        + (targets.length ? `Launch ${[...new Set(targets)].join(' or ')} to run ${role}.` : 'Run kairo team roles sync to register agents.'),
+    };
+  }
+  if (name && (byAgent.has(name) || wrapper || name.includes(':') || HOST_AGENTS.has(name) || userAgents.has(name))) {
     return { allowed: true };
   }
   const roles = Object.entries(catalog.registry)
@@ -123,15 +143,152 @@ const rootFor = async (options, deps) => {
   try { return await (deps.resolveRoot ?? resolveProjectRoot)(options.cwd); } catch { return options.cwd ?? process.cwd(); }
 };
 
-/** kairo team check-agent --agent NAME [--cwd PATH] [--json]: always exits 0; the caller denies on allowed=false. */
+/**
+ * The billing part of an Agent launch verdict (correction batch L8): the effective model the subagent would run (the explicit Agent
+ * model, else the agent definition's model, else the inherited session model, each through environment and settings remaps) passes
+ * the central billing policy. Never a substitute model: a blocked model is refused with its reason. Null when billing admits it.
+ */
+function agentBillingVerdict(options, root, deps) {
+  let result;
+  const flag = value => (typeof value === 'string' && value.trim() ? value.trim() : null);
+  // The parent of the Agent call (Slice 1 continuation, L11): the hook passes the Claude session id, its transcript path and the tool_use id.
+  const parent = { sessionId: flag(options.sessionId), transcriptPath: flag(options.transcriptPath), toolUseId: flag(options.toolUseId) };
+  try {
+    result = agentLaunchBilling({ agent: options.agent, model: typeof options.model === 'string' ? options.model : null, projectRoot: root,
+      userHome: deps.userHome ?? homedir(), env: deps.env ?? process.env, parent, ...(deps.managedSettingsPath !== undefined ? { managedSettingsPath: deps.managedSettingsPath } : {}) });
+  } catch (error) {
+    return { code: 'billing_blocked', reason: `billing could not be evaluated: ${error?.message ?? error}`, billing: { code: 'billing_blocked', state: 'unknown', reason: 'billing_policy_error', source: 'billing_policy' }, model: null };
+  }
+  if (!result.gate) return null;
+  const { gate } = result;
+  return { code: gate.code, reason: `Kairo billing denied this launch: ${gate.message}${modelsLine(result.model)}`, billing: { code: gate.code, state: gate.state, reason: gate.reason, source: gate.source },
+    model: result.model };
+}
+
+/** The requested, resolved and served models of a decision, and the parent transcript version when one was read. */
+function modelsLine(model) {
+  if (!model) return '';
+  const name = value => value ?? 'none';
+  const version = model.parent ? `; parent message ${model.parent.messageId}, transcript version ${model.parent.version ?? 'unknown'}` : '';
+  return ` (requested: ${name(model.requested)}; resolved: ${name(model.resolved)}; served: ${model.served ?? (model.source === 'inherited' ? 'unknown' : 'not known before launch')}${version})`;
+}
+
+/**
+ * A cheap pre-filter, never the decision: false when the project's admission contract file is absent or does not even name the launch
+ * authority protocol, so the common case loads nothing more. When it names it, the launch gate's own reader decides (readLaunchAuthorityActive).
+ */
+async function mayActivateLaunchAuthority(homeDir, root) {
+  try { return (await readFile(join(harnessHomePaths(homeDir).sessionsDir, projectKeyForPath(root), 'admission-contract.json'), 'utf8')).includes('kairo.launch-authority/v1'); }
+  catch { return false; }
+}
+
+/**
+ * kairo team check-agent --agent NAME [--model MODEL] [--session-id ID --transcript-path PATH --tool-use-id ID] [--execution-id ID] [--cwd PATH]
+ * [--json]: always exits 0; the caller denies on allowed=false. A name the router does not recognise is denied first (with any billing block
+ * attached as `billing`); a recognised one is denied with code billing_blocked when its effective model is not included in the
+ * subscription. A launch that inherits the parent model needs the three parent flags: the core reads the exact parent message.
+ * --execution-id names the launch the caller is about to start: while the launch authority is active, a native launch with it is allowed
+ * with `authority: { state: 'required', executionId }` (the caller takes the grant with grant-agent at the launch boundary and settles it
+ * with settle-agent) instead of being refused. Without the authority the answer is the same with or without it.
+ */
 export async function runTeamCheckAgentCli(options, deps = {}) {
   const log = deps.log ?? console.log;
   const root = await rootFor(options, deps);
   const catalog = loadProjectRoleCatalog({ projectRoot: root });
   const userAgents = await readUserAgentNames([join(deps.userHome ?? homedir(), '.claude', 'agents'), join(root, '.claude', 'agents')]);
-  const verdict = evaluateAgentLaunch(options.agent, catalog, userAgents);
+  const named = evaluateAgentLaunch(options.agent, catalog, userAgents);
+  const billing = agentBillingVerdict(options, root, deps);
+  let verdict = !named.allowed ? { ...named, ...(billing ? { billing: { ...billing.billing, message: billing.reason } } : {}) }
+    : billing ? { allowed: false, reason: billing.reason, code: billing.code, billing: billing.billing, model: billing.model } : named;
+  // Stage 02 Unit 6: the same launch authority as kairo team exec. A provider bridge (kairo-PROVIDER wrapper) launches through team exec, which
+  // issues, consumes and settles its grant; any other Agent launch is native and, while the authority is active for the project, is refused
+  // with its reason (nativeLaunchVerdict). Unchanged while the authority is not activated.
+  if (verdict.allowed) {
+    const name = typeof options.agent === 'string' ? options.agent.trim() : '';
+    const bridge = isBridge(name);
+    let homeDir = null;
+    try { homeDir = deps.homeDir ?? resolveHomeDir(deps.env ?? process.env); } catch { homeDir = null; }
+    if (!bridge && homeDir && await mayActivateLaunchAuthority(homeDir, root)) {
+      // Dynamic import, only when a contract names the authority: the gate's import graph reaches modules that import this file (a static
+      // import would close an import cycle) and loading it costs time inside the hook budget. The gate's own reader decides.
+      const { nativeLaunchVerdict, readLaunchAuthorityActive } = await import('./launch-gate.js');
+      const active = await readLaunchAuthorityActive(homeDir, root);
+      const executionId = validExecutionId(options.executionId);
+      // A caller that names the launch can carry its grant from issue to settlement (the kairo-router hook): the grant is taken at the launch
+      // boundary, once the route decided the agent and model that will really run. This verdict issues and reserves nothing.
+      if (active && executionId) verdict = { ...verdict, authority: { state: 'required', executionId } };
+      else {
+        const role = agentNameToRole(catalog).byAgent.get(name);
+        const native = nativeLaunchVerdict({ host: 'claude-code', provider: 'claude', role, active });
+        if (!native.allowed) verdict = { allowed: false, code: native.code, reason: native.reason };
+      }
+    }
+  }
   log(options.json ? JSON.stringify(verdict) : verdict.allowed ? 'allowed' : verdict.reason);
   return verdict;
+}
+
+const isBridge = name => name.startsWith('kairo-') && Object.hasOwn(WRAPPER_COMMANDS, name.slice('kairo-'.length));
+
+/**
+ * kairo team grant-agent --agent NAME --adapter PROVIDER --model MODEL --execution-id ID [--task-id ID] [--cwd PATH] [--json]: the launch
+ * grant of one native Claude Code Agent launch, taken by the kairo-router hook immediately before the launch, after the route decided the
+ * agent, provider and model that will run (Stage 02 Unit 6). Always exits 0: { allowed: true, authority: { state: 'granted', grantId,
+ * executionId } }, { allowed: true, authority: { state: 'not_required', reason } } (a provider bridge, whose kairo team exec takes its own
+ * grant, or the authority not activated), or { allowed: false, code: 'launch_authority_refused', reason } (nothing was issued or reserved).
+ * The gate loads only for a launch that is not a bridge.
+ */
+export async function runTeamGrantAgentCli(options, deps = {}) {
+  const log = deps.log ?? console.log;
+  const name = typeof options.agent === 'string' ? options.agent.trim() : '';
+  let answer;
+  if (isBridge(name)) answer = { allowed: true, authority: { state: 'not_required', reason: 'provider_bridge' } };
+  else {
+    try {
+      const root = await rootFor(options, deps);
+      const homeDir = deps.homeDir ?? resolveHomeDir(deps.env ?? process.env);
+      const role = agentNameToRole(loadProjectRoleCatalog({ projectRoot: root })).byAgent.get(name);
+      const { authorizeNativeLaunch } = await import('./launch-gate.js');
+      const taskId = typeof options.taskId === 'string' && options.taskId ? options.taskId : undefined;
+      const granted = await authorizeNativeLaunch({ homeDir, projectRoot: root, host: 'claude-code', agent: name, role, provider: options.adapter, model: options.model,
+        taskId, executionId: options.executionId });
+      answer = { allowed: true, authority: granted.kind === 'granted' ? { state: 'granted', grantId: granted.grantId, executionId: granted.executionId } : { state: 'not_required', reason: granted.reason } };
+    } catch (error) {
+      const reason = error?.code === 'LAUNCH_AUTHORITY_REFUSED' ? error.message : `Launch refused (launch authority: unavailable): ${String(error?.message ?? error).replace(/[\r\n]+/g, ' ')} Nothing was launched.`;
+      answer = { allowed: false, code: 'launch_authority_refused', reason };
+    }
+  }
+  log(options.json ? JSON.stringify(answer) : answer.allowed ? `allowed (${answer.authority.state})` : answer.reason);
+  return answer;
+}
+
+const SETTLE_STATUSES = ['completed', 'failed', 'exhausted'];
+
+/**
+ * kairo team settle-agent --execution-id ID --status completed|failed|exhausted [--reason TEXT] [--json]: settle the launch grant the native
+ * launch with this execution id carries, when it stops (Stage 02 Unit 6). Idempotent; always exits 0: { settled: true } (also for a repeated
+ * settle, which writes nothing), { settled: false, reason: 'no_grant' } when no grant was consumed under the id, or { settled: false, reason }
+ * when the authority refuses (the grant keeps holding until it is reconciled). Reads nothing while no grant was ever issued.
+ */
+export async function runTeamSettleAgentCli(options, deps = {}) {
+  const log = deps.log ?? console.log;
+  let answer;
+  try {
+    const homeDir = deps.homeDir ?? resolveHomeDir(deps.env ?? process.env);
+    const executionId = validExecutionId(options.executionId);
+    const status = SETTLE_STATUSES.includes(options.status) ? options.status : null;
+    if (!executionId || !status) answer = { settled: false, reason: !executionId ? 'execution_id_invalid' : 'status_invalid' };
+    else {
+      const { authorityLedgerPresent, settleLaunchGrant } = await import('./launch-gate.js');
+      const result = authorityLedgerPresent(homeDir) ? await settleLaunchGrant({ homeDir, executionId,
+        outcome: { status, ...(typeof options.reason === 'string' && options.reason ? { reason: options.reason } : {}) } }) : { kind: 'no_grant' };
+      answer = result.kind === 'no_grant' ? { settled: false, reason: 'no_grant' } : { settled: true, ...(result.replayed ? { replayed: true } : {}) };
+    }
+  } catch (error) {
+    answer = { settled: false, reason: String(error?.code ?? 'unavailable') };
+  }
+  log(options.json ? JSON.stringify(answer) : answer.settled ? 'settled' : `not settled (${answer.reason})`);
+  return answer;
 }
 
 /** kairo team dispatch [--cwd PATH] [--json]: the approved plan arrives on stdin and is saved per project. */

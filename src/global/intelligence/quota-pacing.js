@@ -183,11 +183,13 @@ export function alignSamplesToWindows(rows, windows) {
 
 /**
  * Providers whose pacing projects quota left over at reset (the HEALTHY floor,
- * 25%, on every measurable window). Unknown pacing and exhausted providers are absent.
+ * 25%, on every measurable window). Unknown pacing, a provider with an unknown or stale window, and exhausted providers are absent.
  */
 export function providersWithUnusedQuota(capacities, samples = [], now = Date.now()) {
   return new Set(Object.entries(capacities ?? {}).filter(([provider, capacity]) => {
     if (capacity?.exhaustion) return false;
+    // An unknown or stale window proves no spare capacity: a partial trusted view (unknownWindows) never counts as surplus.
+    if (capacity?.unknownWindows?.length) return false;
     const own = alignSamplesToWindows(samples.filter(row => row.provider === provider && row.window), capacity?.quotaWindows ?? []);
     const known = providerPacingWindows(capacity, own, now).filter(w => w.projectedRemaining !== null);
     return known.length > 0 && known.every(w => w.projectedRemaining >= .25);

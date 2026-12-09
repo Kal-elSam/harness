@@ -28,7 +28,8 @@ import { projectKeyForPath } from "../src/global/next/project-key.js";
 
 const FIXTURE_PATH = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "team-selection-repro-dfd018.json");
 const fixture = JSON.parse(readFileSync(FIXTURE_PATH, "utf8"));
-const BLOCK_CAUSES = [null, "model_cap", "provider_cap", "reviewer_independence"];
+// evidence_gap: an older generation that lacks a primary capability is now evaluated (superseded models compete) and carries that cause.
+const BLOCK_CAUSES = [null, "model_cap", "provider_cap", "reviewer_independence", "evidence_gap"];
 
 function dfdWalk() {
   const providerCatalogs = [
@@ -66,7 +67,8 @@ test("buildAiTeam / buildEfficientTeam entries carry selection with reasonKind, 
       assert.ok("reasonKind" in sel && "poolSize" in sel);
       assert.ok(Array.isArray(sel.evaluated) && sel.evaluated.length > 0);
       for (const row of sel.evaluated) {
-        assert.deepEqual(Object.keys(row).sort(), ["adapterId", "blockedBy", "candidateKey", "gapValue", "inBand", "modelId", "pressureShift", "reserve", "tradeoffWeights", "volumeWeight"]);
+        // evidenceGap is optional: an older generation that lacks a primary capability carries it (superseded models now compete).
+        assert.deepEqual(Object.keys(row).filter((key) => key !== "evidenceGap").sort(), ["adapterId", "blockedBy", "candidateKey", "gapValue", "inBand", "modelId", "pressureShift", "reserve", "tradeoffWeights", "volumeWeight"]);
         assert.ok(BLOCK_CAUSES.includes(row.blockedBy), `cause ${row.blockedBy}`);
         assert.equal(typeof row.inBand, "boolean");
       }
@@ -92,18 +94,31 @@ test("dfd018 QUALITY Architect: calibrated .60 floor admits Claude while S19 rol
   assert.equal(architect.selection.reasonKind, null);
   const cause = (modelId) => architect.selection.evaluated.find((row) => row.modelId === modelId);
   assert.equal(cause("gpt-6-astra").blockedBy, null);
-  assert.equal(cause("gpt-5.6-sol").blockedBy, null);
+  // D1 re-pin (2026-12-07): the demanding price band no longer confines the Reviewer, which now holds the more efficient gpt-5.6-sol
+  // (old: claude-opus-4-8), so gpt-5.6-sol is at the scaled cap of one when the Architect is evaluated.
+  assert.equal(cause("gpt-5.6-sol").blockedBy, "model_cap");
   assert.equal(cause("claude-opus-5").blockedBy, null);
   assert.equal(cause("claude-opus-5").inBand, true);
   assert.equal(cause("claude-sonnet-5").inBand, true);
 });
 
-test("dfd018 EFFICIENT Architect: ranked list is evaluated without a false Claude Opus concentration block", () => {
+test("dfd018 EFFICIENT Architect: band-first prior seats leave the superseded Claude Opus out of the band pool", () => {
   const { strategy } = dfdWalk();
   const architect = strategy.efficientTeam.find((row) => row.role === "Architect");
-  const opus = architect.selection.evaluated.find((row) => row.modelId === "claude-opus-5");
-  assert.equal(opus.blockedBy, null);
-  assert.equal(architect.selection.evaluated.length >= 5, true);
+  // Stage 02 S3 (one generation policy, replacing E1 "superseded is lineage only"): claude-opus-4-8 is superseded by the accessible
+  // claude-opus-5, so the band-first role pools leave it out of every role. The Reviewer takes gpt-5.4 and no seat holds claude-opus-4-8.
+  // B3.1a: this walk passes no generation inventory, and the strategy now completes it from the team selection pool, so the one generation
+  // policy removes the replaced model before the band instead of listing it as an outside-band candidate (the same as with a supplied inventory).
+  const reviewer = strategy.efficientTeam.find((row) => row.role === "Reviewer");
+  assert.equal(architect.model.modelId, "claude-opus-5");
+  // B3.1a: gpt-5.4 is superseded and cheaper; justified_legacy on cost alone is a classification, never an authorization, so the Reviewer seat
+  // goes to a non-replaced model.
+  // D1 re-pin (2026-12-07): without the demanding price band the efficient Reviewer is the cheaper floor-qualified gpt-5.6-terra (old: gpt-5.6-sol).
+  assert.equal(reviewer.model.modelId, "gpt-5.6-terra");
+  assert.equal(strategy.efficientTeam.some((row) => row.model?.modelId === "gpt-5.4"), false);
+  assert.equal(architect.selection.evaluated.some((row) => row.modelId === "claude-opus-4-8"), false);
+  assert.deepEqual(strategy.efficientTeam.filter((row) => row.model?.modelId === "claude-opus-4-8"), []);
+  assert.equal(architect.selection.evaluated.length >= 4, true);
 });
 
 test("buildProjectStrategy persists selection on qualityTeam/efficientTeam rows and strategy-level providerCapacity", () => {

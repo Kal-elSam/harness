@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { fixture } from './team-route-fixture.test.js';
+import { fixture, withClaudeAccess } from './team-route-fixture.test.js';
 import { createConversationService } from '../src/global/team/service.js';
 import { readTeamRoute, ROUTING_INPUT_CACHE_SCHEMA } from '../src/global/team/routing-input-cache.js';
 import { writeProjectStrategy } from '../src/global/team/project-strategy-store.js';
+import { modelRoleCompatibility } from '../src/global/intelligence/role-registry.js';
 import { paceQuotaWindows, providersWithUnusedQuota } from '../src/global/intelligence/quota-pacing.js';
 
 const HOUR = 3600000;
@@ -18,7 +19,8 @@ async function route(t, { path, role, pacing, frontierOnly = false, provider, ma
     codingIndex, priceInputPerMTok: cost, priceOutputPerMTok: cost, utility
   });
   const assigned = model('claude', 'claude-haiku-5-5', 100, .1, 4);
-  const astra = model('codex', 'gpt-6-astra', 95, 10, 3, 60);
+  // Pin the authority-only fixture to the provider's highest known list-price level.
+  const astra = model('codex', 'gpt-6-astra', 95, 30, 3, 60);
   const terra = model('codex', 'gpt-5.6-terra', 90, 1, 2);
   // Codex needs a real standard band (Sol) now that a missing standard band steps down to light, not up to Astra (S6).
   const sol = model('codex', 'gpt-6.1-sol', 92, 3, 2.5);
@@ -29,6 +31,8 @@ async function route(t, { path, role, pacing, frontierOnly = false, provider, ma
     sol.codingIndex = 57;
   }
   const models = [assigned, astra, terra, sol, ...(frontierOnly ? [luna] : [])];
+  assert.deepEqual(modelRoleCompatibility(astra, 'Builder', models), { compatible: false, reason: 'frontier_labor' });
+  assert.equal(modelRoleCompatibility(sol, role, models).compatible, true);
   const strategy = { ...f.strategy, roleCapabilities: { [role]: { required: ['coding'], optional: [] } },
     projectTeam: [{ role, model: assigned, assignmentSource: 'recommended' }] };
   await writeProjectStrategy(f.home, f.cwd, strategy);
@@ -41,7 +45,7 @@ async function route(t, { path, role, pacing, frontierOnly = false, provider, ma
     const service = createConversationService({ homeDir: f.home, resolveRoot: async () => f.cwd,
       readProjectStrategy: async () => strategy, listRunRecords: async () => [],
       readUsageSamples: async () => [], now: () => now });
-    service.snapshot = async () => ({ modelIntelligence: { scoredAll: models, eligibility, providerCapacity } });
+    service.snapshot = async () => ({ modelIntelligence: { scoredAll: models, eligibility, providerCapacity, modelEntitlement: withClaudeAccess({ models }).modelEntitlement } });
     return service.routeProjectExecution(role, f.cwd);
   }
   await f.cache({ roles: { [role]: { pool: frontierOnly ? [astra] : models } }, models, eligibility, providerCapacity, generatedAt: now });
@@ -66,10 +70,11 @@ for (const path of ['service', 'cache']) {
     });
   }
   for (const pacing of ['tight', 'unused', 'unknown']) {
-    test(`${path} Explorer uses its capability-qualified pool when quota is ${pacing}`, async t => {
+    test(`${path} Explorer stays inside its provider's light price band when quota is ${pacing}`, async t => {
       const r = await route(t, { path, role: 'Explorer', pacing });
       assert.equal(r.decision, 'ROUTED', JSON.stringify(r));
-      assert.equal(r.model.modelId, 'gpt-6.1-sol', 'Explorer is not restricted to the old provider-relative light price band');
+      assert.equal(r.provider, 'codex');
+      assert.equal(r.model.modelId, 'gpt-5.6-terra', 'a light role stays inside its provider light price band at distribution (evidence-standard-team S19)');
     });
   }
 }
@@ -80,7 +85,7 @@ async function claudeRoute(t, path) {
   const now = Date.now();
   const model = (modelId, cost, intelligenceIndex) => ({ adapterId: 'claude', modelId, accessMode: 'automatic', intelligenceIndex,
     codingIndex: 95, priceInputPerMTok: cost, priceOutputPerMTok: cost, utility: 1 });
-  const top = model('claude-opus-x', 10, 60), cheap = model('claude-sonnet-x', 1, 50);
+  const top = model('claude-opus-1-4', 10, 60), cheap = model('claude-sonnet-1-3', 1, 50);
   const assigned = { adapterId: 'codex', modelId: 'gpt-x', accessMode: 'automatic', intelligenceIndex: 50, codingIndex: 95, priceInputPerMTok: 1, priceOutputPerMTok: 1, utility: 0 };
   const models = [assigned, top, cheap];
   const strategy = { ...f.strategy, roleCapabilities: { Builder: { required: ['coding'], optional: [] } },
@@ -98,7 +103,7 @@ async function claudeRoute(t, path) {
   if (path === 'service') {
     const service = createConversationService({ homeDir: f.home, resolveRoot: async () => f.cwd,
       readProjectStrategy: async () => strategy, listRunRecords: async () => [], readUsageSamples, now: () => now });
-    service.snapshot = async () => ({ modelIntelligence: { scoredAll: models, eligibility, providerCapacity } });
+    service.snapshot = async () => ({ modelIntelligence: { scoredAll: models, eligibility, providerCapacity, modelEntitlement: withClaudeAccess({ models }).modelEntitlement } });
     return service.routeProjectExecution('Builder', f.cwd);
   }
   await f.cache({ roles: { Builder: { pool: models } }, models, eligibility, providerCapacity, generatedAt: now });
@@ -108,7 +113,7 @@ for (const path of ['service', 'cache']) {
   test(`${path} Claude-labelled windows count recorded recent burn for Builder`, async t => {
     const r = await claudeRoute(t, path);
     assert.equal(r.decision, 'ROUTED', JSON.stringify(r));
-    assert.equal(r.model.modelId, 'claude-sonnet-x');
+    assert.equal(r.model.modelId, 'claude-sonnet-1-3');
   });
   // S21: the migrated Architect leads the design cell, so it keeps its strongest non-frontier band model, never Astra.
   test(`${path} Architect keeps its non-frontier band model, which is not the cheapest`, async t => {

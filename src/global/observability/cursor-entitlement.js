@@ -13,6 +13,8 @@
 // Kairo think a proxied Claude model is unavailable too, and vice versa.
 
 import { spawn as defaultSpawn } from "node:child_process";
+import { createProviderSpawn } from "../runtime/provider-env.js";
+import { confirmedExhaustionReason } from "../intelligence/quick-ask.js";
 
 export const CURSOR_POOL = Object.freeze({
   CURSOR_MODELS: "cursor_models",
@@ -77,16 +79,20 @@ function unverifiedResult(pool, reason = null) {
  * @param {object} [args.env]
  */
 export async function probeCursorPoolAccess({
-  pool, modelId, cwd = process.cwd(), spawn = defaultSpawn, timeoutMs = DEFAULT_TIMEOUT_MS, env = process.env
+  pool, modelId, cwd = process.cwd(), spawn = defaultSpawn, timeoutMs = DEFAULT_TIMEOUT_MS, env
 } = {}) {
   if (typeof modelId !== "string" || !modelId) {
     return unverifiedResult(pool, "modelId is required");
   }
   const args = ["-p", PROBE_PROMPT, "--mode", "ask", "--model", modelId, "--output-format", "json"];
 
+  const exhausted = await confirmedExhaustionReason({ provider: "cursor", cwd, env });
+  if (exhausted) return unverifiedResult(pool, `probe skipped: ${exhausted}`);
+
   let child;
   try {
-    child = spawn("cursor-agent", args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+    // Launch boundary: cursor/probe allowlist; CURSOR_API_KEY is disabled by default and needs an explicit authorization (provider-env.js).
+    child = createProviderSpawn({ provider: "cursor", kind: "probe", spawnImpl: spawn })("cursor-agent", args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
   } catch (error) {
     return unverifiedResult(pool, error?.message ?? error);
   }

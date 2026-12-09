@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
-import { createRunId, createRunMetadata, RUN_STATES } from "./run-types.js";
+import { isolatedLaunchScope } from "../team/isolated-scope.js";
+import { createRunId, createRunMetadata, isTerminalRunState, RUN_STATES } from "./run-types.js";
 import { createRunEvent, transitionRunState } from "./run-events.js";
 import {
   appendRunEvent,
@@ -15,12 +16,22 @@ import { assertProviderNotExhausted } from "./usage-manager.js";
 import { resolveProfileAgents } from "../profile.js";
 import { resolveRuntimeOptions } from "./run-profile.js";
 import { authorizeRunPermissions } from "./run-permissions.js";
-import { assertDelegatedWriteAdmission } from "./delegated-write-admission.js";
+import { assertDelegatedWriteAdmission, strictFloorRejectsPermissions } from "./delegated-write-admission.js";
 import { cleanupStaleHandoffs, deleteRunHandoff, writeRunHandoff } from "./run-handoff.js";
 import { isRunAlive } from "./run-liveness.js";
 import { readSupervisorLock, writeSupervisorLock } from "./run-supervisor-lock.js";
 import { writeCancelSignal } from "./run-cancel-signal.js";
 import { isWithinStartingGrace } from "./run-starting.js";
+import {
+  admitRunLaunch,
+  authorityLedgerPresent,
+  authorizeRunLaunch,
+  openLaunchGrants,
+  reconcileLaunchAuthority,
+  runIdOfExecution,
+  runSettleOutcome,
+  settleLaunchGrant
+} from "../team/launch-gate.js";
 import {
   forkDetachedSupervisor,
   readSupervisorLockForRun,
@@ -65,10 +76,33 @@ async function isRunSupervisedAlive(homeDir, run) {
   return isRunAlive(homeDir, run, { readSupervisorLockImpl: readSupervisorLockForRun });
 }
 
+/**
+ * Stage 02 Unit 6: settle the launch grant of every run that has finished (completed, failed, cancelled or interrupted) while its grant is
+ * still open: a detached run exits in its own supervisor process, and a run whose process crashed is marked interrupted above. Then the
+ * authority's own reconcile releases expired grants and grants whose launch never happened (no run record). A home that never issued a
+ * grant is not read. Recovery never fails a run command: a grant it cannot settle keeps holding until it is reconciled.
+ */
+async function settleFinishedRunGrants(homeDir) {
+  if (!authorityLedgerPresent(homeDir)) return;
+  try {
+    for (const grant of await openLaunchGrants({ homeDir })) {
+      const runId = runIdOfExecution(grant.executionId);
+      if (!runId) continue;
+      const run = await readRunState(homeDir, runId).catch(() => null);
+      if (!run || !isTerminalRunState(run.state)) continue;
+      await settleLaunchGrant({ homeDir, executionId: grant.executionId, outcome: runSettleOutcome(run) }).catch(() => {});
+    }
+    await reconcileLaunchAuthority({ homeDir });
+  } catch {
+    // Diagnostics only: an unreadable authority keeps every grant holding (the authority refuses more, never less).
+  }
+}
+
 export async function recoverRuns(homeDir) {
   const interrupted = await reconcileActiveRuns(homeDir, {
     isRunAliveImpl: isRunSupervisedAlive
   });
+  await settleFinishedRunGrants(homeDir);
   await cleanupStaleHandoffs(homeDir, {
     exceptRunIds: listActiveRunIds(),
     isRunAliveImpl: isRunSupervisedAlive
@@ -106,7 +140,8 @@ async function prepareRun({
   strategy = "direct",
   runId: requestedRunId = null,
   role = null,
-  resolveAdapterImpl = resolveExecutionAdapter
+  resolveAdapterImpl = resolveExecutionAdapter,
+  admission = undefined
 }) {
   const normalizedStrategy = assertOrchestratedAgent(agentId, strategy);
   const adapter = resolveAdapterImpl(agentId);
@@ -123,15 +158,17 @@ async function prepareRun({
     );
   }
 
-  // Strict write floor is opt-in only — ordinary runs must not hit this gate.
-  if (requireVerifiedWriteContainment && (adapter.id !== "codex"
-    || permissions.some((p) => ["force", "yolo"].includes(String(p).trim().toLowerCase())))) {
+  // Strict write floor is opt-in only — ordinary runs must not hit this gate. Codex and Claude are the adapters whose containment
+  // can be proven at preflight (a receipt consumed by the second assert below); every other adapter, and any force/yolo request,
+  // is refused here before a preflight can run.
+  if (requireVerifiedWriteContainment && (!["codex", "claude"].includes(adapter.id)
+    || strictFloorRejectsPermissions(permissions))) {
     assertDelegatedWriteAdmission(agentId, { cwd, permissions });
   }
 
-  const preflight = await adapter.preflight({ cwd, permissions, requireVerifiedWriteContainment });
+  const preflight = await adapter.preflight({ cwd, permissions, requireVerifiedWriteContainment, role, model });
   if (requireVerifiedWriteContainment) {
-    assertDelegatedWriteAdmission(agentId, { cwd, permissions, writeContainment: preflight?.writeContainment });
+    assertDelegatedWriteAdmission(agentId, { cwd, permissions, writeContainment: preflight?.writeContainment, launch: { role, model } });
   }
   // The one real, enforced budget gate this increment adds — refuses only
   // a provider whose real, cumulative consumption already reached its own
@@ -171,6 +208,11 @@ async function prepareRun({
     role
   });
 
+  // MA2: the degraded X7 continuity decision is part of the run evidence (the handoff is consumed by the supervisor): no directive, no credit.
+  if (admission?.kind === "degraded") {
+    metadata.admission = { kind: "degraded", row: admission.row, state: admission.state, traceClass: "continuity", credit: admission.credit ?? { selection: "none", independence: "none" } };
+  }
+
   await createRunRecord(homeDir, metadata);
   await appendRunStartedEvent(homeDir, metadata);
   await writeRunHandoff(homeDir, runId, {
@@ -183,7 +225,9 @@ async function prepareRun({
     captureTranscript,
     cliVersion,
     profile: profile?.profile ?? null,
-    strategy: normalizedStrategy
+    strategy: normalizedStrategy,
+    // MA1: the exact admitted directive and decision; the supervisor revalidates them immediately before the spawn.
+    ...(admission ? { admission } : {})
   });
 
   if (normalizedStrategy === RUN_STRATEGIES.ORCHESTRATED) {
@@ -226,27 +270,69 @@ export async function startRun({
   forkDetachedSupervisorImpl = forkDetachedSupervisor,
   runId: requestedRunId = null,
   role = null,
-  resolveAdapterImpl = resolveExecutionAdapter
+  resolveAdapterImpl = resolveExecutionAdapter,
+  // S122: the admission control every internal caller passes through. A valid directive bound to this attempt is reused (no second
+  // negotiation); otherwise the core decides before any run exists. `pinned` marks a launch that measures the exact provider/model it names
+  // (aptitude probes, benchmarks): it can only make the control stricter (a redirect is refused), never exempt it.
+  taskId = null,
+  launchDirective = null,
+  attemptId = null,
+  originalProvider = undefined,
+  originalModel = undefined,
+  pinned = false,
+  admissionDeps = {}
 }) {
-  const { runId, metadata } = await prepareRun({
-    homeDir,
-    agentId,
-    task,
-    cwd,
-    model,
-    permissions,
-    allowUnsafePermissions,
-    permissionSource,
-    permissionConsentType,
-    requireVerifiedWriteContainment,
-    captureTranscript,
-    cliVersion,
-    profile,
-    strategy: normalizeRunStrategy(strategy),
-    runId: requestedRunId,
-    role,
-    resolveAdapterImpl
-  });
+  // 03A: the isolated-home guard comes first, before the admission decision and every write of this run (grant, run record, events, handoff, lock).
+  isolatedLaunchScope(homeDir);
+  const admitted = await admitRunLaunch({ homeDir, cwd, agentId, model, role, task, taskId: taskId ?? undefined, launchDirective, attemptId,
+    ...(originalProvider !== undefined ? { originalProvider } : {}), ...(originalModel !== undefined ? { originalModel } : {}), pinned, deps: admissionDeps });
+  agentId = admitted.agentId;
+  model = admitted.model;
+  // Stage 02 Unit 6: the launch grant of this run, issued and consumed at the launch boundary (after admission, before the run record and
+  // the spawn) and settled exactly once when the run exits or fails; a detached run and a crashed one are settled by recoverRuns.
+  const runIdForLaunch = requestedRunId ?? createRunId();
+  const authority = await authorizeRunLaunch({ homeDir, admitted, runId: runIdForLaunch, role, task, taskId: taskId ?? undefined, permissions });
+  let settled = null;
+  const settleAuthority = (outcome) => {
+    if (authority.kind !== "granted") return Promise.resolve();
+    settled ??= authority.settle(outcome).catch(() => {
+      // The grant stays consumed until recoverRuns or the authority's reconcile closes it.
+    });
+    return settled;
+  };
+  let prepared;
+  try {
+    prepared = await prepareRun({
+      homeDir,
+      agentId,
+      task,
+      cwd,
+      model,
+      permissions,
+      allowUnsafePermissions,
+      permissionSource,
+      permissionConsentType,
+      requireVerifiedWriteContainment,
+      captureTranscript,
+      cliVersion,
+      profile,
+      strategy: normalizeRunStrategy(strategy),
+      runId: runIdForLaunch,
+      role,
+      resolveAdapterImpl,
+      admission: admitted.admission
+    });
+  } catch (error) {
+    await settleAuthority({ status: "failed", reason: "run not prepared" });
+    throw error;
+  }
+  const { runId, metadata } = prepared;
+  // Protocol point 1 of launch-authority.js: the grant must still be consumed now that the run record (this path's launch row) exists.
+  if (authority.kind === "granted" && !await authority.stillConsumed()) {
+    await deleteRunHandoff(homeDir, runId);
+    await writeRunState(homeDir, transitionRunState(metadata, RUN_STATES.FAILED, { error: "Launch authority grant is no longer consumed." }));
+    throw new Error("Launch refused (launch authority: the grant is no longer consumed): nothing was launched.");
+  }
 
   if (!wait) {
     const startingAt = new Date().toISOString();
@@ -283,6 +369,7 @@ export async function startRun({
         { error: error instanceof Error ? error.message : String(error) }
       );
       await writeRunState(homeDir, failed);
+      await settleAuthority({ status: "failed", reason: "supervisor not started" });
       throw error;
     }
 
@@ -300,7 +387,7 @@ export async function startRun({
     };
   }
 
-  const completion = supervisePreparedRun({
+  const supervised = supervisePreparedRun({
     homeDir,
     runId,
     follow,
@@ -310,6 +397,11 @@ export async function startRun({
     activeProcesses,
     resolveAdapterImpl
   });
+  // An ungoverned run keeps its completion promise unchanged; a granted one settles before its completion resolves or rejects.
+  const completion = authority.kind !== "granted" ? supervised : supervised.then(
+    async (final) => { await settleAuthority(runSettleOutcome(final)); return final; },
+    async (error) => { await settleAuthority({ status: "failed", reason: "run supervision failed" }); throw error; }
+  );
 
   return {
     runId,

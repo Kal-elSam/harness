@@ -2,7 +2,7 @@ import { listBackupSnapshots } from "./backups.js";
 import { buildAdapterContext } from "./adapter-context.js";
 import { buildComponentHealthEntries } from "./component-health.js";
 import { runComponentEcosystemChecks } from "./component-ecosystem-checks.js";
-import { detectGlobalDrift, hasRepairableDrift } from "./drift.js";
+import { detectGlobalDrift, hasLinkProblem, hasRepairableDrift } from "./drift.js";
 import { harnessHomePaths } from "./paths.js";
 import { resolveComponent } from "./component-registry.js";
 import { readGlobalState } from "./state.js";
@@ -11,7 +11,9 @@ import {
   BACKEND_IDS,
   inspectIntelligenceBackends
 } from "./intelligence/index.js";
+import { diagnoseContext } from "./context-diagnosis.js";
 import { monitorDoctorCheck } from "./runtime/monitor/monitor.js";
+import { artificialAnalysisKeyDoctorCheck } from "./observability/artificial-analysis-key.js";
 
 export async function runGlobalDoctorChecks(homeDir, {
   packageRoot,
@@ -45,6 +47,8 @@ export async function runGlobalDoctorChecks(homeDir, {
 
   checks.push(await intelligenceProvidersCheck({ env, fetchImpl, inspectBackends }));
   checks.push(await monitorDoctorCheck(homeDir));
+  // Informational only (never missing/stale) and local: no network call.
+  checks.push(await artificialAnalysisKeyDoctorCheck({ homeDir, env }));
 
   const hasMissing = checks.some((check) => check.status === "missing");
   const hasStale = checks.some((check) => check.status === "stale");
@@ -52,12 +56,24 @@ export async function runGlobalDoctorChecks(homeDir, {
 
   return {
     checks,
-    ok: !hasMissing && !hasStale,
+    // A link where Kairo would write is an unhealthy install that sync cannot repair: ok is false, hasDrift is not set.
+    ok: !hasMissing && !hasStale && !hasLinkProblem(checks),
     hasDrift: hasRepairableDrift(checks),
+    hasLinkProblem: hasLinkProblem(checks),
     componentHealth,
+    // Informational only: never part of `checks`, `ok` or `hasDrift`.
+    contextDiagnosis: await safeContextDiagnosis(homeDir, workspaceRoot),
     state,
     paths
   };
+}
+
+async function safeContextDiagnosis(homeDir, workspaceRoot) {
+  try {
+    return await diagnoseContext({ homeDir, workspaceRoot });
+  } catch {
+    return null;
+  }
 }
 
 async function intelligenceProvidersCheck({ env, fetchImpl, inspectBackends }) {

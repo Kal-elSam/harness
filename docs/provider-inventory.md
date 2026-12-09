@@ -6,6 +6,12 @@ Text output has one line per provider; JSON returns `{ "providers": [...] }`.
 
 Each row includes `providerId`, `configured`, `installed`, `authenticated`, `models` (catalog
 IDs or `"unknown"`), `remainingPercent` (number or `"unknown"`), and `available`.
+A row also carries `modelEvidence` when at least one catalog model has a cached
+evidence state: a list of `{ "modelId", "evidence" }` where `evidence` is `allowed`,
+`denied`, `probe_timeout` or `never_tested` (a probe timeout is neither a denial nor
+"never tested"). The field is additive and absent when no model carries evidence;
+`models` keeps its routing meaning. Text output appends the same data as
+`evidence=MODEL:STATE,MODEL:STATE` after `available=` and `reason=`.
 Unavailable providers include a short `reason`: `not_configured`, `not_installed`,
 `not_authenticated`, `no_quota_data`, `quota_exhausted`, or `catalog_unknown`,
 with configuration, installation and authentication checked first, then quota, then catalog.
@@ -33,6 +39,11 @@ Change the list with `kairo team providers --enable ID` or
 (`~/.harness/profile.json`) and keep its other fields. The project profile
 (`.harness/kairo.json`) may also set `teamProviders` and overrides the global one.
 
-A change to `teamProviders`, or a configured provider losing its install, login
-or model catalog (`not_installed`, `not_authenticated`, `catalog_unknown`),
-re-forms the approved team automatically; see [team-reform.md](team-reform.md).
+A change to `teamProviders`, or a configured provider losing its install or login
+(`not_installed`, `not_authenticated`), re-forms the approved team automatically;
+see [team-reform.md](team-reform.md). A provider whose model catalog is empty or
+unreadable (`catalog_unknown` in this inventory) does not re-form the team: the
+refresh holds the approved team unchanged and reports `catalog_unavailable`
+(`catalog_empty` or `catalog_read_failed`) with `wouldReform`. Only the explicit
+`kairo team rebuild` and your approval change the team then. A role change with
+healthy catalogs also re-forms as before.

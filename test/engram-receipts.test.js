@@ -10,9 +10,10 @@ import {
   loadEngramReceipt
 } from "../src/global/integrations/engram-receipts.js";
 import { rollbackEngramReceipt } from "../src/global/integrations/engram-rollback.js";
+import { tmpdir } from "node:os";
 
 test("receipts hash observed files and rollback refuses edited artifacts", async () => {
-  const homeDir = mkdtempSync(join(process.cwd(), ".tmp-engram-receipts-"));
+  const homeDir = mkdtempSync(join(tmpdir(), ".tmp-engram-receipts-"));
   try {
     mkdirSync(join(homeDir, ".codex"), { recursive: true });
     const configPath = join(homeDir, ".codex", "config.toml");

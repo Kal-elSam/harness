@@ -44,22 +44,15 @@ import { access, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { constants as fsConstants } from "node:fs";
 import { tmpdir, homedir } from "node:os";
 import { join } from "node:path";
+import { assertProviderEnv, buildProviderEnv } from "../runtime/provider-env.js";
 
 const SANDBOX_EXEC_PATH = "/usr/bin/sandbox-exec";
-const DEFAULT_TIMEOUT_MS = 180_000;
+const DEFAULT_TIMEOUT_MS = 600_000;
 
-const SAFE_ENV_KEYS = Object.freeze([
-  "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE",
-  "TMPDIR", "TERM", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
-  "http_proxy", "https_proxy", "no_proxy", "NODE_EXTRA_CA_CERTS"
-]);
-
+// Canonical cursor/sandbox policy (runtime/provider-env.js): the login stays in the macOS Keychain (HOME/XDG survive) and
+// CURSOR_API_KEY is not carried into the sandboxed bootstrap run (it is disabled by default and never a sandbox variable).
 function buildSandboxedCursorEnv(sourceEnv = process.env) {
-  const env = Object.create(null);
-  for (const key of SAFE_ENV_KEYS) {
-    if (sourceEnv[key] != null && sourceEnv[key] !== "") env[key] = sourceEnv[key];
-  }
-  return env;
+  return buildProviderEnv({ provider: "cursor", kind: "sandbox", sourceEnv });
 }
 
 function unknown(error) {
@@ -183,6 +176,8 @@ export async function runCursorSandboxedBootstrap({
     const result = await new Promise((resolve) => {
       let child;
       try {
+        // Final validation at the launch itself (names-only refusal, nothing spawned).
+        assertProviderEnv({ provider: "cursor", kind: "sandbox", env });
         child = spawn("sandbox-exec", args, { cwd: snapshotRoot, env, stdio: ["ignore", "pipe", "pipe"] });
       } catch (error) {
         resolve(unknown(error?.message ?? error));
@@ -190,7 +185,7 @@ export async function runCursorSandboxedBootstrap({
       }
       let stdout = "";
       let finished = false;
-      const timer = setTimeout(() => finish(unknown("sandboxed cursor-agent -p timed out")), timeoutMs);
+      const timer = setTimeout(() => finish({ ...unknown("sandboxed cursor-agent -p timed out"), code: "analyst_timeout", timeoutMs }), timeoutMs);
       function finish(res) {
         if (finished) return;
         finished = true;

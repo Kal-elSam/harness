@@ -7,7 +7,8 @@ import { mkdtemp, writeFile, readFile, mkdir, realpath, rm, chmod } from 'node:f
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { loadProjectRoleCatalog } from '../src/global/intelligence/role-catalog.js';
-import { evaluateAgentLaunch, buildDispatchContext, filterCodegraphContext, lastPlanPath } from '../src/global/team/claude-hooks.js';
+import { evaluateAgentLaunch, runTeamCheckAgentCli, buildDispatchContext, filterCodegraphContext, lastPlanPath } from '../src/global/team/claude-hooks.js';
+import { assistantMessage, writeTranscript } from './helpers/claude-transcript.js';
 
 const BIN = resolve('bin/kairo.js');
 
@@ -20,7 +21,16 @@ async function fixture(t, roles) {
   await mkdir(join(repo, '.kairo'), { recursive: true });
   execFileSync('git', ['init', '-q', repo]);
   if (roles) await writeFile(join(repo, '.kairo', 'roles.json'), JSON.stringify(roles));
-  return { base, home, repo: await realpath(repo) };
+  // Billing (L8, L11): a model-less agent runs the inherited parent model, which check-agent reads from the exact parent message of the
+  // Agent call in the session transcript; this world's parent message ran an included line, so name verdicts stay what they were.
+  const parent = includedParent(home);
+  return { base, home, repo: await realpath(repo), parent };
+}
+/** A session transcript under <dir>/.claude/projects whose parent message of the Agent call ran an included model. */
+function includedParent(dir) {
+  const sessionId = '0f0f0f0f-0000-4000-8000-00000000c1a0', toolUseId = 'toolu_hooks_parent';
+  const transcriptPath = writeTranscript(dir, sessionId, [assistantMessage({ sessionId, model: 'claude-sonnet-5-5', toolUseIds: [toolUseId] })]);
+  return { options: { sessionId, transcriptPath, toolUseId }, argv: ['--session-id', sessionId, '--transcript-path', transcriptPath, '--tool-use-id', toolUseId] };
 }
 const rolesFile = { roles: [
   { id: 'Builder', agents: [{ name: 'my-builder', adapterId: 'claude' }] },
@@ -28,7 +38,7 @@ const rolesFile = { roles: [
   { id: 'Test Runner', agents: ['my-tester'] },
 ] };
 const run = (home, args, input = '', extraEnv = {}) => spawnSync(process.execPath, [BIN, ...args], {
-  input, encoding: 'utf8', env: { ...process.env, HARNESS_HOME: home, ...extraEnv },
+  input, encoding: 'utf8', env: { ...process.env, HARNESS_HOME: home, HOME: home, ...extraEnv },
 });
 
 test('agent enforcement allows catalog agents, Kairo wrappers, gentle actors, namespaced and host agents', async t => {
@@ -37,6 +47,54 @@ test('agent enforcement allows catalog agents, Kairo wrappers, gentle actors, na
   for (const name of ['my-builder', 'my-explorer', 'team-builder', 'kairo-codex', 'review-risk', 'jd-judge-a', 'codex:codex-rescue', 'claude-code-guide', 'statusline-setup']) {
     assert.deepEqual(evaluateAgentLaunch(name, catalog), { allowed: true }, name);
   }
+});
+
+test('unregistered synthetic roles are denied with an actionable launch reason', async t => {
+  const { repo } = await fixture(t, rolesFile);
+  const catalog = loadProjectRoleCatalog({ projectRoot: repo });
+  const denied = evaluateAgentLaunch('kairo-deliverer', catalog);
+  assert.equal(denied.allowed, false);
+  assert.match(denied.reason, /Deliverer.*no native agent is registered/i);
+  assert.match(denied.reason, /kairo team roles sync/);
+  assert.deepEqual(evaluateAgentLaunch('kairo-deliverer', catalog, new Set(['kairo-deliverer'])), { allowed: true });
+  const builder = evaluateAgentLaunch('kairo-builder', catalog);
+  assert.equal(builder.allowed, false);
+  assert.match(builder.reason, /my-builder/);
+  assert.match(evaluateAgentLaunch('kairo-builder', catalog, new Set(['odd-worker'])).reason, /odd-worker/);
+  assert.equal(evaluateAgentLaunch('kairo-not-a-wrapper', catalog).allowed, false);
+});
+
+test('registered role agents, provider wrappers and plugin agents retain their verdicts', async t => {
+  const { repo } = await fixture(t, { roles: [{ id: 'Deliverer', agents: [{ name: 'kairo-native-delivery', adapterId: 'claude' }] }] });
+  const catalog = loadProjectRoleCatalog({ projectRoot: repo });
+  for (const name of ['kairo-native-delivery', 'kairo-codex', 'kairo-opencode', 'kairo-opencode-go', 'kairo-opencode-zen', 'kairo-cursor', 'kairo-gemini', 'plugin:kairo-deliverer']) {
+    assert.deepEqual(evaluateAgentLaunch(name, catalog), { allowed: true }, name);
+  }
+  assert.match(evaluateAgentLaunch('kairo-deliverer', catalog).reason, /kairo-native-delivery/);
+});
+
+test('check-agent handler rejects synthetic Deliverer in JSON and text and reads native registrations', async t => {
+  const { base, repo } = await fixture(t, rolesFile);
+  const userHome = join(base, 'isolated-user');
+  await mkdir(userHome);
+  const parent = includedParent(userHome);
+  const output = [];
+  const deps = { userHome, log: line => output.push(line) };
+  const options = { agent: 'kairo-deliverer', cwd: repo, json: true, ...parent.options };
+  const verdict = await runTeamCheckAgentCli(options, deps);
+  assert.equal(verdict.allowed, false);
+  assert.match(verdict.reason, /Deliverer.*no native agent is registered/i);
+  assert.equal(output.pop(), JSON.stringify(verdict));
+  await runTeamCheckAgentCli({ ...options, json: false }, deps);
+  assert.equal(output.pop(), verdict.reason);
+  for (const name of ['my-builder', 'kairo-codex', 'plugin:builder']) {
+    assert.deepEqual(await runTeamCheckAgentCli({ ...options, agent: name }, deps), { allowed: true });
+    assert.equal(output.pop(), '{"allowed":true}');
+  }
+  await mkdir(join(repo, '.claude', 'agents'), { recursive: true });
+  await writeFile(join(repo, '.claude', 'agents', 'delivery.md'), '---\nname: kairo-deliverer\n---\n');
+  assert.deepEqual(await runTeamCheckAgentCli(options, deps), { allowed: true });
+  assert.equal(output.pop(), '{"allowed":true}');
 });
 
 test('agent enforcement denies generic and unknown agents with a reason listing Kairo agents', async t => {
@@ -58,10 +116,11 @@ test('team check-agent allows agents the user defined in ~/.claude/agents or the
   const { base, repo } = await fixture(t, rolesFile);
   const userHome = join(base, 'user');
   await mkdir(join(userHome, '.claude', 'agents'), { recursive: true });
+  const parent = includedParent(userHome);
   await mkdir(join(repo, '.claude', 'agents'), { recursive: true });
   await writeFile(join(userHome, '.claude', 'agents', 'frontend.md'), '---\nname: my-frontend-dev\ndescription: x\n---\nBody\n');
   await writeFile(join(repo, '.claude', 'agents', 'project-agent.md'), 'No frontmatter: the file name is the agent name.\n');
-  const check = name => JSON.parse(run(userHome, ['team', 'check-agent', '--agent', name, '--cwd', repo, '--json'], '', { HOME: userHome }).stdout);
+  const check = name => JSON.parse(run(userHome, ['team', 'check-agent', '--agent', name, '--cwd', repo, ...parent.argv, '--json'], '', { HOME: userHome }).stdout);
   assert.deepEqual(check('my-frontend-dev'), { allowed: true });
   assert.deepEqual(check('project-agent'), { allowed: true });
   await writeFile(join(userHome, '.claude', 'agents', 'commented.md'), '---\nname: frontend-dev # my comment\n---\n');
@@ -72,8 +131,8 @@ test('team check-agent allows agents the user defined in ~/.claude/agents or the
 });
 
 test('team check-agent CLI prints the verdict as JSON and exits 0', async t => {
-  const { home, repo } = await fixture(t, rolesFile);
-  const ok = run(home, ['team', 'check-agent', '--agent', 'my-builder', '--cwd', repo, '--json']);
+  const { home, repo, parent } = await fixture(t, rolesFile);
+  const ok = run(home, ['team', 'check-agent', '--agent', 'my-builder', '--cwd', repo, ...parent.argv, '--json']);
   assert.equal(ok.status, 0, ok.stderr);
   assert.deepEqual(JSON.parse(ok.stdout), { allowed: true });
   const denied = run(home, ['team', 'check-agent', '--agent', 'general-purpose', '--cwd', repo, '--json']);

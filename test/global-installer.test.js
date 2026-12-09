@@ -29,7 +29,7 @@ test("dry-run plans agents without writing anything", async () => {
   const homeDir = await createFakeHome();
   const paths = harnessHomePaths(homeDir);
 
-  const result = await installGlobalHarness({ ...baseOptions, homeDir, dryRun: true });
+  const result = await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir, dryRun: true });
 
   assert.deepEqual(result.agents, ["cursor", "codex"]);
   assert.ok(result.coreFiles.includes("components/orchestrator/orchestrator.md"));
@@ -42,7 +42,7 @@ test("install writes state, core files and managed configs under the home", asyn
   const homeDir = await createFakeHome();
   const paths = harnessHomePaths(homeDir);
 
-  const result = await installGlobalHarness({ ...baseOptions, homeDir });
+  const result = await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
 
   assert.ok(existsSync(paths.statePath));
   assert.ok(existsSync(join(paths.coreDir, "orchestrator.md")) === false);
@@ -64,7 +64,7 @@ test("install writes state, core files and managed configs under the home", asyn
 test("preserves existing config content around managed markers", async () => {
   const homeDir = await createFakeHome({ withCursorConfig: true });
 
-  await installGlobalHarness({ ...baseOptions, homeDir });
+  await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
 
   const content = await readFile(join(homeDir, ".cursor", "AGENTS.md"), "utf8");
   assert.ok(content.startsWith("# My cursor rules"));
@@ -76,7 +76,7 @@ test("creates a backup before modifying an existing config", async () => {
   const homeDir = await createFakeHome({ withCursorConfig: true });
   const paths = harnessHomePaths(homeDir);
 
-  const result = await installGlobalHarness({ ...baseOptions, homeDir });
+  const result = await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
 
   assert.equal(result.backups.length, 1);
   const snapshots = await readdir(paths.backupsDir);
@@ -90,8 +90,8 @@ test("creates a backup before modifying an existing config", async () => {
 test("reinstall is idempotent and does not duplicate managed sections", async () => {
   const homeDir = await createFakeHome({ withCursorConfig: true });
 
-  await installGlobalHarness({ ...baseOptions, homeDir });
-  const result = await installGlobalHarness({ ...baseOptions, homeDir });
+  await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
+  const result = await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
 
   assert.deepEqual(result.configsUnchanged, [".cursor/AGENTS.md", ".codex/AGENTS.md"]);
 
@@ -111,7 +111,7 @@ test("update requires an existing global state", async () => {
 test("update refreshes managed content for the installed agents", async () => {
   const homeDir = await createFakeHome();
 
-  await installGlobalHarness({ ...baseOptions, homeDir });
+  await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
   const result = await updateGlobalHarness({ ...baseOptions, homeDir, cliVersion: "0.5.0" });
 
   assert.deepEqual(result.agents, ["cursor", "codex"]);
@@ -124,7 +124,7 @@ test("uninstall removes managed sections and state but keeps backups and user co
   const homeDir = await createFakeHome({ withCursorConfig: true });
   const paths = harnessHomePaths(homeDir);
 
-  await installGlobalHarness({ ...baseOptions, homeDir });
+  await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
   const result = await uninstallGlobalHarness({ homeDir });
 
   assert.equal(result.stateRemoved, true);
@@ -141,7 +141,7 @@ test("uninstall removes managed sections and state but keeps backups and user co
 test("explicit agent selection installs only those agents", async () => {
   const homeDir = await createFakeHome();
 
-  const result = await installGlobalHarness({ ...baseOptions, homeDir, agents: ["claude"] });
+  const result = await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir, agents: ["claude"] });
 
   assert.deepEqual(result.agents, ["claude"]);
   assert.ok(existsSync(join(homeDir, ".claude", "CLAUDE.md")));
@@ -152,7 +152,7 @@ test("rejects unknown agents", async () => {
   const homeDir = await createFakeHome();
 
   await assert.rejects(
-    installGlobalHarness({ ...baseOptions, homeDir, agents: ["gemini"] }),
+    installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir, agents: ["gemini"] }),
     /Unknown agent "gemini"/
   );
 });

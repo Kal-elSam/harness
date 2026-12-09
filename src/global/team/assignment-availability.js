@@ -25,6 +25,13 @@ export function resolveAssignmentAvailability(model, { eligibility = {}, claudeE
         warning: `Unavailable — your Claude plan denies this model (${reason})`
       };
     }
+    if (!entitlement || typeof entitlement !== "object") {
+      // No entry is no evidence, never granted access.
+      return {
+        available: false,
+        warning: "Unavailable — no access evidence for this model (run kairo team verify-access --refresh)"
+      };
+    }
     if (entitlement?.status === ENTITLEMENT.UNVERIFIED) {
       return {
         available: false,

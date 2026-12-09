@@ -22,17 +22,17 @@ test("registry lists bundled components with optional engram, graphify, and agen
     "graphify-context",
     "agent-skills"
   ]);
-  assert.deepEqual(DEFAULT_COMPONENT_IDS, ["orchestrator", "sdd-core"]);
+  assert.deepEqual(DEFAULT_COMPONENT_IDS, ["orchestrator"]);
 });
 
 test("unknown component fails clearly", () => {
   assert.throws(() => resolveComponent("memory"), /Unknown component "memory"/);
 });
 
-test("default install resolves orchestrator and sdd-core", () => {
+test("default install resolves orchestrator only", () => {
   const targets = resolveTargetComponents({});
 
-  assert.deepEqual(targets.map((component) => component.id), ["orchestrator", "sdd-core"]);
+  assert.deepEqual(targets.map((component) => component.id), ["orchestrator"]);
 });
 
 test("--no-default-components resolves to core plumbing only", () => {
@@ -138,8 +138,9 @@ test("describeComponentCatalog exposes defaults and adapter hint keys", () => {
     entries.map((entry) => entry.id),
     ["orchestrator", "sdd-core", "engram-memory", "graphify-context", "agent-skills"]
   );
-  assert.equal(entries.filter((entry) => entry.defaultEnabled).length, 2);
+  assert.equal(entries.filter((entry) => entry.defaultEnabled).length, 1);
   assert.deepEqual(entries.filter((entry) => !entry.defaultEnabled).map((entry) => entry.id), [
+    "sdd-core",
     "engram-memory",
     "graphify-context",
     "agent-skills"

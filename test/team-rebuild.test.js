@@ -16,7 +16,9 @@ async function setup(t, status = 'suggested', independent = row('claude', 30, 2)
   const h = await harness({ git: true, diskStrategy: true, serviceDeps: { recoverRuns: async () => {} } });
   t.after(async () => { await rm(h.root, { recursive: true, force: true }); await rm(h.home, { recursive: true, force: true }); });
   const mi = { ...h.modelIntelligence, scoredAll: [builder, row('codex', 40, .2), independent], manualSelectionScoredPool: [], registry: null,
-    eligibility: { claude: { ok: true }, codex: { ok: true } } };
+    eligibility: { claude: { ok: true }, codex: { ok: true } },
+    // Access policy: an absent Claude entry is no evidence, so the independent Claude model carries confirmed access.
+    claudeEntitlement: { [independent.modelId]: { status: 'allowed', reason: null } } };
   h.service.snapshot = async () => ({ projectRoot: h.root, modelIntelligence: mi, projectStrategy: await readProjectStrategy(h.home, h.root), timeline: [] });
   const stored = {
     status, approvedAt: status === 'active' ? '2026-10-22T10:00:00Z' : null, profileFingerprint: 'fp-1',

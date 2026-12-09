@@ -10,6 +10,14 @@ import { runTeamExecCli } from '../src/global/team/team-exec.js';
 import { launchLedgerPath } from '../src/global/team/launch-ledger.js';
 import { runTeamCli } from '../src/global/team/team-cli.js';
 import claude from '../src/global/hosts/claude-code.js';
+import { mkdtempSync as hermeticMkdtemp, rmSync as hermeticRm } from "node:fs";
+import { tmpdir as hermeticTmpdir } from "node:os";
+import { join as hermeticJoin } from "node:path";
+// Hermetic: the Codex adapter reads the project trust state from CODEX_HOME (finding 10), so every launch in this file,
+// in process or in a child that inherits the environment, sees an empty temporary Codex home, never the user's.
+const hermeticCodexHome = hermeticMkdtemp(hermeticJoin(hermeticTmpdir(), "kairo-test-codex-home-"));
+process.env.CODEX_HOME = hermeticCodexHome;
+process.on("exit", () => hermeticRm(hermeticCodexHome, { recursive: true, force: true }));
 
 async function exec(t, { stdout = '', stderr = '', code = 0, provider = 'codex', role } = {}) {
   const home = await mkdtemp(join(tmpdir(), 't33-exec-'));
@@ -18,7 +26,9 @@ async function exec(t, { stdout = '', stderr = '', code = 0, provider = 'codex',
   const code_ = await runTeamExecCli({ provider, model: 'gpt-test', cwd: home, noRecord: true, role }, {
     homeDir: home, resolveRoot: async () => home, stdin: Readable.from(['task']),
     stdout: { write: x => output.push(String(x)) }, stderr: { write: () => {} },
-    isModelExecutable: async () => true,
+    isModelExecutable: async () => true, codexLoginStatus: async () => ({ state: 'chatgpt' }), /* fake status: never run the real codex */
+    // Governed first run, step 1: a legacy role launch needs a ROUTED seat; the launched provider and model are the role's routed seat here.
+    readTeamRoute: async args => ({ decision: 'ROUTED', role: args.role, provider, model: { modelId: 'gpt-test' } }),
     spawn: () => {
       const child = new EventEmitter(); child.stdout = new PassThrough(); child.stderr = new PassThrough();
       queueMicrotask(() => { child.stdout.end(stdout); child.stderr.end(stderr); child.emit('close', code, null); });

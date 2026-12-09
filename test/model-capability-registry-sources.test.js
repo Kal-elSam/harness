@@ -101,3 +101,69 @@ test("ingestHuggingFaceLeaderboardEvidence never registers an identity for a mod
   );
   assert.equal(registry.listIdentities().length, 0);
 });
+
+// Multi-variant ingestion (owner decision, data comparability): every AA effort row of a model is ingested for the
+// variant-sensitive latency, each tagged with its effort-variant class; the single default row stays exactly as before.
+const VARIANT_AA = [
+  { slug: "claude-opus-4-6", name: "Claude Opus 4.6 (Non-reasoning, High)", intelligenceIndex: 40, codingIndex: 50, endToEndSeconds: 14.25, costPerTaskVariant: "claude-opus-4-6" },
+  { slug: "claude-opus-4-6-adaptive", name: "Claude Opus 4.6 (Max)", intelligenceIndex: 46, codingIndex: 56, endToEndSeconds: 34.58 },
+  { slug: "claude-opus-4-6-low", name: "Claude Opus 4.6 (Low)", intelligenceIndex: 41, codingIndex: 51, endToEndSeconds: 9.5 },
+  { slug: "claude-opus-4-6-medium", name: "Claude Opus 4.6 (Medium)", intelligenceIndex: 43, codingIndex: 53, endToEndSeconds: null },
+  { slug: "claude-opus-4-60", name: "Claude Opus 4.60 (Max)", endToEndSeconds: 1 },
+  { slug: "claude-opus-5-5", name: "Claude Opus 5.5 (Max, Default Fallback)", intelligenceIndex: 60, endToEndSeconds: 758.34 },
+  { slug: "claude-opus-5-5-medium", name: "Claude Opus 5.5 (Medium, Default Fallback)", endToEndSeconds: 27.25 },
+  { slug: "claude-opus-5-5-xhigh", name: "Claude Opus 5.5 (Xhigh, Default Fallback)", endToEndSeconds: 142.93 },
+  { slug: "claude-opus-5-5-high", name: "Claude Opus 5.5 (High, Default Fallback)", endToEndSeconds: 42.06 },
+  { slug: "gpt-6-luna", name: "GPT-6 Luna", intelligenceIndex: 30, endToEndSeconds: 104.21 }
+];
+const ingestVariants = (modelIds = ["claude-opus-4-6", "claude-opus-5-5", "gpt-6-luna"], rows = VARIANT_AA) => {
+  const registry = createCapabilityRegistry();
+  ingestArtificialAnalysisEvidence(registry, [{ adapterId: "claude", models: modelIds.map(id => ({ id })) }], rows, { fetchedAt: "2026-11-19" });
+  return registry;
+};
+const latencyEntries = (registry, modelId) => registry.getEvidence(`claude:${modelId}`, "endToEndSeconds").map(e => [e.value, e.modelConfig]);
+
+test("every AA effort row of a model is ingested for latency, tagged with its class; the default row comes first and stays untagged", () => {
+  const registry = ingestVariants();
+  assert.deepEqual(latencyEntries(registry, "claude-opus-4-6"), [[14.25, null], [34.58, "effort-variant:max"], [9.5, "effort-variant:low"]]);
+  assert.deepEqual(latencyEntries(registry, "claude-opus-5-5"), [
+    [758.34, null], [142.93, "effort-variant:xhigh"], [42.06, "effort-variant:high"], [27.25, "effort-variant:medium"]]);
+});
+
+test("variant rows never leak across models and rows with no latency are skipped", () => {
+  const registry = ingestVariants();
+  assert.equal(latencyEntries(registry, "claude-opus-4-6").some(([value]) => value === 1), false, "claude-opus-4-60 is another model");
+  assert.equal(latencyEntries(registry, "claude-opus-4-6").some(([value]) => value === null), false, "the Medium row has no latency");
+  assert.equal(latencyEntries(registry, "claude-opus-4-6").length, 3);
+});
+
+test("a model with no sibling rows keeps exactly its previous evidence", () => {
+  const registry = ingestVariants();
+  assert.deepEqual(latencyEntries(registry, "gpt-6-luna"), [[104.21, null]]);
+});
+
+test("the other metrics keep exactly their single default row: only latency is multiplied", () => {
+  const withVariants = ingestVariants(["claude-opus-4-6"]);
+  const defaultOnly = ingestVariants(["claude-opus-4-6"], [VARIANT_AA[0]]);
+  for (const metric of ["intelligenceIndex", "codingIndex"]) {
+    assert.deepEqual(withVariants.getEvidence("claude:claude-opus-4-6", metric), defaultOnly.getEvidence("claude:claude-opus-4-6", metric));
+  }
+  assert.deepEqual(withVariants.getEvidence("claude:claude-opus-4-6", "endToEndSeconds")[0], defaultOnly.getEvidence("claude:claude-opus-4-6", "endToEndSeconds")[0]);
+});
+
+test("the chosen sibling of a class does not depend on the order of the AA rows", () => {
+  const twins = [
+    { slug: "m", name: "M (Non-reasoning)", endToEndSeconds: 5 },
+    { slug: "m-max", name: "M (Max)", endToEndSeconds: 90 },
+    { slug: "m-adaptive", name: "M (Max)", endToEndSeconds: 80 }
+  ];
+  const forward = latencyEntries(ingestVariants(["m"], twins), "m");
+  const backward = latencyEntries(ingestVariants(["m"], twins.slice().reverse()), "m");
+  assert.deepEqual(forward, backward);
+  assert.deepEqual(forward.filter(([, tag]) => tag), [[80, "effort-variant:max"]]);
+});
+
+test("the AA source declares measured provenance on its records", () => {
+  const registry = ingestVariants();
+  for (const entry of registry.getEvidence("claude:claude-opus-4-6")) assert.equal(entry.provenance, "measured");
+});

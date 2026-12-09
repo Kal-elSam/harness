@@ -3,7 +3,8 @@ import {
   assertBoundedProcessOk,
   runBoundedProcess
 } from "../runtime/review/review-exec.js";
-import { buildCodexCliEnv } from "../runtime/review/review-codex.js";
+import { buildProviderEnv } from "../runtime/provider-env.js";
+import { codexLaunchBilling } from "../intelligence/effective-model.js";
 
 export const ARCHITECT_CODEX_ERRORS = Object.freeze({
   INVALID_JSONL: "invalid_jsonl",
@@ -14,6 +15,8 @@ export const ARCHITECT_CODEX_ERRORS = Object.freeze({
 
 const AUTH_TIMEOUT_MS = 10_000;
 const AUTH_OUTPUT_LIMIT = 8_192;
+// Short on purpose: it gates every Codex launch, and an unanswered status command is treated as unknown, not as a refusal.
+const LOGIN_STATUS_TIMEOUT_MS = 5_000;
 
 export function buildArchitectCodexArgs({ cwd, model = null } = {}) {
   if (typeof cwd !== "string" || !cwd) throw new Error("Architect requires cwd.");
@@ -46,12 +49,10 @@ export function buildArchitectPrompt(task, { contextPack = null } = {}) {
   ].join("\n");
 }
 
-export function buildArchitectCodexEnv(sourceEnv = process.env) {
-  const env = buildCodexCliEnv(sourceEnv);
+export function buildArchitectCodexEnv(sourceEnv = process.env, kind = "exec") {
   // M1 is subscription-only. Never let an ambient API key or alternate paid
-  // endpoint turn subscription exhaustion into PAYG.
-  for (const key of ["OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENAI_API_BASE"]) delete env[key];
-  return env;
+  // endpoint turn subscription exhaustion into PAYG: the canonical codex policy (provider-env.js) owns the allowlist.
+  return buildProviderEnv({ provider: "codex", kind, sourceEnv });
 }
 
 export async function verifyCodexSubscriptionAuth({
@@ -60,7 +61,8 @@ export async function verifyCodexSubscriptionAuth({
   const result = await runProcess({
     command: "codex",
     args: ["login", "status"],
-    env: buildArchitectCodexEnv(env),
+    env: buildArchitectCodexEnv(env, "login-status"),
+    provider: "codex", kind: "login-status",
     stdin: null,
     timeoutMs: AUTH_TIMEOUT_MS,
     stdoutLimit: AUTH_OUTPUT_LIMIT,
@@ -75,6 +77,30 @@ export async function verifyCodexSubscriptionAuth({
     );
   }
   return { mode: "chatgpt" };
+}
+
+/**
+ * Classify `codex login status` run with the scrubbed child environment, without refusing on uncertainty. The provider owns where its
+ * session lives (auth file or OS keychain), so this asks it instead of reading files. Never returns or logs process output.
+ * Resolves { state } where state is chatgpt | api_key | not_logged_in | unknown; a missing binary, a failure, a timeout, an overflow or
+ * unrecognized text are all unknown (the caller decides what unknown means).
+ */
+export async function classifyCodexLoginStatus({
+  env = process.env, cwd, runProcess = runBoundedProcess, timeoutMs = LOGIN_STATUS_TIMEOUT_MS
+} = {}) {
+  let result;
+  try {
+    result = await runProcess({
+      command: "codex", args: ["login", "status"], cwd, env: buildArchitectCodexEnv(env, "login-status"), provider: "codex", kind: "login-status", stdin: null,
+      timeoutMs, terminationGraceMs: 200, killGraceMs: 500, stdoutLimit: AUTH_OUTPUT_LIMIT, stderrLimit: AUTH_OUTPUT_LIMIT
+    });
+  } catch { return { state: "unknown" }; }
+  if (result.timedOut || result.terminationFailed || result.stdoutOverflow || result.stderrOverflow) return { state: "unknown" };
+  const evidence = `${result.stdout ?? ""}\n${result.stderr ?? ""}`;
+  if (result.status === 0 && /(?:^|\n)Logged in using ChatGPT\r?(?:\n|$)/.test(evidence)) return { state: "chatgpt" };
+  if (/(?:^|\n)Logged in using an API key\b/i.test(evidence)) return { state: "api_key" };
+  if (/(?:^|\n)Not logged in\b/i.test(evidence)) return { state: "not_logged_in" };
+  return { state: "unknown" };
 }
 
 export function parseArchitectCodexJsonl(stdout) {
@@ -130,13 +156,18 @@ export async function runArchitectCodex({
   task, cwd, model = null, contextPack = null, env = process.env, spawnImpl, timeoutMs,
   runProcess = runBoundedProcess, verifyAuth = verifyCodexSubscriptionAuth
 } = {}) {
+  // Billing (correction batch L8) before the auth check and the launch: the run passes --ignore-user-config, so its effective model is the
+  // explicit one, else the account catalog default; it is validated against the account catalog and passed explicitly.
+  const billing = codexLaunchBilling({ model, env, cwd, ignoreUserConfig: true });
+  if (billing.gate) throw new Error(`Architect launch refused: ${billing.gate.message} Nothing was launched.`);
   const codexEnv = buildArchitectCodexEnv(env);
   await verifyAuth({ env: codexEnv });
   const result = await runProcess({
     command: "codex",
-    args: buildArchitectCodexArgs({ cwd, model }),
+    args: buildArchitectCodexArgs({ cwd, model: billing.model }),
     cwd,
     env: codexEnv,
+    provider: "codex", kind: "exec",
     stdin: buildArchitectPrompt(task, { contextPack }),
     spawnImpl,
     timeoutMs

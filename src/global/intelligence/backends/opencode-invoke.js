@@ -11,6 +11,14 @@ import { resolveOpencodeApiKey, redactSecret } from "./opencode-catalog.js";
 /**
  * Compose direct HTTP invoke onto an OpenCode catalog backend.
  * No Go→Zen fallback here — routing owns that policy.
+ *
+ * Credential classification (security closure after P1-C): this is NOT a provider process launch, so provider-env.js does not
+ * apply to it. It sends OPENCODE_API_KEY as a bearer key by design (the documented env-only setup of the OpenCode Go and Zen
+ * intelligence backends, docs/intelligence.md): Zen is a metered pay-as-you-go route and a Go key cannot be proved to be a Go key,
+ * so both are classified as metered or unverified paid routes whose key comes from the environment, which is not billing consent
+ * for provider processes. The route stays as it is because intelligence users configure it exactly this way and it is read-only
+ * question answering, never an unattended exec; making it require an explicit authorization at this call site changes that setup
+ * and is an open owner decision (see the task report, "Decisions needed").
  */
 export function withOpencodeDirectInvoke(catalog, {
   env = process.env,

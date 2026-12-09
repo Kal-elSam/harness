@@ -1,4 +1,3 @@
-import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { harnessHomePaths } from "./paths.js";
@@ -63,12 +62,29 @@ export function getProjectProfilePath(workspaceRoot) {
   return join(workspaceRoot, ".harness", "kairo.json");
 }
 
-export async function loadProfileFile(filePath) {
-  if (!existsSync(filePath)) return null;
+/**
+ * Reads one profile file directly. There is no existsSync and no separate stat: the read is the one filesystem question. ONLY an ENOENT raised by that read means
+ * the file is genuinely absent (null, the existing contract). Every other read error (EACCES, EPERM, ENOTDIR, EIO, EISDIR, ...) propagates as an Error whose message
+ * names the path and the code, with the code kept on `error.code` and the original as the `cause`: a profile that may exist and cannot be read is never read as absent.
+ * A parse failure or a non-object is never absence either. This removes the window between a stat or existsSync and the read; it does not make the read atomic against every
+ * concurrent filesystem change (a profile replaced or a path swapped after the read is out of its reach).
+ * `options.readFile` is the one injectable read (default fs.promises.readFile), used by tests to simulate operating-system errors; no production caller passes it.
+ * @param {string} filePath
+ * @param {{readFile?: (path: string, encoding: string) => Promise<string>}} [options]
+ */
+export async function loadProfileFile(filePath, { readFile: read = readFile } = {}) {
+  let text;
+  try {
+    text = await read(filePath, "utf8");
+  } catch (error) {
+    if (error?.code === "ENOENT") return null;
+    const code = error?.code ?? "unknown error";
+    throw Object.assign(new Error(`Invalid profile file at ${filePath}: cannot be read (${code}): ${error?.message ?? error}`, { cause: error }), { code: error?.code });
+  }
 
   let parsed;
   try {
-    parsed = JSON.parse(await readFile(filePath, "utf8"));
+    parsed = JSON.parse(text);
   } catch (error) {
     throw new Error(`Invalid profile file at ${filePath}: ${error.message}`);
   }
@@ -80,12 +96,12 @@ export async function loadProfileFile(filePath) {
   return parsed;
 }
 
-export async function loadGlobalProfile(homeDir) {
-  return loadProfileFile(getGlobalProfilePath(homeDir));
+export async function loadGlobalProfile(homeDir, options) {
+  return loadProfileFile(getGlobalProfilePath(homeDir), options);
 }
 
-export async function loadProjectProfile(workspaceRoot) {
-  return loadProfileFile(getProjectProfilePath(workspaceRoot));
+export async function loadProjectProfile(workspaceRoot, options) {
+  return loadProfileFile(getProjectProfilePath(workspaceRoot), options);
 }
 
 export async function resolveProfile({ homeDir, workspaceRoot }) {

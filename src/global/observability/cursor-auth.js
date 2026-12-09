@@ -1,4 +1,6 @@
 import { spawn as defaultSpawn } from "node:child_process";
+import { createProviderSpawn } from "../runtime/provider-env.js";
+import { confirmedExhaustionReason } from "../intelligence/quick-ask.js";
 import { tmpdir } from "node:os";
 
 // `cursor-agent status`/`whoami` do NOT reliably reflect whether a real
@@ -41,16 +43,21 @@ function unknown(error = null) {
 export async function probeCursorAuth({
   spawn = defaultSpawn,
   cwd = tmpdir(),
-  env = process.env,
+  projectRoot = undefined,
+  env,
   timeoutMs = DEFAULT_TIMEOUT_MS
 } = {}) {
   const args = [
     "-p", "Reply with the single word: ok", "--output-format", "json",
     "--mode", "ask", "--sandbox", "enabled", "--workspace", cwd, "--trust"
   ];
+  const exhausted = await confirmedExhaustionReason({ provider: "cursor", cwd, projectRoot, env });
+  if (exhausted) return unknown(`probe skipped: ${exhausted}`);
+
   let child;
   try {
-    child = spawn("cursor-agent", args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+    // Launch boundary: cursor/auth-status allowlist; CURSOR_API_KEY is disabled by default and needs an explicit authorization (provider-env.js).
+    child = createProviderSpawn({ provider: "cursor", kind: "auth-status", spawnImpl: spawn })("cursor-agent", args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
   } catch (error) {
     return unknown(error?.message ?? error);
   }

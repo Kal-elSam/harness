@@ -6,6 +6,7 @@
  * work except `execute`, which requires the preview confirmation target.
  */
 import * as z from "zod";
+import { redactText } from "../runtime/run-redact.js";
 import { safeText, scalar, id, ConversationOperationError } from "./operation-core.js";
 import { createSetupOperations } from "./setup-operations.js";
 import { EXECUTION_MODES, READ_ONLY_MODE, normalizeExecutionMode } from "./execution-mode.js";
@@ -94,7 +95,8 @@ export const sameTarget = (a, b) => a != null && b != null
 export function operationFailCode(error, fallback) {
   if (error instanceof ConversationOperationError) return error.code;
   const code = typeof error?.code === "string" ? error.code : "";
-  const msg = String(error?.message ?? "");
+  const msg = String(error?.message ?? "").split(/[\r\n]/, 1)[0].slice(0, 300);
+  if (code === "analyst_timeout") return code;
   if (code === "read_only_unsupported" || code === "invalid_execution_mode" || code === "isolation_unavailable") return code;
   if (code === "SESSION_REF_AMBIGUOUS") return "session_ref_ambiguous";
   if (code === "SESSION_REF_UNKNOWN") return "session_ref_unknown";
@@ -117,7 +119,12 @@ export function createConversationOperations({ cwd, getService, activeHost }) {
     try {
       return await fn(await getService());
     } catch (error) {
+      if (error instanceof ConversationOperationError) throw error;
       const failure = new ConversationOperationError(operationFailCode(error, fallback));
+      const firstLine = String(error?.message ?? "").split(/[\r\n]/, 1)[0];
+      const detail = safeText(redactText(firstLine))?.slice(0, 300);
+      if (detail) failure.detail = detail;
+      if (failure.code === "analyst_timeout") failure.timeoutMs = error.timeoutMs;
       if (failure.code === "approval_blocked" && Array.isArray(error?.reasons)) {
         failure.reasons = error.reasons.map(safeText);
       }

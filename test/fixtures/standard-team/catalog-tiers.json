@@ -1,0 +1,14 @@
+{
+ "claude": [
+  "t-unknown",
+  "t-priced-only",
+  "t-cheap",
+  "r-full",
+  "f-strong"
+ ],
+ "codex": [
+  "t-pricey",
+  "r-gap",
+  "f-weak"
+ ]
+}

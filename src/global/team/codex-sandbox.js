@@ -43,27 +43,20 @@ import { access, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/prom
 import { constants as fsConstants } from "node:fs";
 import { tmpdir, homedir } from "node:os";
 import { join } from "node:path";
+import { prepareCodexTrust, resolveCodexHomeDir } from "../runtime/execution-adapters/codex-trust.js";
+import { assertProviderEnv, buildProviderEnv } from "../runtime/provider-env.js";
 
 const SANDBOX_EXEC_PATH = "/usr/bin/sandbox-exec";
 
 // Bootstrap Analysis is a real project investigation, not a quick
 // question — mirrors service.js's own BOOTSTRAP_ANALYST_TIMEOUT_MS.
-const DEFAULT_TIMEOUT_MS = 180_000;
+const DEFAULT_TIMEOUT_MS = 600_000;
 
-const SAFE_ENV_KEYS = Object.freeze([
-  "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE",
-  "TMPDIR", "TERM", "CODEX_HOME", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
-  "http_proxy", "https_proxy", "no_proxy", "NODE_EXTRA_CA_CERTS"
-]);
-
+// The child environment comes from the canonical codex/sandbox policy (runtime/provider-env.js): subscription login only, no
+// billing variable. CODEX_HOME is always set explicitly from the single resolved value, never re-derived from sourceEnv, so the
+// child env can never disagree with the SBPL profile's CODEX_HOME.
 function buildSandboxedCodexEnv(sourceEnv = process.env, resolvedCodexHome) {
-  const env = Object.create(null);
-  for (const key of SAFE_ENV_KEYS) {
-    if (key === "CODEX_HOME") continue; // set below from the single resolved value
-    if (sourceEnv[key] != null && sourceEnv[key] !== "") env[key] = sourceEnv[key];
-  }
-  // Always set explicitly — never independently re-derived from sourceEnv —
-  // so the child env can never disagree with the SBPL profile's CODEX_HOME.
+  const env = buildProviderEnv({ provider: "codex", kind: "sandbox", sourceEnv });
   env.CODEX_HOME = resolvedCodexHome;
   return env;
 }
@@ -82,8 +75,12 @@ function unknown(error) {
  */
 export function resolveCodexHome({ codexHome, sourceEnv = process.env } = {}) {
   if (codexHome != null && codexHome !== "") return codexHome;
-  if (sourceEnv?.CODEX_HOME != null && sourceEnv.CODEX_HOME !== "") return sourceEnv.CODEX_HOME;
-  return join(homedir(), ".codex");
+  // The same derivation the Codex trust lookup uses (CODEX_HOME, else the HOME of the environment the child is given), concatenated
+  // and never normalized lexically, so a HOME with a link and a dot-dot names the home the kernel resolves. With neither set, the
+  // home of this process (as before) is the default.
+  const { CODEX_HOME: configured, HOME: home } = sourceEnv ?? {};
+  if ((configured != null && configured !== "") || (home != null && home !== "")) return resolveCodexHomeDir(sourceEnv);
+  return `${homedir()}/.codex`;
 }
 
 export async function isCodexSandboxSupported(deps = {}) {
@@ -213,6 +210,25 @@ export async function runCodexSandboxedBootstrap({
     const profile = await buildCodexSandboxProfile({ snapshotRoot, codexHome: resolvedCodexHome }, deps);
     await (deps.writeFile ?? writeFile)(profilePath, profile, "utf8");
 
+    // Finding 10: this launch bypasses Codex's own sandbox, so Codex would persist trust_level = "trusted" for the snapshot
+    // directory in the Codex home config (observed when the snapshot carries a .codex folder, which the sanitized snapshot
+    // keeps). The override marks it untrusted for this invocation only; an unknown trust state refuses the launch instead of
+    // assuming trust. Computed here, after every awaited preparation step and right before the spawn below, and from exactly
+    // the CODEX_HOME the child receives (resolvedCodexHome), so lookup and child agree.
+    // The child environment is finalized first and that same object is both read from and given to the child, together with the
+    // canonical snapshot directory the lookup used.
+    let trust;
+    try {
+      trust = prepareCodexTrust({ cwd: snapshotRoot, env: buildSandboxedCodexEnv(sourceEnv, resolvedCodexHome) });
+    } catch (error) {
+      return { ...unknown(error?.message ?? error), isolation };
+    }
+    // The Codex home was resolved once, above, for the profile and the child. A trust environment that names another home (a
+    // relative one that was made absolute a second time) would split the verified identity from the executed one: refuse.
+    if (trust.env.CODEX_HOME !== resolvedCodexHome) {
+      return { ...unknown("the Codex home changed between its single resolution and the launch environment; nothing was launched"), isolation };
+    }
+
     // --skip-git-repo-check: snapshotRoot deliberately excludes .git.
     // --ephemeral: no session files persisted to disk for this run.
     // Do NOT pass --ignore-user-config: Codex must load $CODEX_HOME/config.toml
@@ -220,7 +236,7 @@ export async function runCodexSandboxedBootstrap({
     // thread/start "failed to load configuration" under sandbox-exec, then a
     // misleading "Reading additional input from stdin..." fallback.
     const args = [
-      "-f", profilePath, "codex", "exec",
+      "-f", profilePath, "codex", ...trust.args, "exec",
       "--dangerously-bypass-approvals-and-sandbox",
       "--skip-git-repo-check", "--ephemeral",
       "-o", outFile
@@ -228,13 +244,15 @@ export async function runCodexSandboxedBootstrap({
     if (model) args.push("--model", model);
     args.push(question);
 
-    const env = buildSandboxedCodexEnv(sourceEnv, resolvedCodexHome);
+    const env = trust.env;
     const result = await new Promise((resolve) => {
       let child;
       try {
+        // Final validation at the launch itself (names-only refusal, nothing spawned).
+        assertProviderEnv({ provider: "codex", kind: "sandbox", env });
         // Explicit pipe+end (not inherit): the ratatui sidecar's own stdin is
         // the JSONL control channel — never let Codex read it as a prompt.
-        child = spawn("sandbox-exec", args, { cwd: snapshotRoot, env, stdio: ["pipe", "pipe", "pipe"] });
+        child = spawn("sandbox-exec", args, { cwd: trust.cwd, env, stdio: ["pipe", "pipe", "pipe"] });
         try { child.stdin?.end(); } catch { /* best effort */ }
       } catch (error) {
         resolve(unknown(error?.message ?? error));
@@ -253,7 +271,7 @@ export async function runCodexSandboxedBootstrap({
         const message = trimmed
           ? `sandboxed codex exec timed out after ${timeoutMs}ms\n${trimmed}`
           : `sandboxed codex exec timed out after ${timeoutMs}ms`;
-        finish(unknown(message));
+        finish({ ...unknown(message), code: "analyst_timeout", timeoutMs });
       }, timeoutMs);
       function finish(res) {
         if (finished) return;

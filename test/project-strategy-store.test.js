@@ -130,9 +130,14 @@ test("approved inactive-provider assignments survive loading and retain executio
   const loaded = await readProjectStrategy(homeDir, projectRoot);
   assert.deepEqual(loaded.projectTeam, projectTeam);
   const calls = [];
+  // 03B-L1 / S24: the default team providers exclude cursor and opencode-go, and an approved seat is not a qualified model.
+  // The test names both providers and gives the seat models benchmark evidence, so the original routing assertions hold.
+  const { resolveProjectRoute } = await import("../src/global/team/project-router.js");
+  const { scoredModels } = await import("./helpers/synthetic-evidence.js");
   const kernel = createKernelService({
     readStrategy: () => loaded,
     readAvailability: () => ({ cursor: { ok: true }, "opencode-go": { ok: true } }),
+    routeProject: (args) => resolveProjectRoute({ ...args, teamProviders: ["codex", "claude", "cursor", "opencode-go"], models: scoredModels(projectTeam.map((seat) => seat.model)) }),
     spawnAdapter: async (decision) => { calls.push(decision); return { workerId: "legacy-worker", ok: true, summary: "Legacy worker completed" }; }
   });
   await kernel.delegate({ role: "Builder" });

@@ -11,12 +11,22 @@ import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { startRun } from "../runtime/run-manager.js";
 import { readRunState } from "../runtime/run-store.js";
+import { createProviderSpawn } from "../runtime/provider-env.js";
+
+// A benchmark verification command is chosen by the task, so its environment needs cannot be enumerated: the canonical
+// denylist mode of provider-env.js applies (everything except billing variables and known secrets: GH_TOKEN, NPM_TOKEN, AWS_*,
+// CLAUDE_CODE_OAUTH_TOKEN, ssh agent channels, ...), at the spawn itself. A task-chosen command is untrusted input, so this
+// caller keeps no secret at all (no `keep`). See the generic trust-boundary table in provider-env.js.
+const benchSpawn = createProviderSpawn({
+  provider: "generic", kind: "exec", spawnImpl: spawn,
+  denylistReason: "KairoBench verification commands are chosen by the task, so an allowlist cannot enumerate their environment needs"
+});
 
 function realShellRun(command, args, cwd) {
   return new Promise((resolve, reject) => {
     let child;
     try {
-      child = spawn(command, args, { cwd });
+      child = benchSpawn(command, args, { cwd });
     } catch (error) {
       reject(error);
       return;
@@ -34,7 +44,9 @@ async function defaultRunTask({ adapterId, model, cwd, task, homeDir }) {
   // Real execution: this is what actually spends real quota/money against
   // a real provider. Never called by a test — every test injects a fake.
   const { runId } = await startRun({
-    homeDir, agentId: adapterId, model, cwd, task, permissions: ["yolo"], wait: true
+    homeDir, agentId: adapterId, model, cwd, task, permissions: ["yolo"], wait: true,
+    // The benchmark measures exactly this provider and model (S123): a directive that would change either stops it.
+    pinned: true
   });
   const state = await readRunState(homeDir, runId);
   const startedAtMs = Date.parse(state?.startedAt ?? "");

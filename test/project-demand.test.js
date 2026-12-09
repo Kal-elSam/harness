@@ -38,8 +38,9 @@ test("S2 a project risk raise no longer lifts the Builder floor: it stays .55 (a
 });
 
 for (const [name, build] of Object.entries(builders)) {
-  test(`${name}: S2 layered architecture does not raise the Builder floor, so the cheap pick stays`, () => {
+  test(`${name}: S2 layered architecture does not raise the Builder floor, so the pick is unchanged`, () => {
     const rows = [row("codex", 57, .1), row("claude", 70, 2)]; // .57 meets the Builder floor .55; S2: project raises skip build roles
+    // D1 (2026-12-07): efficiency chooses among floor-qualified Builders, so the cheap codex is the pick (S25 expectation: claude).
     assert.equal(build(rows, "Builder")[0].primary.adapterId, "codex");
     const entry = build(rows, "Builder", { projectDemand: projectDemand(layered) })[0];
     assert.equal(entry.primary.adapterId, "codex");
@@ -81,8 +82,9 @@ test("buildProjectStrategy applies the project profile to the PROJECT team only"
   const analyst = { model: { adapterId: "claude", modelId: "claude-70" } };
   const base = buildProjectStrategy({ fingerprint: "f", roleRequirements, ...plain }, candidates, analyst);
   const raised = buildProjectStrategy({ fingerprint: "f", roleRequirements, ...layered }, candidates, analyst);
+  // D1 (2026-12-07): efficiency chooses among floor-qualified Builders, so the cheap codex is the pick (S25 expectation: claude).
   assert.equal(base.projectTeam[0].model.adapterId, "codex");
-  // S2: the layered profile no longer raises the Builder floor, so the PROJECT Builder keeps the cheap pick.
+  // S2: the layered profile no longer raises the Builder floor, so the PROJECT Builder keeps the same pick.
   assert.equal(raised.projectTeam[0].model.adapterId, "codex");
   assert.doesNotMatch(raised.projectTeam[0].reason ?? "", /project architecture/i);
   const noProfileFields = buildProjectStrategy({ fingerprint: "f", roleRequirements }, candidates, analyst);

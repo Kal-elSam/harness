@@ -2,14 +2,108 @@ import fs from 'node:fs';
 import os from 'node:os';
 import { posix } from 'node:path';
 import { ROLE_REGISTRY } from '../intelligence/role-registry.js';
+import { resolveScratchRoot } from './scratch-root.js';
 
 const osTempDirectories = [os.tmpdir()];
 try {
   osTempDirectories.push(fs.realpathSync(os.tmpdir()));
 } catch {}
 const osTempPrefixes = [...new Set(osTempDirectories)].map(directory => `${posix.normalize(directory).replace(/\/+$/, '')}/`);
+// Legacy lexical rule. It still applies to every role except scratch-only (read-only and docs-only roles keep their previous
+// behavior); scratch-only roles use scratchOnlyRule below.
 const isScratchPath = path => path === '/dev/null' || path.startsWith('/tmp/') || path.startsWith('/private/tmp/') ||
   osTempPrefixes.some(prefix => path.startsWith(prefix));
+
+/**
+ * Write-target rules for scratch-only roles. The only allowed root is the private scratch root of the execution the guard serves
+ * (scratch-root.js: `<home>/.harness/scratch/<executionId>`, mode 0700, owned by the current user, created by `kairo team exec` at launch).
+ * The root is resolved from the trusted context (the execution identity the guard reads from its own environment and the Kairo home), never
+ * from the tool call. The shared OS temp directory is not an authorization root and is not a fallback: with no identity, or a root that is
+ * missing, not 0700, not owned by the current user or a symlink, there is no root at all and the only writable target is /dev/null. The root
+ * itself is never a target, so `rm -rf`, `mkdir` or `touch` on the whole root is refused.
+ *
+ * Relative targets are denied outright. No host call carries a verified working directory (the Codex transport does not forward the
+ * tool's workdir), so the guard cannot know where a relative path lands, and `cd` forms are covered by the same rule.
+ *
+ * Absolute paths are resolved physically, component by component, and `..` applies to the already-resolved parent. A tail that does
+ * not exist yet is allowed only beneath an in-root resolved ancestor; `..` after a missing component is refused. Containment is by path
+ * segments, never by string prefix. Paths the shell would expand (globs, braces, `$`, backticks, backslashes) are refused.
+ *
+ * Three rules, chosen by the operation that writes:
+ * - referent: the place a write lands after every link is followed. Redirects, tee, cp, touch, mkdir, truncate and the Write tool use it.
+ * - entry: the directory entry itself. The parent is resolved, the final name is not followed, so `rm` or `rmdir` of an in-root link that
+ *   points outside removes only the link, and of an outside entry is refused by its parent. A trailing slash makes the command follow the
+ *   link, so it uses referent. Used by rm, rmdir and the source of mv.
+ * - destination: an entry that a command creates or replaces (the destination of mv, ln and install). Both entry and referent must be in
+ *   root, because mv and ln replace the entry or enter the directory a link names.
+ *
+ * Option-supplied destinations (-t, --target-directory) are refused for scratch-only roles by tokensWriteFiles, since their value is
+ * not checked as an operand.
+ *
+ * Limit: this is a pre-check on one tool call, not a sandbox, and a pre-check cannot stop a later substitution. A path component replaced by
+ * a symlink after the check, or a hard link planted inside the root, changes where the eventual write lands, and an allow decision is not
+ * proof that the write stays inside the root. The private 0700 per-execution directory narrows who can do that to processes of the same
+ * uid; it does not remove the race.
+ */
+function scratchOnlyRule(context) {
+  const resolved = resolveScratchRoot({ homeDir: context?.homeDir, executionId: context?.executionId });
+  const root = resolved.root ?? null;
+  const physical = target => {
+    let resolved = '/';
+    let missing = false;
+    let links = 0;
+    const pending = target.split('/').filter(part => part && part !== '.').reverse();
+    while (pending.length) {
+      const part = pending.pop();
+      if (part === '..') {
+        if (missing) return null;
+        resolved = posix.dirname(resolved);
+        continue;
+      }
+      const next = posix.join(resolved, part);
+      if (missing) { resolved = next; continue; }
+      let stat;
+      try { stat = fs.lstatSync(next); } catch (error) {
+        if (error?.code !== 'ENOENT') return null;
+        missing = true;
+        resolved = next;
+        continue;
+      }
+      if (stat.isSymbolicLink()) {
+        if (++links > 40) return null;
+        let link;
+        try { link = fs.readlinkSync(next); } catch { return null; }
+        if (posix.isAbsolute(link)) resolved = '/';
+        pending.push(...link.split('/').filter(piece => piece && piece !== '.').reverse());
+        continue;
+      }
+      resolved = next;
+    }
+    return resolved;
+  };
+  const insideRoot = resolved => {
+    if (resolved === null) return false;
+    const relative = posix.relative(root, resolved);
+    return relative !== '' && relative !== '..' && !relative.startsWith('../') && !posix.isAbsolute(relative);
+  };
+  const plainAbsolute = path => typeof path === 'string' && path.startsWith('/') && !/[$`\\*?[\]{}\0]/.test(path);
+  const referent = path => path === '/dev/null' || root !== null && plainAbsolute(path) && insideRoot(physical(path));
+  const entry = path => {
+    if (root === null || !plainAbsolute(path)) return false;
+    if (path.endsWith('/')) return referent(path);
+    const cut = path.lastIndexOf('/');
+    const name = path.slice(cut + 1);
+    if (name === '.' || name === '..') return false;
+    const parent = physical(path.slice(0, cut) || '/');
+    return parent !== null && insideRoot(posix.join(parent, name));
+  };
+  return { referent, entry, destination: path => entry(path) && referent(path), root, unavailable: root === null ? resolved.reason : null };
+}
+
+// Why a scratch-only write was refused, for the agent: where it may write, or why it may write nowhere.
+const scratchNote = rule => rule.root !== null
+  ? `scratch-only roles may write only inside their private scratch root ${rule.root}`
+  : `${rule.unavailable}, so scratch-only roles may write only to /dev/null`;
 
 // A conservative command recognizer, not a sandbox for arbitrary program effects.
 function shellTokens(command) {
@@ -32,15 +126,16 @@ function shellTokens(command) {
 
 }
 
-export function bashWritesFiles(command) {
-  return tokensWriteFiles(shellTokens(command));
+export function bashWritesFiles(command, strictScratch) {
+  return tokensWriteFiles(shellTokens(command), strictScratch);
 }
 
 // Keep quoted operators inside words; only unquoted operators are shell syntax.
 // Heredoc bodies are data: shellTokens drops them (and their terminator) so their text is never scanned as shell syntax.
-function tokensWriteFiles(tokens) {
+// `strictScratch` (scratch-only roles) replaces the legacy lexical scratch rule for every write target this function checks.
+function tokensWriteFiles(tokens, strictScratch) {
   const word = (token) => token.replace(/'([^']*)'|"((?:\\.|[^"\\])*)"/g, (_, single, double) => single ?? double)
-  const scratch = (path) => {
+  const legacy = (path) => {
     if (!path.startsWith('/') || /[$`\\]/.test(path)) return false
     const parts = []
     for (const part of path.split('/')) {
@@ -50,6 +145,9 @@ function tokensWriteFiles(tokens) {
     const normalized = '/' + parts.join('/')
     return isScratchPath(normalized)
   }
+  const scratch = strictScratch ? strictScratch.referent : legacy
+  const scratchEntry = strictScratch ? strictScratch.entry : legacy
+  const scratchDestination = strictScratch ? strictScratch.destination : legacy
   for (let i = 0; i < tokens.length; i++) {
     if (/^(?:&?>>?|<>)$/.test(tokens[i])) {
       // File descriptor duplication (2>&1) is not a path write.
@@ -73,8 +171,17 @@ function tokensWriteFiles(tokens) {
       if (executable === 'perl' && args.some(arg => /^-[^-]*i/.test(arg))) return true
       if (/^(?:python3?|node)$/.test(executable ?? '') && segment.slice(i + 1).some(arg => /^<<-?$/.test(arg))) return true
       const flagC = args.findIndex(arg => /^-[A-Za-z]*c$/.test(arg))
-      if (/^(?:sh|bash|zsh)$/.test(executable ?? '') && flagC >= 0 && args[flagC + 1] !== undefined && bashWritesFiles(args[flagC + 1])) return true
-      if (/^(?:cp|mv|touch|rm|rmdir|mkdir|install|ln|truncate)$/.test(executable ?? '') && args.some(arg => !arg.startsWith('-') && !/^[<>]/.test(arg) && !scratch(arg))) return true
+      if (/^(?:sh|bash|zsh)$/.test(executable ?? '') && flagC >= 0 && args[flagC + 1] !== undefined && bashWritesFiles(args[flagC + 1], strictScratch)) return true
+      const exe = executable ?? ''
+      // Scratch-only roles refuse option-supplied destinations (-t, --target-directory): their value is not checked as an operand.
+      if (strictScratch && /^(?:cp|mv|ln|install)$/.test(exe) && args.some(arg => /^--t/.test(arg) || /^-[^-]*t/.test(arg))) return true
+      if (/^(?:cp|mv|touch|rm|rmdir|mkdir|install|ln|truncate)$/.test(exe)) {
+        // Operands: rm, rmdir and the source of mv act on the entry; the last operand is the destination of cp, mv, ln and install.
+        const sourceRule = ['rm', 'rmdir', 'mv'].includes(exe) ? scratchEntry : scratch
+        const destinationRule = ['mv', 'ln', 'install'].includes(exe) ? scratchDestination : sourceRule
+        const operands = args.filter(arg => !arg.startsWith('-') && !/^[<>]/.test(arg))
+        if (operands.some((arg, index) => !(index === operands.length - 1 ? destinationRule : sourceRule)(arg))) return true
+      }
       if (executable === 'tee' && args.some(arg => !arg.startsWith('-') && !/^[<>]/.test(arg) && !scratch(arg))) return true
       break
     }
@@ -126,7 +233,7 @@ function commandParts(command) {
   });
 }
 
-function inspectCommand(command, permission, depth = 0) {
+function inspectCommand(command, permission, depth = 0, strictScratch) {
   if (depth > 8) return decision(false, 'Shell nesting exceeds guard limit');
   // Dynamic execution cannot be proven safe by this lexical guard.
   if (shellTokens(command).some(token => /[$`]/.test(token))) return decision(false, 'Dynamic shell execution requires escalation');
@@ -139,7 +246,7 @@ function inspectCommand(command, permission, depth = 0) {
     if (['sh', 'bash', 'zsh'].includes(executable)) {
       const index = args.findIndex(arg => /^-[A-Za-z]*c$/.test(arg));
       if (index < 0 || !args[index + 1]) return decision(false, 'Shell script requires escalation');
-      const nested = inspectCommand(args[index + 1], permission, depth + 1);
+      const nested = inspectCommand(args[index + 1], permission, depth + 1, strictScratch);
       if (!nested.allow) return nested;
       continue;
     }
@@ -164,6 +271,8 @@ function inspectCommand(command, permission, depth = 0) {
     }
     if (executable === 'git') {
       if (!['status', 'diff', 'log', 'show', 'blame', 'ls-files', 'ls-tree', 'rev-parse', 'rev-list', 'describe', 'grep', 'commit'].includes(verb)) return decision(false, 'Git mutation is not an allowed coordination command');
+      // A commit writes the repository named by the working directory (or -C), which scratch-only roles cannot name.
+      if (strictScratch && verb === 'commit') return decision(false, 'git commit writes a repository outside scratch-only permission');
       // Commit is explicitly allowed, but not aliases, external diffs or output writes.
       if (args.some(arg => /^(?:--output|--ext-diff|--no-index)(?:=|$)/.test(arg))) return decision(false, 'Git write/external option is not allowed');
       if (verb === 'grep' && args.some(arg => /^-[^-]*O|^--open-files-in-pager(?:=|$)/.test(arg))) return decision(false, 'git grep pager execution is not allowed');
@@ -174,14 +283,14 @@ function inspectCommand(command, permission, depth = 0) {
       continue;
     }
     if (executable === 'kairo' || executable === 'npm' && ['test', 'run'].includes(verb) && (verb === 'test' || /^(?:test|lint|typecheck|check)(?::|$)/.test(action ?? '')) || executable === 'claude' && verb === 'plugin' && action === 'test') continue;
-    const writes = tokensWriteFiles(tokens);
+    const writes = tokensWriteFiles(tokens, strictScratch);
     if (writes) {
       if (permission === 'scoped-write') continue;
       // Only simple redirections have statically unambiguous output paths.
       const targets = [];
       const tokens = shellTokens(command);
       for (let i = 0; i < tokens.length; i++) if (/^(?:&?>>?|<>)$/.test(tokens[i]) && tokens[i + 1] !== '&') targets.push(word(tokens[i + 1] ?? ''));
-      const pathRule = permission === 'docs-only' ? documentation : scratch;
+      const pathRule = permission === 'docs-only' ? documentation : strictScratch ? strictScratch.referent : scratch;
       if (targets.length && ['echo', 'printf', 'cat'].includes(executable) && targets.every(pathRule)) continue;
       return decision(false, `Command writes outside ${permission} permission`);
     }
@@ -207,13 +316,20 @@ function inspectCommand(command, permission, depth = 0) {
   return decision(true, 'Command permitted by role permission');
 }
 
-/** Pure host-independent preflight. Paths are actual tool targets, not authority claims. */
-export function checkToolCall(input) {
+/**
+ * Pure host-independent preflight. Paths are actual tool targets, not authority claims.
+ * `context` is the trusted side channel, never part of the tool call: `{ homeDir, executionId }`, the Kairo home and the execution identity
+ * the guard process got from its host. Only scratch-only roles read it (to resolve their private scratch root); without it they can write
+ * nowhere but /dev/null.
+ */
+export function checkToolCall(input, context) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return decision(false, 'Tool call must be an object');
   const { host, role, tool, command, paths = [] } = input;
   if (typeof host !== 'string' || !host.trim() || typeof tool !== 'string' || !tool.trim() || !Array.isArray(paths) || paths.some(path => typeof path !== 'string' || !path.trim())) return decision(false, 'Invalid host, tool or paths');
   const permission = role === undefined || ['Master Orchestrator', 'orchestrator'].includes(role) ? 'read-only' : ROLE_REGISTRY[role]?.permission;
   if (!permission) return decision(false, 'Unknown role permission');
+  // Only scratch-only roles get the strict per-execution root rule; every other permission keeps its previous behavior.
+  const strictScratch = permission === 'scratch-only' ? scratchOnlyRule(context) : undefined;
   if (tool === 'write_stdin') {
     if (permission === 'scoped-write') return decision(true, 'Interactive stdin permitted by scoped-write permission');
     const poll = input.stdin === undefined || input.stdin === '';
@@ -233,14 +349,52 @@ export function checkToolCall(input) {
   if (/^(?:bash|shell|exec_command|execute|terminal)$/i.test(tool)) {
     if (typeof command !== 'string' || !command.trim()) return decision(false, 'Shell command is required');
     // Check redirections before command allowlists (including git and tests).
-    if (bashWritesFiles(command) && !['scoped-write', 'docs-only'].includes(permission)) return decision(false, 'Command writes outside role permission');
-    return inspectCommand(command, permission);
+    const refused = reason => decision(false, strictScratch ? `${reason} (${scratchNote(strictScratch)})` : reason);
+    if (bashWritesFiles(command, strictScratch) && !['scoped-write', 'docs-only'].includes(permission)) return refused('Command writes outside role permission');
+    const inspected = inspectCommand(command, permission, 0, strictScratch);
+    return !inspected.allow && strictScratch && /^Command writes outside/.test(inspected.reason) ? refused(inspected.reason) : inspected;
   }
   if (/^(?:read|read_file|view_image|glob|grep|search|list|list_directory)$/i.test(tool)) return decision(true, 'Read-only tool');
   if (/^(?:write|edit|multiedit|write_file|edit_file|apply_patch|notebookedit)$/i.test(tool)) {
     if (!paths.length) return decision(false, 'Write targets are required');
-    const allow = permission === 'scoped-write' || permission === 'docs-only' && paths.every(documentation) || permission === 'scratch-only' && paths.every(scratch);
-    return decision(allow, allow ? 'Write targets permitted by role permission' : `Write denied for ${permission} role`);
+    const allow = permission === 'scoped-write' || permission === 'docs-only' && paths.every(documentation) || permission === 'scratch-only' && paths.every(strictScratch.referent);
+    return decision(allow, allow ? 'Write targets permitted by role permission' : `Write denied for ${permission} role${strictScratch ? ` (${scratchNote(strictScratch)})` : ''}`);
   }
   return decision(false, 'Unknown tool effects; escalate');
+}
+
+// Stage 02 Unit 6: the native agent launch tools of the hosts whose guard runs `kairo team guard`, with the provider a native agent of that
+// host runs. Claude Code's Agent tool is decided by `kairo team check-agent`, which can carry a launch grant; it is not a guard tool.
+const NATIVE_LAUNCH_TOOLS = Object.freeze({ codex: { tool: 'spawn_agent', provider: 'codex' }, opencode: { tool: 'task', provider: 'opencode-go' } });
+
+/** The native agent launch a tool call makes ({ host, provider, agent }), or null. `agent` is the requested agent name, when given. Pure. */
+export function nativeLaunchOf(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
+  const tool = typeof input.tool === 'string' ? input.tool.replace(/^(?:functions\.|tools\.)/, '') : '';
+  const entry = Object.hasOwn(NATIVE_LAUNCH_TOOLS, input.host) ? NATIVE_LAUNCH_TOOLS[input.host] : null;
+  if (!entry || entry.tool !== tool) return null;
+  return { host: input.host, provider: entry.provider, agent: typeof input.agent === 'string' && input.agent.trim() ? input.agent.trim() : undefined };
+}
+
+/**
+ * The `kairo team guard` decision: checkToolCall, then, for a native agent launch it admits, the launch gate's native verdict for the
+ * project the guard runs in (nativeLaunchVerdictSync, the rule the Codex guard hook applies), so every direction answers from one launch
+ * authority. Only a native launch loads the gate and reads the project's admission activation; every other call stays a pure decision.
+ * A gate that cannot be loaded refuses the native launch (fail closed), exactly like the Codex guard hook.
+ * `executionId` is the execution identity of the guard process itself (the caller reads it from its own environment); it selects the private
+ * scratch root of a scratch-only role (scratch-root.js) and is never taken from `input`.
+ */
+export async function guardDecision(input, { homeDir, cwd, executionId, loadGate = () => import('./launch-gate.js'), loadRole = async () => (await import('../hosts/codex-guard-hook.js')).guardRole } = {}) {
+  // `executionId` is the identity of the caller's own process (cli.js reads it from the guard's environment), never a field of `input`.
+  const checked = checkToolCall(input, { homeDir, executionId });
+  const launch = checked.allow ? nativeLaunchOf(input) : null;
+  if (!launch) return checked;
+  let verdict;
+  try {
+    const [{ nativeLaunchVerdictSync }, guardRole] = await Promise.all([loadGate(), loadRole()]);
+    verdict = nativeLaunchVerdictSync({ host: launch.host, provider: launch.provider, role: launch.agent ? guardRole(launch.agent) : undefined, homeDir, cwd });
+  } catch {
+    return decision(false, `Native ${launch.host} agent launch refused: the Kairo launch gate could not be loaded, so the launch authority cannot be checked.`);
+  }
+  return verdict.allowed ? checked : decision(false, verdict.reason);
 }

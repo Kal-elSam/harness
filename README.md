@@ -17,17 +17,24 @@ npx @kal-elsam/kairo-runtime
 
 The standalone terminal UI and Pi host were retired. Bare `kairo` prints a notice; use `kairo status` or `kairo setup`.
 
+New here? Follow [Getting started](docs/getting-started.md): install, run `kairo setup`
+(Detect, Configure, Review and apply, Verify), then start working with the next command it prints.
+Already use other hosts, plugins or tools? `kairo setup` previews every file it would create, modify,
+replace or keep before it writes anything, and never overwrites configuration it does not own
+silently: see [Kairo with an existing setup](docs/existing-setups.md).
+
 ## Team setup
 
-From your Git project, preview first (read-only, including on a TTY), then pick an
-available analyst and apply:
+From your Git project, preview first (`kairo setup` is read-only off a terminal and a guided,
+confirm-before-apply flow on a terminal), then pick an available analyst and apply:
 
 ```bash
 kairo setup
 kairo setup --analyst MODEL --yes
 ```
 
-The preview lists detected providers and hosts, available analysts, the approved-team
+The preview lists detected providers and hosts (executable, configuration and authentication
+shown separately), available analysts, the approved-team
 state, ordered steps and the next command. Execution reuses the existing operations:
 harness setup + Claude kit, analysis, approval, roles init, role sync for every detected
 host, then kairo-router installation. Each step reports its result; the first failure
@@ -121,9 +128,9 @@ See the [CLI reference](docs/cli-reference.md) for details.
 
 ## What Kairo does today
 
-- **No model hoards project roles.** Analysis and `kairo team rebuild` enforce a strict maximum of `ceil(assignable roles / qualified models)` roles per model, excluding the host orchestrator. Qualified models pass eligibility and at least one role’s quality floor. A cap-driven move stays above the role floor and is explained; a model may exceed the cap only when it is the role’s only qualified option, or when every qualified model for that role is already full; then the best qualified model with the fewest roles takes it. Both cases are explained. For 12 roles and 7 qualified models, the cap is 2.
+- **No model hoards project roles.** Analysis and `kairo team rebuild` enforce a strict maximum of two roles per model on every path and configuration, and a scaled cap of `ceil(assignable roles / qualified models)` below that, excluding the host orchestrator. Qualified models pass eligibility and at least one role’s quality floor. A cap-driven move stays above the role floor and is explained; the model cap is never exceeded: Kairo first looks for a valid composition (a qualified model with room, or moving an earlier seat), and when none exists the role is reported incomplete with the violated restriction and the discarded candidates. For 12 roles and 7 qualified models, the cap is 2. The provider cap of 3 technical roles is a soft target, not a limit: when a provider ends above it, the seat carries the reason, the alternatives evaluated and why each was discarded (`selection.providerCapExcess`), and no seat is moved to a costlier or weaker model only to respect it.
 
-- **Learns role quality from task outcomes.** `kairo team verdict --agent NAME --result pass|fail [--retry]` records the orchestrator’s checks/review verdict on the latest unresolved outcome. `kairo team verdict --pending` lists agent, model, and finished time; add `--json` for structured output. Claude Code’s kairo-router reminds on each prompt when verdicts are pending, silently skipping failed lookups. Inline `record-outcome --result` remains supported. After five attributed results per model and role, measured success rate replaces public role fit; below-floor models are excluded. Completion without an explicit result does not imply quality.
+- **Learns role quality from task outcomes.** `kairo team verdict --agent NAME --result pass|fail [--retry]` records the orchestrator’s checks/review verdict on the latest unresolved outcome. `kairo team verdict --pending` lists agent, model, finished time, state, reason, and execution id; add `--json` for structured output. Claude Code’s kairo-router reminds on each prompt when verdicts are pending, silently skipping failed lookups. Inline `record-outcome --result` remains supported. After five attributed results per model and role, measured success rate replaces public role fit; below-floor models are excluded. Completion without an explicit result does not imply quality.
 - **Absorbs the hand-built Claude Code hooks.** The `kairo-router` plugin denies subagent launches that are neither Kairo role agents nor agents you defined in `~/.claude/agents` or `.claude/agents` (`kairo team check-agent`, option `enforceAgents`), injects dispatch instructions built from your role catalog when a plan is approved (`kairo team dispatch`), and adds a short, current-only CodeGraph context to structural prompts (`kairo team prompt-context`, option `showCodeGraph`). All of them fail open.
 - **Compares models for team roles.** Team selection weighs capability evidence, model cost, provider eligibility, and quota capacity. Role-specific aptitude probes have a dry-run plan and an authorization-gated run path. Public benchmarks only nominate candidates: a model that passes its role probe wins that role over public scores, and a model that fails it is dropped from that role until a later pass.
 - **Routes approved project assignments.** The project router checks strategy, model entitlement, and provider eligibility; quota pressure can select an eligible fallback. Tasks for a role are spread across every qualified, executable model of every available provider (new keys, subscriptions and models join automatically), in proportion to each provider's remaining quota headroom and never below the role's quality floor. Unsupported automatic execution produces a manual handoff, not a promise that every provider can execute every task.
@@ -144,15 +151,18 @@ Team analysis reads this README first to understand the project. To override the
 ## Artificial Analysis
 
 Model intelligence uses data from [Artificial Analysis](https://artificialanalysis.ai).
-Each user brings their own free API key through the `ARTIFICIAL_ANALYSIS_API_KEY` environment variable; Kairo never ships a key.
+Each user brings their own free API key; Kairo never ships a key and the key is separate from the Claude and Codex subscriptions that run your work. Setup treats it as optional, and Kairo runs its basic functions without it.
 
 ```bash
-export ARTIFICIAL_ANALYSIS_API_KEY="your-own-key"
+printf '%s\n' "$YOUR_OWN_KEY" | kairo aa-key set   # stored privately under ~/.harness/secrets, never an argument
+kairo aa-key check                                  # explicit validation with explained errors
+kairo aa-key status                                 # source and whether a key is set; never the key
+kairo aa-key remove
 ```
 
-Without a key, Kairo uses its last cached snapshot or reports `unknown` if no valid snapshot exists. It never invents Artificial Analysis scores.
+The `ARTIFICIAL_ANALYSIS_API_KEY` environment variable still works and takes priority when it holds a well-formed key. Without any key, Kairo uses its last cached snapshot (shown with its age) or reports `unknown` if no valid snapshot exists. It never invents Artificial Analysis scores. Details: [docs/artificial-analysis.md](docs/artificial-analysis.md).
 
-The free API is limited to **1,000 requests per day**. Create your own key and check the access terms in the [Artificial Analysis API documentation](https://artificialanalysis.ai/api-reference).
+Kairo reads the free Artificial Analysis endpoint. Its documented limit is 100 requests per 24 hours (see the [Artificial Analysis API documentation](https://artificialanalysis.ai/api-reference)). To stay inside it, Kairo reuses its local snapshot for 6 hours and makes no new request for 1 hour after a failed one. The free endpoint carries no per-benchmark scores. Create your own key and check the access terms in the documentation.
 
 ## Day-to-day commands
 
@@ -165,7 +175,7 @@ The free API is limited to **1,000 requests per day**. Create your own key and c
 | `kairo control-plane --json` | Read the combined work, team, attention, and Gentle workflow report |
 | `kairo sync` | Repair drift in Kairo-managed content |
 | `kairo update` | Preview updating the Kairo CLI from npm; `--yes` applies |
-| `kairo doctor` | Run detailed managed-state and configuration health checks |
+| `kairo doctor` | Run detailed managed-state and configuration health checks, plus a static [context diagnosis](docs/context-diagnosis.md) |
 
 Run `kairo help --all` for everything else, or read the [CLI reference](docs/cli-reference.md).
 Setup and repair commands support Kairo's adapter integration; they are not a replacement for gentle-ai's agent configuration and methodology.
@@ -175,10 +185,13 @@ Setup and repair commands support Kairo's adapter integration; they are not a re
 | Guide | Contents |
 |---|---|
 | [CLI reference](docs/cli-reference.md) | Commands, flags, and JSON output |
+| [Existing setups](docs/existing-setups.md) | What Kairo touches and never touches, the setup preview, cancel, backups and rollback |
 | [Intelligence](docs/intelligence.md) | Routing, context budgets, and cloud consent |
 | [Gentle companion boundary](docs/gentle-companion.md) | Ownership between Kairo and gentle-ai |
+| [MCP servers per project](docs/mcp-per-project.md) | Configure MCP selectively per project for Claude Code and Codex |
+| [Kairo pane](docs/kairo-pane.md) | What each row of the Claude Code Kairo pane means and where its data comes from |
 | [Installation](docs/install.md) | Installation options |
-| [Contributing](docs/contributing.md) | Contribution and release guidance |
+| [Contributing](https://github.com/Kal-elSam/harness/blob/main/docs/contributing.md) | Contribution and release guidance |
 
 ## Links
 
@@ -204,7 +217,7 @@ This shows whether work is really spread across models, not just providers.
 `kairo team exec` (used by the Kairo provider wrappers) returns the provider's
 final assistant message. On a usage or rate limit it prints `status: blocked`,
 the reason and `fallback: kairo-ROLE` (the Claude-native Kairo agent of `--role`,
-`kairo-builder` when no role is given) so the orchestrator can re-delegate.
+`kairo-builder` when no role is given) so the orchestrator can re-delegate. Each run has a one-hour timeout (`--timeout SECONDS`, `KAIRO_EXEC_TIMEOUT_MS`; `0` disables), is terminated as a whole process group on timeout or cancellation (exit `124` timeout, `130`/`143` cancelled, `74` outcome not persisted), and is marked completed only when it exited 0 and its ledger row is durable. See [docs/cli-reference.md](docs/cli-reference.md).
 
 Claude Code's Kairo status entry shows up to three active delegations and
 counts any others. Each entry shows `Role — model · provider`, for example

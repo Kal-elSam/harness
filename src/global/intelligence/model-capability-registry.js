@@ -18,11 +18,15 @@
 // "this Codex model IS this OpenCode model" needs real evidence Kairo
 // doesn't have. Each (adapterId, modelId) pair is its own identity.
 
+import { normalizeEvaluation } from "./benchmark-provenance.js";
+
 function identityKey(adapterId, modelId) {
   return `${adapterId}:${modelId}`;
 }
 
 const REQUIRED_EVIDENCE_FIELDS = ["metric", "value", "source"];
+// Where a value comes from: a measurement, a number the model's own vendor published, or no defined measurement.
+const PROVENANCE_VALUES = new Set(["measured", "vendor_reported", "unknown"]);
 
 /**
  * @returns {{
@@ -51,7 +55,9 @@ export function createCapabilityRegistry() {
      * measurements for the same metric (different sources, versions,
      * configs) that must stay distinguishable.
      * @param {string} id - from registerIdentity()
-     * @param {{metric: string, value: number, source: string, benchmarkVersion?: string|null, modelConfig?: string|null, date?: string|null, verified?: boolean, vendorReported?: boolean}} entry
+     * An optional `evaluation` object (see benchmark-provenance.js) records who made, ran and published the evaluation, how and
+     * when. It is stored as a validated, frozen copy in one canonical shape and read by nothing that scores, admits or routes.
+     * @param {{metric: string, value: number, source: string, benchmarkVersion?: string|null, modelConfig?: string|null, date?: string|null, verified?: boolean, vendorReported?: boolean, provenance?: "measured"|"vendor_reported"|"unknown", evaluation?: object|null}} entry
      */
     addEvidence(id, entry) {
       if (!identities.has(id)) throw new Error(`capability-registry: unknown model identity "${id}" — call registerIdentity() first`);
@@ -60,6 +66,14 @@ export function createCapabilityRegistry() {
       }
       if (entry.scale != null && entry.scale !== "unit" && entry.scale !== "hundred") {
         throw new Error(`capability-registry: evidence for "${id}" has invalid scale "${entry.scale}" — must be "unit", "hundred", or omitted`);
+      }
+      if (entry.provenance !== undefined && !PROVENANCE_VALUES.has(entry.provenance)) {
+        throw new Error(`capability-registry: evidence for "${id}" has invalid provenance "${entry.provenance}" — must be measured, vendor_reported, unknown, or omitted`);
+      }
+      let evaluation = null;
+      if (entry.evaluation != null) {
+        try { evaluation = normalizeEvaluation(entry.evaluation); }
+        catch (error) { throw new Error(`capability-registry: evidence for "${id}" has an invalid evaluation: ${error.message}`); }
       }
       const record = {
         metric: entry.metric,
@@ -83,8 +97,14 @@ export function createCapabilityRegistry() {
         // real bug this fixes: two sources sharing one metric NAME
         // ("hle") but reporting in genuinely different real scales must
         // never both defer to a single scale guessed from the name alone.
-        scale: entry.scale ?? null
+        scale: entry.scale ?? null,
+        // Additive: present only when the ingestion source declared it, so every older record keeps its exact shape.
+        ...(entry.provenance !== undefined ? { provenance: entry.provenance } : {})
       };
+      // Additive: present only when declared. The evaluation never changes how a row is scored, admitted or routed. It is stored
+      // frozen and its property cannot be reassigned or deleted, so no record handed out by addEvidence or getEvidence can change it
+      // after validation; the rest of the record keeps the mutability it always had. It stays enumerable for every serializer.
+      if (evaluation) Object.defineProperty(record, "evaluation", { value: evaluation, enumerable: true, writable: false, configurable: false });
       if (!evidence.has(id)) evidence.set(id, []);
       evidence.get(id).push(record);
       return record;

@@ -1,0 +1,169 @@
+# Context budget
+
+Kairo puts several kinds of text into an agent host session. This budget measures each one separately and fails a test when one grows without a recorded reason. It protects against silent growth; it does not force a reduction.
+
+## What it covers
+
+| Component | Source | Measured as |
+| --- | --- | --- |
+| `managed-block` | `buildManagedBody` in `src/global/managed-body.js` | Body between `<!-- harness:managed:start -->` and `<!-- harness:managed:end -->`, rendered from the repository's bundled component catalog for the claude adapter. A fixed fake home (`/home/budget`) keeps paths deterministic. Your installed `~/.claude/CLAUDE.md` is not read. |
+| `claude-md-block` | `renderClaudeMdSection` in `src/global/hosts/claude-kit.js` | The block `kairo setup` writes between the `kairo:claude-md` markers, markers included. |
+| `agent-description:kairo-<provider>` | `renderWrapperAgent` in `src/global/hosts/claude-code.js` | The `description:` value of each provider wrapper agent, which is what a session lists. |
+| `agent-file:kairo-<provider>` | same | The full wrapper agent definition file. |
+| `kit-agent-description:<name>` | `renderKitAgent` over every entry of `KIT_AGENTS` in `src/global/hosts/claude-kit.js` | The `description:` value of each native Kairo agent (the six core agents and every catalog role), including its quotes. |
+| `kit-agent-file:<name>` | same | The full native agent definition file. |
+| `router-plan-table`, `router-plan-table-blocked`, `router-plan-sentence`, `router-plan-reminder`, `router-pacing-line`, `router-pacing-line-degraded`, `router-pending-verdict`, `router-stale-load-warning` | `hooks/register.ts` in `integrations/claude-code/kairo-router` | Per-prompt router output for fixed inputs, one figure per piece: nine ROUTED roles; one waiting Builder row with a 135 character blocked-route reason, drawn as the per-prompt context draws it (60 character reason cut; the pane's longer cut is not counted); the sentence after the table; the reminder used when there is no table and no onboarding ask; claude and codex with 5h and week windows; the same line when claude's 5h window has no reset time, codex has no data and no writer is selected; two waiting results; versions `0.2.1` loaded and `0.3.1` installed. |
+| `router-onboarding-ask:<state>` | `asks` in `src/global/team/onboarding.js` | One figure per ask (`not_git`, `no_team`, `default_team`, `default_team_no_git`, `suggested`, `stale`). The router injects the ask verbatim in place of the reminder, on the first prompt of a session only. |
+| `router-codegraph-addition` | `filterCodegraphContext` in `src/global/team/claude-hooks.js` | The stdout of `kairo team prompt-context`, which the router injects when it starts with `CodeGraph`. Fixed input: a 300-character title and five symbol lines cut to 220 characters, close to the filter's cap. |
+
+Agent figures are reported twice on purpose: the description is loaded into every session that lists agents, the file only when the agent runs.
+
+The set of per-prompt router additions is checked by a structural test that drives the registered prompt hook with deterministic stubs. It fails when the context the hook adds is not exactly stale warning, pending-verdict reminder, plan table with its sentence, pacing line and CodeGraph addition, in that order. A new addition therefore cannot reach a session without being measured and listed. The test sees only additions that the stubbed world triggers.
+
+## CodeGraph addition cap
+
+`runTeamPromptContextCli` passes CodeGraph's output through `filterCodegraphContext` with its defaults: at most 5 symbol lines of 220 characters, and the whole text at most 1500 characters (`maxChars`); a head that alone exceeds the cap yields nothing. A test pins both. The cap is in characters, so a multi-byte path can exceed 1500 bytes; the budget covers the fixed ASCII input above, not that case.
+
+## What it does not cover
+
+- It is Kairo's own static footprint, not the total context of a session (host system prompt, tools, MCP servers, user instructions and the conversation are outside it).
+- It is not a count of processed tokens. The unit is bytes of rendered text; characters are recorded for information. No tokenizer is used.
+- Router output varies with state. Only the fixed inputs above are measured; real prompts with other roles, cells, providers, versions or CodeGraph results will differ.
+- `renderKitCommand` (the `/kairo-continue` slash command file) is not budgeted: a session loads it only when the user runs the command, and it is one fixed short file.
+- Separate figures are never added up. Pieces that do not load together (the agent file, the router plan table versus the no-table reminder or an onboarding ask) would give a meaningless total.
+
+Separate live observation, a different quantity: in the MVP log, disabling the router plugin changed the first request by 481 tokens (one sample). That is the effect of disabling the router, not Kairo's total cost, and it is not comparable with the byte figures below.
+
+## Baseline
+
+Measured 2026-11-10 at commit `202f5a1ca5101efd707dff809e30fc09978e2830` (plus the export-only changes of MA20, which do not change any rendered text). Budget equals baseline.
+
+The four `kairo-researcher` and `kairo-change-verifier` kit entries were measured 2026-11-19 at commit `7bbd79e4e1139c4db79ed952bd69de5db2bf46dd`, when the Researcher and Change Verifier joined the catalog as available responsibilities (a native agent is generated for every catalog role). Budget equals baseline.
+
+| Component | Bytes | Characters |
+| --- | ---: | ---: |
+| `managed-block` | 3145 | 3143 |
+| `claude-md-block` | 785 | 785 |
+| `agent-description:kairo-codex` | 54 | 54 |
+| `agent-file:kairo-codex` | 3104 | 3104 |
+| `agent-description:kairo-opencode` | 57 | 57 |
+| `agent-file:kairo-opencode` | 3119 | 3119 |
+| `agent-description:kairo-opencode-go` | 60 | 60 |
+| `agent-file:kairo-opencode-go` | 3134 | 3134 |
+| `agent-description:kairo-opencode-zen` | 61 | 61 |
+| `agent-file:kairo-opencode-zen` | 3139 | 3139 |
+| `agent-description:kairo-cursor` | 55 | 55 |
+| `agent-file:kairo-cursor` | 3109 | 3109 |
+| `agent-description:kairo-gemini` | 55 | 55 |
+| `agent-file:kairo-gemini` | 3109 | 3109 |
+| `kit-agent-description:kairo-builder` | 137 | 137 |
+| `kit-agent-file:kairo-builder` | 1359 | 1359 |
+| `kit-agent-description:kairo-explorer` | 132 | 132 |
+| `kit-agent-file:kairo-explorer` | 1139 | 1139 |
+| `kit-agent-description:kairo-test-runner` | 120 | 120 |
+| `kit-agent-file:kairo-test-runner` | 1167 | 1167 |
+| `kit-agent-description:kairo-deliverer` | 114 | 114 |
+| `kit-agent-file:kairo-deliverer` | 2069 | 2069 |
+| `kit-agent-description:kairo-reviewer` | 144 | 144 |
+| `kit-agent-file:kairo-reviewer` | 1075 | 1075 |
+| `kit-agent-description:kairo-architect` | 156 | 156 |
+| `kit-agent-file:kairo-architect` | 1268 | 1268 |
+| `kit-agent-description:kairo-debugger-fix` | 142 | 142 |
+| `kit-agent-file:kairo-debugger-fix` | 1489 | 1489 |
+| `kit-agent-description:kairo-debugger-diagnosis` | 126 | 126 |
+| `kit-agent-file:kairo-debugger-diagnosis` | 1262 | 1262 |
+| `kit-agent-description:kairo-test-designer` | 131 | 131 |
+| `kit-agent-file:kairo-test-designer` | 1249 | 1249 |
+| `kit-agent-description:kairo-frontend-builder` | 97 | 97 |
+| `kit-agent-file:kairo-frontend-builder` | 1359 | 1359 |
+| `kit-agent-description:kairo-backend-builder` | 96 | 96 |
+| `kit-agent-file:kairo-backend-builder` | 1352 | 1352 |
+| `kit-agent-description:kairo-planner` | 127 | 127 |
+| `kit-agent-file:kairo-planner` | 1230 | 1230 |
+| `kit-agent-description:kairo-security-reviewer` | 108 | 108 |
+| `kit-agent-file:kairo-security-reviewer` | 1247 | 1247 |
+| `kit-agent-description:kairo-devops` | 123 | 123 |
+| `kit-agent-file:kairo-devops` | 1370 | 1370 |
+| `kit-agent-description:kairo-verifier` | 117 | 117 |
+| `kit-agent-file:kairo-verifier` | 1164 | 1164 |
+| `kit-agent-description:kairo-refactorer` | 115 | 115 |
+| `kit-agent-file:kairo-refactorer` | 1356 | 1356 |
+| `kit-agent-description:kairo-documenter` | 105 | 105 |
+| `kit-agent-file:kairo-documenter` | 1330 | 1330 |
+| `kit-agent-description:kairo-technical-lead` | 162 | 162 |
+| `kit-agent-file:kairo-technical-lead` | 1384 | 1384 |
+| `kit-agent-description:kairo-execution-coordinator` | 143 | 143 |
+| `kit-agent-file:kairo-execution-coordinator` | 1399 | 1399 |
+| `kit-agent-description:kairo-quality-lead` | 156 | 156 |
+| `kit-agent-file:kairo-quality-lead` | 1362 | 1362 |
+| `kit-agent-description:kairo-test-repro-runner` | 116 | 116 |
+| `kit-agent-file:kairo-test-repro-runner` | 1418 | 1418 |
+| `kit-agent-description:kairo-frontier-authority` | 114 | 114 |
+| `kit-agent-file:kairo-frontier-authority` | 1204 | 1204 |
+| `kit-agent-description:kairo-delivery-coordinator` | 121 | 121 |
+| `kit-agent-file:kairo-delivery-coordinator` | 1285 | 1285 |
+| `kit-agent-description:kairo-researcher` | 144 | 144 |
+| `kit-agent-file:kairo-researcher` | 1446 | 1446 |
+| `kit-agent-description:kairo-change-verifier` | 165 | 165 |
+| `kit-agent-file:kairo-change-verifier` | 1540 | 1540 |
+| `router-onboarding-ask:not_git` | 241 | 241 |
+| `router-onboarding-ask:no_team` | 452 | 452 |
+| `router-onboarding-ask:suggested` | 308 | 308 |
+| `router-onboarding-ask:stale` | 395 | 395 |
+| `router-onboarding-ask:default_team` | 388 | 388 |
+| `router-onboarding-ask:default_team_no_git` | 465 | 465 |
+| `router-codegraph-addition` | 1464 | 1464 |
+| `router-plan-table` | 524 | 524 |
+| `router-plan-table-blocked` | 255 | 255 |
+| `router-plan-sentence` | 86 | 86 |
+| `router-plan-reminder` | 204 | 204 |
+| `router-pacing-line` | 211 | 211 |
+| `router-pacing-line-degraded` | 144 | 144 |
+| `router-pending-verdict` | 122 | 122 |
+| `router-stale-load-warning` | 63 | 63 |
+
+Budgets above their baseline (each has an `increases` record in the budget record):
+
+| Component | Baseline bytes | Budget bytes | Date | Reason |
+| --- | ---: | ---: | --- | --- |
+| `router-pacing-line` | 211 | 231 | 2026-11-10 | M17 increment 2: the word `left` after each quota percentage (5 bytes each, four in the fixed input), so remaining quota is not read as used. |
+| `router-pacing-line-degraded` | 144 | 151 | 2026-11-10 | M17 final adjustment (Sam, OD-MVP-M17 FINAL_ACCEPTANCE_SCOPE): a window with no reset time says `Reset time unavailable` instead of `resets unknown` (+8 bytes) and no selected writer says `No writer selected` instead of `next writer unknown` (-1 byte). The baseline is the previous text for the same input; complete data is unchanged. |
+
+The budget record is `test/fixtures/context-budget.json`.
+
+## Rules the tests enforce
+
+1. Size: a component fails when it renders larger than its `budgetBytes`. A smaller component passes.
+2. Budget record, for every entry (router ones included): `baselineBytes` is a positive integer and `input` says what was measured. `budgetBytes` must equal `baselineBytes`, or the entry must carry an `increases` list that explains each step. A budget below the baseline fails. A budget above the baseline with no such list fails, whatever other text the entry holds.
+3. Mandatory content: each component must still contain the text routing, admission, review and continuity rely on (contract pointers including the handoff rules, the `kairo team route` and `kairo team exec` commands, the ROUTED requirement, the instruction to pass the delegated task through unchanged and to forward errors and the fallback block unchanged, the quota fallback block, the role-to-model rows, the pacing line with the next writer, the verdict command, the consent wording of each onboarding ask). Each marker names why it is required, so a budget cannot be met by deleting it. Markers labeled "identification" (names, headings, markers) only identify a component; they are not routing controls.
+4. Per-prompt additions: the structural test above.
+5. Exports: the exported helpers and constants keep their previous output byte-for-byte (`WRAPPER_COMMANDS`, the wrapper frontmatter, the onboarding asks by SHA-256, the router sentences).
+
+## Run
+
+```sh
+node --test test/context-budget.test.js
+npm run test:router-plugin
+```
+
+The plugin runner is local; it makes no model call. Plugin tests may import only their own files, so the budgets of the plugin-measured pieces are also embedded in `hooks/context-budget.test.ts` (`ROUTER_BUDGET_BYTES`), and the node test fails if they differ from the fixture.
+
+## Raise a budget
+
+Growth is allowed when it is deliberate. In the same change as the growth:
+
+1. Edit `budgetBytes` of the component in `test/fixtures/context-budget.json`. Keep `baselineBytes` as the original measurement.
+2. Append one record to its `increases` list:
+
+   ```json
+   { "date": "2026-11-12", "fromBytes": 3145, "toBytes": 3300, "reason": "what was added and why the session needs it" }
+   ```
+
+   The first record starts at `baselineBytes`, each record starts where the previous one ended, and the last one ends exactly at `budgetBytes`.
+3. For a component measured by the plugin test (`router-plan-*`, `router-pacing-line`, `router-pacing-line-degraded`, `router-pending-verdict`, `router-stale-load-warning`), update `ROUTER_BUDGET_BYTES` in `integrations/claude-code/kairo-router/hooks/context-budget.test.ts` to the same number.
+4. If a required marker moved or was reworded on purpose, update the marker in the test with the same reason.
+5. A new per-prompt addition: measure it, add its component, and add it to the structural test's expected list.
+
+Do not raise a budget to make a failing run pass without a reason a reviewer can read.
+
+See also [context-diagnosis.md](context-diagnosis.md): `kairo doctor` gives a static, bytes-only diagnosis of the instruction files and MCP servers a host could load.

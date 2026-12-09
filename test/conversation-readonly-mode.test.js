@@ -3,8 +3,10 @@ import assert from "node:assert/strict";
 import { createConversationService } from "../src/global/team/service.js";
 import { createConversationOperations } from "../src/global/team/operations.js";
 import { ADAPTER_PERMISSION_MODES } from "../src/global/runtime/run-permissions.js";
+import { scoredSeats } from "./helpers/synthetic-evidence.js";
 
-const MODEL = { candidateKey: "codex::gpt-6-astra", adapterId: "codex", modelId: "gpt-6-astra", displayName: "GPT-6 Astra", accessMode: "automatic" };
+// Permission-mode tests need a non-frontier Builder under the shipped price reference.
+const MODEL = { candidateKey: "codex::gpt-6.1-sol", adapterId: "codex", modelId: "gpt-6.1-sol", displayName: "GPT-6.1 Sol", accessMode: "automatic" };
 const STRATEGY = {
   schema: "kairo.project-strategy/v1", status: "active", profileFingerprint: "fp-1", activeRoles: ["Builder"],
   projectTeam: [{
@@ -17,12 +19,12 @@ const STANDARD_TARGET = { role: "Builder", selection: "assigned", strategyFinger
 const RO_TARGET = { ...STANDARD_TARGET, mode: "read-only" };
 
 function harness({ authorize, adapterId = "codex" } = {}) {
-  const model = { ...MODEL, adapterId, candidateKey: `${adapterId}::gpt-6-astra` };
+  const model = { ...MODEL, adapterId, candidateKey: `${adapterId}::gpt-6.1-sol` };
   const strategy = { ...STRATEGY, projectTeam: [{ ...STRATEGY.projectTeam[0], model, recommendedAssignment: { ...STRATEGY.projectTeam[0].recommendedAssignment, model } }] };
   const calls = { launches: [], reserved: 0 };
   let link = null;
   const deps = {
-    resolveRoot: async () => "/repo", homeDir: "/home/test",
+    resolveRoot: async () => "/repo", homeDir: "/home/test", teamProviders: ["codex", "cursor"],
     selectExecutionProvider: () => { throw new Error("legacy router must not be used"); },
     readPlan: async () => RECORD, verifyExecution: async () => RECORD,
     createRunId: () => "run_fixed",
@@ -40,7 +42,7 @@ function harness({ authorize, adapterId = "codex" } = {}) {
   const realSnapshot = service.snapshot.bind(service);
   service.snapshot = async (args) => {
     const snap = await realSnapshot(args);
-    return { ...snap, modelIntelligence: { ...snap.modelIntelligence, eligibility: { [adapterId]: { ok: true } } } };
+    return { ...snap, modelIntelligence: { ...snap.modelIntelligence, scoredAll: scoredSeats(strategy), eligibility: { [adapterId]: { ok: true } } } };
   };
   return { service, calls, getLink: () => link };
 }
@@ -137,7 +139,7 @@ test("read-only on an adapter without containment support is refused before rese
   assert.equal(ADAPTER_PERMISSION_MODES.opencode.includes("read-only"), false, "opencode has no read-only containment");
   const { service, calls, getLink } = harness({ adapterId: "cursor" }); // real authorizeRunPermissions
   await assert.rejects(
-    () => service.executePlan({ cwd: "/repo", taskId: "t", confirmationTarget: { ...RO_TARGET, candidateKey: "cursor::gpt-6-astra" } }),
+    () => service.executePlan({ cwd: "/repo", taskId: "t", confirmationTarget: { ...RO_TARGET, candidateKey: "cursor::gpt-6.1-sol" } }),
     { code: "read_only_unsupported" }
   );
   assert.equal(calls.launches.length, 0);

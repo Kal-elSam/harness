@@ -14,7 +14,7 @@ import {
 test("bundled defaults resolve without pulling optional components", () => {
   const targets = resolveTargetComponents({});
   assert.deepEqual(targets.map((component) => component.id), DEFAULT_COMPONENT_IDS);
-  assert.deepEqual(targets.map((component) => component.dependencies), [[], []]);
+  assert.deepEqual(targets.map((component) => component.dependencies), [[]]);
 });
 
 test("resolveDependencyOrder is topological, deterministic, and deduped", () => {

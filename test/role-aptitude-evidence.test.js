@@ -355,3 +355,78 @@ test("persistent records exclude transcripts output prompts and authorization va
     assert.equal(Object.hasOwn(row, field), false);
   }
 });
+
+// T42 item 6: one explicit read contract shared by the persistent store and the planner's evidence reader.
+const goodRow = { adapterId: "codex", modelId: "gpt-test", accountKey: "default", role: "Builder", probeId: "builder.apply-fix-v1",
+  probeVersion: "1", verdict: "pass", origin: "operational", executionKind: "real-bridge", validatorId: "builder.apply-fix-v1", validatorVersion: "1" };
+
+test("readEvidenceFile reports ok, missing, unreadable, corrupt, truncated and schema failures as explicit codes", async t => {
+  const { path } = await persistentFixture(t);
+  const { dirname } = await import("node:path");
+  await mkdir(dirname(path), { recursive: true });
+  assert.equal(typeof evidence.readEvidenceFile, "function");
+  assert.deepEqual(await evidence.readEvidenceFile(path), { ok: false, code: "missing", detail: "no evidence file yet" });
+  await writeFile(path, JSON.stringify({ schemaVersion: 1, attempts: [goodRow] }));
+  const ok = await evidence.readEvidenceFile(path);
+  assert.equal(ok.ok, true);
+  assert.equal(ok.attempts.length, 1);
+  assert.equal(ok.attempts[0].probeId, "builder.apply-fix-v1");
+  const full = JSON.stringify({ schemaVersion: 1, attempts: [goodRow] });
+  for (const [code, text] of [
+    ["corrupt", "{not json"], ["corrupt", full.slice(0, Math.floor(full.length / 2))], ["corrupt", ""],
+    ["schema_mismatch", JSON.stringify({ schemaVersion: 2, attempts: [] })],
+    ["schema_mismatch", JSON.stringify({ schemaVersion: 1, attempts: "nope" })],
+    ["schema_mismatch", JSON.stringify({ schemaVersion: 1, attempts: [{ adapterId: "a" }] })],
+    ["schema_mismatch", "null"]
+  ]) {
+    await writeFile(path, text);
+    const result = await evidence.readEvidenceFile(path);
+    assert.equal(result.ok, false, text.slice(0, 30));
+    assert.equal(result.code, code, text.slice(0, 30));
+    assert.equal(typeof result.detail, "string");
+    assert.equal(result.attempts, undefined);
+  }
+  const denied = await evidence.readEvidenceFile(path, { readFile: async () => { throw Object.assign(new Error("denied"), { code: "EACCES" }); } });
+  assert.deepEqual([denied.ok, denied.code], [false, "unreadable"]);
+  const directory = await evidence.readEvidenceFile(dirname(path));
+  assert.deepEqual([directory.ok, directory.code], [false, "unreadable"]);
+});
+
+test("the planner reader and the persistent store share the contract: no failure becomes evidence and none is QUALIFIED", async t => {
+  const { path, open } = await persistentFixture(t);
+  const { dirname } = await import("node:path");
+  const { readEvidenceReader, aptitudeStateOf } = await import("../src/global/intelligence/role-aptitude-state.js");
+  const probe = { role: "Builder", probeId: "builder.apply-fix-v1", probeVersion: "1", validatorId: "builder.apply-fix-v1", validatorVersion: "1" };
+  const candidate = { adapterId: "codex", modelId: "gpt-test" };
+  const full = JSON.stringify({ schemaVersion: 1, attempts: [goodRow] });
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, full);
+  const healthy = await readEvidenceReader({ homeDir: (await persistentFixture(t)).homeDir, readFile: async () => full });
+  assert.equal(aptitudeStateOf({ candidate, role: "Builder", probe, evidence: healthy }).state, "QUALIFIED");
+  const store = await open();
+  assert.deepEqual(store.readStatus(), { ok: true, missing: false });
+  for (const text of ["{bad", full.slice(0, 40), JSON.stringify({ schemaVersion: 9, attempts: [] })]) {
+    await writeFile(path, text);
+    const reader = await readEvidenceReader({ homeDir: (await persistentFixture(t)).homeDir, readFile: async () => text });
+    assert.equal(reader.readable, false);
+    assert.deepEqual([aptitudeStateOf({ candidate, role: "Builder", probe, evidence: reader }).state,
+      aptitudeStateOf({ candidate, role: "Builder", probe, evidence: reader }).reason], ["PENDING_QUALIFICATION", "evidence_unreadable"]);
+    const broken = await open();
+    assert.equal(broken.readStatus().ok, false);
+    assert.match(broken.readStatus().code, /^(corrupt|schema_mismatch)$/);
+    assert.throws(() => broken.recordAttempt(attempt()), /evidence.*(corrupt|unreadable).*fixed or moved/i);
+    assert.equal(await readFile(path, "utf8"), text);
+  }
+  await rm(path);
+  const fresh = await open();
+  assert.deepEqual(fresh.readStatus(), { ok: true, missing: true });
+  fresh.recordAttempt(attempt());
+  await fresh.flush();
+  assert.equal((await open()).readStatus().ok, true);
+});
+
+test("the planner state module no longer carries its own evidence file parser", async () => {
+  const source = await readFile(new URL("../src/global/intelligence/role-aptitude-state.js", import.meta.url), "utf8");
+  assert.doesNotMatch(source, /JSON\.parse|schemaVersion/);
+  assert.match(source, /readEvidenceFile/);
+});

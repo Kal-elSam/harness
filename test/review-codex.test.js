@@ -8,6 +8,12 @@ import {
   runBoundedProcess, runCodexReview
 } from "../src/global/runtime/review/index.js";
 
+import { billingWorld } from "./helpers/billing-world.js";
+
+// Billing (L8): a Codex review validates its effective model (explicit, else the account catalog default) against the account catalog of
+// this world's Kairo home before the launch.
+const world = billingWorld();
+test.after(world.cleanup);
 const snap = (over = {}) => ({
   mode: "working-tree", cwd: "/repo", headSha: "abc", base: null, commit: null, fingerprint: "fp",
   totals: { fileCount: 1, changedLines: 1, diffBytes: 10 },
@@ -87,7 +93,7 @@ test("codex argv, snapshot binding, JSONL, and process faults", async () => {
 
   let captured;
   const good = await runCodexReview({
-    snapshot: snap(), model: "requested-model",
+    snapshot: snap(), model: "gpt-6.1-terra", env: world.env,
     runProcess: async (opts) => {
       captured = opts;
       return ok(jsonl([
@@ -104,19 +110,19 @@ test("codex argv, snapshot binding, JSONL, and process faults", async () => {
   });
   assert.equal(captured.cwd, "/repo");
   assert.equal(captured.args[captured.args.indexOf("-C") + 1], "/repo");
-  assert.equal(good.model, "requested-model");
+  assert.equal(good.model, "gpt-6.1-terra");
   assert.equal(good.usage.inputTokens, 4);
   await assert.rejects(() => runCodexReview({
     snapshot: snap({ cwd: null }), runProcess: async () => ok("{}")
   }), (e) => e.code === REVIEW_CODEX_ERROR_CODES.INVALID_CWD);
   await assert.rejects(() => runCodexReview({
-    snapshot: snap(),
+    snapshot: snap(), env: world.env,
     runProcess: async () => ok(jsonl([
       { type: "item.completed", item: { id: "1", type: "agent_message", text: finding("other.js") } }
     ]))
   }), (e) => e.code === REVIEW_VALIDATION_ERROR_CODES.PATH_OUT_OF_SCOPE);
   await assert.rejects(() => runCodexReview({
-    snapshot: snap(),
+    snapshot: snap(), env: world.env,
     runProcess: async () => ok(jsonl([
       { type: "item.completed", item: { id: "1", type: "agent_message", text: finding() } }
     ]), 1)

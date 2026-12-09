@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { decidePacingRewrite, pacingContext } from './register'
+import { decidePacingRewrite, pacingContext, explicitModelVerdict } from './register'
 
 // Pacing controls display and Claude effort, never delegated provider selection.
 const status = (tier: string, dead: number) => ({ tier, expectedDeadTimeMs: dead, windows: [] })
@@ -7,7 +7,7 @@ const fixtures = [
   { claude: status('CRITICAL', 40), codex: status('CRITICAL', 0), nextWriter: 'team-builder-codex', agent: 'team-builder', model: 'opus', prompt: 'build', expected: { model: 'sonnet' } },
   { claude: status('HEALTHY', 0), codex: status('CONSERVE', 5), nextWriter: 'team-builder', agent: 'team-builder-codex', model: 'opus', prompt: 'build', expected: {} },
   { claude: status('CONSERVE', 5), codex: status('WATCH', 0), nextWriter: 'team-builder-codex', agent: 'team-researcher', model: 'opus', prompt: 'research', expected: { model: 'sonnet' } },
-  { claude: status('CONSERVE', 5), codex: status('WATCH', 0), nextWriter: 'team-builder-codex', agent: 'team-builder', model: 'opus', prompt: '[no-redirect] build', expected: {} },
+  { claude: status('CONSERVE', 5), codex: status('WATCH', 0), nextWriter: 'team-builder-codex', agent: 'team-builder', model: 'opus', prompt: '[no-redirect] build', expected: { model: 'sonnet' } },
   { claude: status('CONSERVE', 5), codex: status('WATCH', 0), nextWriter: 'team-builder-codex', agent: 'team-explorer', model: 'opus', prompt: 'map', expected: { model: 'sonnet' } },
 ] as const
 for (const [i, f] of fixtures.entries()) test(`pacing effort without provider rewrite ${i}`, () => {
@@ -15,6 +15,13 @@ for (const [i, f] of fixtures.entries()) test(`pacing effort without provider re
 })
 for (const name of ['review-risk', 'review-resilience', 'review-readability', 'review-reliability', 'review-refuter', 'jd-judge-a', 'jd-judge-b', 'jd-fix-agent']) test(`gentle actor stays untouched: ${name}`, () => {
   expect(decidePacingRewrite({ subagent_type: name, model: 'opus' }, { providers: { claude: status('CRITICAL', 5), codex: status('HEALTHY', 0) }, nextWriter: 'team-builder-codex' })).toEqual({})
+})
+// The marker is ordinary text; only an exact gentle-ai actor name is exempt from pacing.
+for (const name of ['Review-Risk', 'review-risk-2', ' review-risk', 'plugin:review-risk', 'JD-JUDGE-A']) test(`near-miss actor name is not exempt from pacing: ${JSON.stringify(name)}`, () => {
+  expect(decidePacingRewrite({ subagent_type: name, model: 'opus', prompt: '[no-redirect]' }, { providers: { claude: status('CRITICAL', 5), codex: status('HEALTHY', 0) }, nextWriter: 'team-builder-codex' })).toEqual({ model: 'sonnet' })
+})
+test('a prompt that only mentions a gentle actor name is not exempt from pacing', () => {
+  expect(decidePacingRewrite({ subagent_type: 'team-builder', model: 'opus', prompt: 'ask review-risk' }, { providers: { claude: status('CRITICAL', 5), codex: status('HEALTHY', 0) }, nextWriter: 'team-builder-codex' })).toEqual({ model: 'sonnet' })
 })
 // Writer counts must not override per-launch Kairo routing.
 for (const [agent, counts, expected] of [
@@ -46,4 +53,15 @@ for (const [i, f] of writerChoiceFixtures.entries()) test(`pacing writer recomme
   expect(pacingContext(pacing)).toContain(`next writer ${f.writer}`)
   const input = { subagent_type: 'team-builder', model: 'sonnet' }
   expect(decidePacingRewrite(input, pacing)).toEqual({})
+})
+
+// An explicit model never overrides a per-task exclusion (S100), whatever pacing or quota says.
+const exclusionFixtures = [
+  { route: { provider: 'claude', targetModel: 'claude-opus-5-5', excludedProviders: ['claude'] }, model: 'opus', keep: false },
+  { route: { provider: 'codex', targetModel: 'gpt-a', excludedProviders: ['claude'] }, model: 'sonnet', keep: false },
+  { route: { provider: 'claude', targetModel: 'claude-opus-5-5', excludedProviders: ['codex'] }, model: 'opus', keep: true },
+  { route: { provider: 'claude', targetModel: 'claude-opus-5-5', excludedProviders: [] }, model: 'opus', keep: true },
+] as const
+for (const [i, f] of exclusionFixtures.entries()) test(`explicit model respects the exclusion list ${i}`, () => {
+  expect(explicitModelVerdict(f.model, { decision: 'ROUTED', ...f.route, excludedProviders: [...f.route.excludedProviders] })?.keep).toBe(f.keep)
 })

@@ -92,9 +92,10 @@ test('exhausting a provider recomputes the cap from budget-qualified models in t
   const providerCapacity = capacity();
   providerCapacity.codex.quotaWindows[0] = window('5h', 0, now + HOUR, 5 * HOUR);
   const plan = build({ providerCapacity, names: roles,
-    models: [row('codex', 'one'), row('claude', 'two', 88), row('claude', 'three', 86)] }).phasePlan;
+    models: [row('codex', 'one'), row('claude', 'two', 88), row('claude', 'three', 86), row('claude', 'four', 84)] }).phasePlan;
   const phase = plan.phases[0];
-  const cap = Math.ceil(roles.length / 2);
+  // L126: two budgeted models can seat only four of six roles under the hard cap, so the fixture has three budgeted models.
+  const cap = Math.min(2, Math.ceil(roles.length / 3));
   for (const entry of phase.team) {
     assert.equal(entry.selection?.modelRoleCap ?? 2, cap,
       'phase denominator must exclude models without budget');
@@ -104,7 +105,7 @@ test('exhausting a provider recomputes the cap from budget-qualified models in t
     out[entry.model.modelId] = (out[entry.model.modelId] ?? 0) + 1;
     return out;
   }, {});
-  assert.deepEqual(Object.values(counts).sort(), [3, 3]);
+  assert.deepEqual(Object.values(counts).sort(), [2, 2, 2]);
 });
 
 test('phase provider load honors the bottleneck headroom in both quota windows', () => {
@@ -275,12 +276,13 @@ function elevenRoleCatalog() {
     [role, { ...ROLE_REGISTRY.Explorer, defaultTeam: false }])) } };
 }
 
-test('phase 2: eleven roles across four budgeted models have cap three', () => {
+// L126: four budgeted models can seat eight of eleven roles under the hard cap of two, so the fixture has six budgeted models.
+test('phase 2: eleven roles across six budgeted models have cap two', () => {
   const { names, roleCatalog } = elevenRoleCatalog();
   const providerCapacity = capacity();
   providerCapacity.codex.quotaWindows[0] = window('5h', 0, now + HOUR, 5 * HOUR);
   const plan = build({ names, roleCatalog, providerCapacity, models: ['unavailable-a', 'unavailable-b', 'unavailable-c'].map(id => row('codex', id)).concat([
-    ...['sonnet', 'opus', 'haiku', 'other'].map(id => row('claude', id))]) }).phasePlan;
+    ...['sonnet', 'opus', 'haiku', 'other', 'fifth', 'sixth'].map(id => row('claude', id))]) }).phasePlan;
   const team = plan.phases[0].team;
   assert.equal(team.length, 11);
   assert.ok(team.every(entry => entry.model?.adapterId === 'claude'));
@@ -288,8 +290,8 @@ test('phase 2: eleven roles across four budgeted models have cap three', () => {
     out[entry.model.modelId] = (out[entry.model.modelId] ?? 0) + 1;
     return out;
   }, {});
-  assert.ok(team.every(entry => entry.selection.modelRoleCap === 3));
-  assert.ok(Object.values(counts).every(count => count <= 3), JSON.stringify(counts));
+  assert.ok(team.every(entry => (entry.selection.modelRoleCap ?? 2) === 2));
+  assert.ok(Object.values(counts).every(count => count <= 2), JSON.stringify(counts));
 });
 
 test('phase 6: provider share filtering cannot hide a qualified model with cap room', () => {

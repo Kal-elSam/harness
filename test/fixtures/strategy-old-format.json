@@ -23,7 +23,7 @@
     },
     {
       "role": "Builder",
-      "model": { "adapterId": "claude", "modelId": "claude-model", "displayName": "Claude Model", "accessMode": "automatic" },
+      "model": { "adapterId": "claude", "modelId": "claude-sonnet-5-5", "displayName": "Claude Sonnet 5.5", "accessMode": "automatic" },
       "fallback": null, "decisionEvidence": null, "reason": "Best fit",
       "assignmentState": "ready", "assignmentSource": "recommended", "recommendedAssignment": null, "overrideEvidence": null
     }

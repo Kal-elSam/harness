@@ -1,5 +1,6 @@
 // Additive hierarchy and presentation for the public routes command.
 import { ROLE_REGISTRY } from '../intelligence/role-registry.js';
+import { resolveOrchestratorWrites } from './orchestrator-writes.js';
 
 export const sessionOrchestrator = () => ({ role: 'Master Orchestrator', model: 'session model', permission: 'read-only' });
 
@@ -40,16 +41,18 @@ export function renderTeamRoutesTree(plan) {
 
 export async function runTeamRoutesCli(options, deps = {}) {
   const log = deps.log ?? console.log;
+  // Present in every JSON answer, also when the rest cannot be built; the resolver never throws.
+  const orchestratorWrites = await resolveOrchestratorWrites({ cwd: options.cwd, homeDir: deps.homeDir }, deps);
   try {
     const { readTeamRoutes } = await import('./routing-input-cache.js');
     const { routeRow, routesFingerprint } = await import('./team-plan.js');
     const { status, routes, orchestrator, escalation } = await readTeamRoutes({ cwd: options.cwd, homeDir: deps.homeDir }, deps);
     const rows = routes.map(route => ({ ...routeRow(route), cell: route.cell, seatKind: route.seatKind }));
-    const plan = { status, rows, fingerprint: routesFingerprint(rows), orchestrator, escalation };
+    const plan = { status, rows, fingerprint: routesFingerprint(rows), orchestrator, escalation, orchestratorWrites };
     log(options.json ? JSON.stringify(plan) : rows.length ? renderTeamRoutesTree(plan) : 'No approved team for this project.');
     return plan;
   } catch (error) {
-    const result = { ok: false, action: 'routes', code: error.code ?? 'routes_failed', error: error.message };
+    const result = { ok: false, action: 'routes', code: error.code ?? 'routes_failed', error: error.message, orchestratorWrites };
     log(options.json ? JSON.stringify(result) : error.message);
     process.exitCode = 1;
     return result;

@@ -1,4 +1,4 @@
-// Synthetic AA indices straddle the fixed capability frontier; prices do not classify roles.
+// Synthetic catalog prices straddle the provider frontier; indices do not classify priced resources.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, readFile } from 'node:fs/promises';
@@ -7,12 +7,14 @@ import { join } from 'node:path';
 import { buildAiTeam, buildEfficientTeam, cheapestQualifiedAlternative, scoreAvailableModels } from '../src/global/intelligence/model-intelligence.js';
 import { buildCompleteCandidateCatalog, buildTeamSelectionPool } from '../src/global/intelligence/model-candidate-catalog.js';
 import { providerPriceTiers } from '../src/global/intelligence/price-tier.js';
-import { isModelCompatibleWithRole, normalizeRoleDocument } from '../src/global/intelligence/role-registry.js';
+import { isModelCompatibleWithRole, normalizeRoleDocument, ROLE_REGISTRY, roleIdsOnRead } from '../src/global/intelligence/role-registry.js';
+import { EVIDENCE } from './helpers/synthetic-evidence.js';
 import { loadProjectRoleCatalog } from '../src/global/intelligence/role-catalog.js';
 import { buildProjectStrategy, qualifiedRolePool, assertCompatibleProjectTeam } from '../src/global/team/project-strategy.js';
-import { resolveProjectRoute } from '../src/global/team/project-router.js';
+import { resolveProjectRoute } from './helpers/claude-access.js';
 import { harness } from './helpers/setup-harness.js';
 import { readTeamRoute, ROUTING_INPUT_CACHE_SCHEMA } from '../src/global/team/routing-input-cache.js';
+import { confirmedIdentity } from './helpers/confirmed-identity.js';
 import { createRoleAptitudeEvidenceStore } from '../src/global/intelligence/role-aptitude-evidence.js';
 import { currentProbeForRole } from '../src/global/intelligence/role-aptitude-selection.js';
 import { structuralSnapshot } from '../src/global/team/team-recovery.js';
@@ -20,14 +22,17 @@ import { writeProjectStrategy } from '../src/global/team/project-strategy-store.
 import { runTeamCli } from '../src/global/team/team-cli.js';
 
 const eligibility = { codex: { ok: true }, claude: { ok: true } };
-const models = ['codex', 'claude'].flatMap(adapterId => [1, 4, 10].map((price, index) => ({
-  adapterId, modelId: `${adapterId}-${index}`, displayName: `${adapterId}-${index}`, accessMode: 'automatic',
-  intelligenceIndex: [40, 50, 60][index], codingIndex: 90 + index,
+const models = ['codex', 'claude'].flatMap(adapterId => [1, 4, 100].map((price, index) => ({
+  // Claude rows are included lines (billing slice 1 blocks an unrecognized Claude line); the display names are unchanged.
+  adapterId, modelId: adapterId === 'claude' ? ['claude-haiku-1-0', 'claude-opus-1-1', 'claude-sonnet-1-2'][index] : `${adapterId}-${index}`, displayName: `${adapterId}-${index}`, accessMode: 'automatic',
+  ...EVIDENCE.measured, intelligenceIndex: [40, 50, 60][index], codingIndex: 90 + index,
   gpqa: .80 + index * .03, hle: .70 + index * .03,
   priceInputPerMTok: price, priceOutputPerMTok: price
 })));
 for (let index = 0; index < 4; index++) models.push({ ...models[0], modelId: `low-reference-${index}`, intelligenceIndex: 10 + index, codingIndex: 10 + index });
-const requirements = roles => Object.fromEntries(roles.map(role => [role, { required: ['reasoning'] }]));
+// Each role states the capability requirement of its own registry definition (a custom role takes its source role's), like a real strategy; the rows carry measured evidence.
+const SOURCE_ROLE = { 'Custom Architect': 'Architect', 'Custom Security': 'Security Reviewer' };
+const requirements = roles => Object.fromEntries(roles.map(role => [role, ROLE_REGISTRY[roleIdsOnRead(SOURCE_ROLE[role] ?? role)[0]].capabilities]));
 const build = (mode, rows, roles, options = {}) => mode === 'quality'
   ? buildAiTeam(rows, eligibility, null, requirements(roles), options)
   : buildEfficientTeam(rows, eligibility, null, { roleCapabilities: requirements(roles), ...options });
@@ -75,7 +80,8 @@ test('S3 custom roles inherit Architect and Security Reviewer restrictions throu
     const pool = qualifiedRolePool({ role, models, eligibility, roleCapabilities: requirements([role]), roleCatalog });
     assert.ok(pool.pool.length);
     assert.ok(pool.pool.every(model => isModelCompatibleWithRole(model, role, null, roleCatalog.registry)));
-    const result = route(role, [{ role, model: models[0] }], { roleCatalog, pool: models });
+    // The custom role carries the capability requirement a real strategy gives it (03B: the scorer needs a role definition to qualify a seat).
+    const result = route(role, [{ role, model: models[0] }], { roleCatalog, pool: models, roleCapabilities: requirements([role]) });
     assert.equal(result.decision, 'ROUTED');
     assert.equal(isModelCompatibleWithRole(result.model, role, models, roleCatalog.registry), true);
   }
@@ -86,7 +92,13 @@ test('S5 incompatible cross-provider review fails with a typed reason; admission
   const rows = models.map(model => model.adapterId === 'claude'
     ? { ...model, evidenceStatus: 'unscored', intelligenceIndex: null, codingIndex: null } : model);
   const profile = { fingerprint: 't2', roleRequirements: ['Backend Builder', 'Security Reviewer'].map(role => ({ role, capabilities: ['reasoning'] })) };
-  assert.throws(() => buildProjectStrategy(profile, { scoredAll: rows, eligibility }, { model: models[0] }),
+  // CHANGED 2026-12-08 (one effective independence policy). Old pin: with the other provider unusable for the role, formation threw reviewer_independence
+  // for the Security Reviewer even though the selector had already seated a different model of the Builder's provider labelled alternative (the
+  // approval gate refused what the selector seated). New contract: that seat is formed and approvable, labelled alternative; the cross-provider
+  // refusal with its typed reason stays for the explicit security-critical requirement (assessment level 5), where acceptance stays pending.
+  const formed = buildProjectStrategy(profile, { scoredAll: rows, eligibility }, { model: models[0] });
+  assert.equal(formed.projectTeam.find(entry => entry.role === 'Security Reviewer')?.independence?.level, 'alternative');
+  assert.throws(() => buildProjectStrategy({ ...profile, demandAssessment: { categories: { actionsAndSecurity: { level: 5 } } } }, { scoredAll: rows, eligibility }, { model: models[0] }),
     error => error.code === 'reviewer_independence' && /Security Reviewer.*different provider/i.test(error.message));
   const team = [
     { role: 'Backend Builder', model: models[0] }, { role: 'Frontend Builder', model: models[3] },
@@ -318,7 +330,7 @@ test('S15 a validated local role probe qualifies an AA-unmatched model in the sh
   const probe = currentProbeForRole('Explorer');
   store.recordAttempt({ adapterId: 'codex', modelId: 'local', accountKey: 'default', role: 'Explorer',
     probeId: probe.probeId, probeVersion: probe.probeVersion, validatorId: probe.validatorId,
-    validatorVersion: probe.validatorVersion, verdict: 'pass', origin: 'operational', executionKind: 'real-bridge' });
+    validatorVersion: probe.validatorVersion, verdict: 'pass', origin: 'operational', executionKind: 'real-bridge', identity: confirmedIdentity({ adapterId: 'codex', modelId: 'local', probe }) });
   const options = { role: 'Explorer', models: [model], eligibility, roleCapabilities: requirements(['Explorer']) };
   assert.deepEqual(qualifiedRolePool(options).pool, []);
   assert.equal(qualifiedRolePool({ ...options, ownedEvidenceStore: store }).pool[0]?.modelId, 'local');
@@ -328,7 +340,8 @@ test('S15 a validated local role probe qualifies an AA-unmatched model in the sh
 const localModel = { adapterId: 'codex', modelId: 'local', accessMode: 'automatic', utility: 1, evidenceStatus: 'unscored', intelligenceIndex: null };
 const probeAttempt = account => { const probe = currentProbeForRole('Explorer');
   return { adapterId: 'codex', modelId: 'local', accountKey: account, role: 'Explorer', probeId: probe.probeId, probeVersion: probe.probeVersion,
-    validatorId: probe.validatorId, validatorVersion: probe.validatorVersion, verdict: 'pass', origin: 'operational', executionKind: 'real-bridge' }; };
+    validatorId: probe.validatorId, validatorVersion: probe.validatorVersion, verdict: 'pass', origin: 'operational', executionKind: 'real-bridge',
+    identity: confirmedIdentity({ adapterId: 'codex', modelId: 'local', probe }) }; };
 const embedded = (shape, account) => { const { adapterId, modelId, executionKind, role, ...rest } = probeAttempt(account);
   return shape === 'baseline' ? { ...rest, cost: null, durationMs: null } : { ...rest, adapterId, modelId, executionKind, cost: null, durationMs: null }; };
 const persistEvidence = async (home, attempt) => {
@@ -378,14 +391,18 @@ const cachedExplorer = async (h, strategy, now, account, extraDeps = {}) => {
     now: () => now, readUsageSamples: async () => [], readManualPicks: async () => ({}), ownedEvidenceAccountKey: account, ...extraDeps,
     snapshot: { projectRoot: h.root, strategy, cache, teamProviders: ['codex', 'claude'], records: [], launches: [] } });
 };
-test('S15 a legacy-shaped embedded approval with an empty store and the default account still routes (baseline acceptance)', async () => {
+// Historical policy change (see legacy-evidence-policy.test.js): the shape persisted before executionKind and identity existed proves neither the real
+// bridge nor the served model, so it is conserved on the seat but no longer certifies it. The approved strategy itself is not rewritten.
+test('S15 a legacy-shaped embedded approval with an empty store is conserved but no longer certifies the seat or routes it', async () => {
   const h = await harness(); const now = Date.now();
   const strategy = legacyStrategy(new Date(now).toISOString());
-  assert.equal((await cachedExplorer(h, strategy, now, 'default')).decision, 'ROUTED');
+  const before = JSON.stringify(strategy);
+  assert.equal((await cachedExplorer(h, strategy, now, 'default')).decision, 'WAIT_FOR_PROJECT_TEAM');
   const { createConversationService } = await import('../src/global/team/service.js');
   const service = createConversationService({ homeDir: '/unused', resolveRoot: async () => '/repo', readProjectStrategy: async () => strategy, listRunRecords: async () => [] });
   service.snapshot = async () => ({ modelIntelligence: { eligibility, scoredAll: [localModel], providerCapacity: {} } });
-  assert.equal((await service.routeProjectExecution('Explorer', '/repo')).decision, 'ROUTED');
+  assert.equal((await service.routeProjectExecution('Explorer', '/repo')).decision, 'WAIT_FOR_PROJECT_TEAM');
+  assert.equal(JSON.stringify(strategy), before, 'the approved strategy is untouched');
 });
 test('S15 legacy-shaped embedded evidence stays rejected when forged synthetic or bound to another account', async () => {
   for (const patch of [{ origin: 'synthetic' }, { accountKey: 'other-account' }, { verdict: 'fail' }]) {
@@ -409,7 +426,8 @@ test('S15 cached routing cannot resurrect a below-floor price peer', async () =>
   const now = Date.now();
   const strategy = { ...active([{ role: 'Builder', model: models[2] }]), approvedAt: new Date(now).toISOString(),
     roleCapabilities: requirements(['Builder']) };
-  const weak = { ...models[0], gpqa: null, hle: null, intelligenceIndex: 30, codingIndex: 30 };
+  // The below-floor peer carries none of the measured values the other rows have (it is the row this test is about).
+  const weak = { ...models[0], ...Object.fromEntries(Object.keys(EVIDENCE.measured).map(key => [key, null])), gpqa: null, hle: null, intelligenceIndex: 30, codingIndex: 30 };
   const cache = { schema: ROUTING_INPUT_CACHE_SCHEMA, generatedAt: now, approvedAt: strategy.approvedAt,
     models: [weak, models[2]], roles: { Builder: { pool: [] } }, eligibility,
     modelEntitlement: {}, providerCapacity: {} };
@@ -489,7 +507,11 @@ test('S5 single-provider routing permits same-provider review', () => {
 });
 
 
-test('S5 two configured providers still require independence when one has no catalog models', () => {
+// CHANGED 2026-12-08 (one effective independence policy). Old pin: with two providers configured and the second one without catalog models, approval
+// (reviewer_independence) and the route (WAIT_FOR_PROJECT_TEAM) refused a same-provider Reviewer even though the selector, below, seats a different
+// model of the Builder's provider labelled alternative. New contract: the refusal stays for a seat that carries no selector label (this hand-written
+// team, an old stored team, a manual assignment); the seat the selector labelled is approved and routed (next test, same-provider-gates.test.js).
+test('S5 two configured providers still require independence for an unlabelled same-provider seat when one has no catalog models', () => {
   const rows = models.filter(model => model.adapterId === 'codex');
   const team = [{ role: 'Backend Builder', model: rows[0] }, { role: 'Reviewer', model: rows[2] }];
   assert.throws(() => assertCompatibleProjectTeam(active(team), rows, null, null, 'default', ['codex', 'claude']), error => error.code === 'reviewer_independence');
@@ -497,10 +519,47 @@ test('S5 two configured providers still require independence when one has no cat
   assert.equal(result.decision, 'WAIT_FOR_PROJECT_TEAM');
   assert.equal(result.model, null);
   for (const mode of ['quality', 'efficient']) {
-    assert.equal(build(mode, rows, ['Backend Builder', 'Reviewer'], { teamProviders: ['codex', 'claude'] }).find(entry => entry.role === 'Reviewer')?.failureCode, 'reviewer_independence');
+    // Owner decision 2026-12-07 (independence ladder): the team builder seats a different model of the Builder's provider, labelled
+    // alternative independence and never the Builder's own model (the approval and routing gates above are unchanged).
+    const built = build(mode, rows, ['Backend Builder', 'Reviewer'], { teamProviders: ['codex', 'claude'] });
+    const reviewer = built.find(entry => entry.role === 'Reviewer');
+    const builder = built.find(entry => entry.role === 'Backend Builder');
+    assert.equal(reviewer.primary.adapterId, builder.primary.adapterId);
+    assert.notEqual(reviewer.primary.modelId, builder.primary.modelId);
+    assert.match(reviewer.reason, /Independence level: alternative/);
   }
 });
 
+
+test('S5 two configured providers, the second with no catalog models: the selector\'s alternative seat is approved by the service and routed live and cached, labelled alternative', async () => {
+  const rows = models.filter(model => model.adapterId === 'codex');
+  const profile = { fingerprint: 'alt-seat', roleRequirements: ['Backend Builder', 'Reviewer'].map(role => ({ role, capabilities: ['reasoning'] })) };
+  const formed = buildProjectStrategy(profile, { scoredAll: rows, eligibility, teamProviders: ['codex', 'claude'] }, { model: rows[0] });
+  const reviewer = formed.projectTeam.find(entry => entry.role === 'Reviewer');
+  assert.equal(reviewer.independence.level, 'alternative');
+  assert.notEqual(reviewer.model.modelId, formed.projectTeam.find(entry => entry.role === 'Backend Builder').model.modelId);
+  const strategy = { ...formed, status: 'suggested' };
+  const h = await harness({ strategy, serviceDeps: { teamProviders: ['codex', 'claude'], env: {} } });
+  console.log(`scratch: ${h.root}\nscratch: ${h.home}`);
+  Object.assign(h.modelIntelligence, { scoredAll: rows, manualSelectionScoredPool: rows, eligibility });
+  const approval = await h.service.approveProjectStrategy({ cwd: h.root });
+  assert.equal(approval.ok, true, JSON.stringify(approval));
+  h.store.strategy = { ...strategy, status: 'active', approvedAt: new Date().toISOString() };
+  const live = await h.service.routeProjectExecution('Reviewer', h.root);
+  assert.equal(live.decision, 'ROUTED', JSON.stringify(live));
+  assert.equal(live.model.modelId, reviewer.model.modelId);
+  assert.equal(live.reviewIndependence?.level, 'alternative');
+  const now = Date.now();
+  const cache = { schema: ROUTING_INPUT_CACHE_SCHEMA, generatedAt: now, approvedAt: h.store.strategy.approvedAt,
+    models: rows, roles: { Reviewer: { pool: rows } }, eligibility, modelEntitlement: {}, providerCapacity: {} };
+  const cached = await readTeamRoute({ role: 'Reviewer', homeDir: h.home, cwd: h.root, activeHost: 'codex' }, {
+    now: () => now, readUsageSamples: async () => [], readManualPicks: async () => ({}),
+    snapshot: { projectRoot: h.root, strategy: h.store.strategy, cache, teamProviders: ['codex', 'claude'], records: [], launches: [] }
+  });
+  assert.equal(cached.decision, 'ROUTED', JSON.stringify(cached));
+  assert.equal(cached.model.modelId, reviewer.model.modelId);
+  assert.equal(cached.reviewIndependence?.level, 'alternative');
+});
 
 for (const teamProviders of [['codex'], ['codex', 'claude']]) {
   test(`S5 service and cached routing honor configured providers: ${teamProviders.join(',')}`, async () => {

@@ -5,6 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ROLE_REGISTRY } from '../intelligence/role-registry.js';
 import { GENTLE_WORKFLOW_ROLES, WORK_ROLE_ALIASES, kairoAgentName } from '../intelligence/role-catalog.js';
 import { planCodexPacing } from './codex-pacing-config.js';
+import { resolveHomeDir } from '../paths.js';
 
 const marker = 'Kairo team write guard (managed)';
 const quote = value => process.platform === 'win32' ? `"${value.replaceAll('"', '\\"')}"` : `'${value.replaceAll("'", "'\\''")}'`;
@@ -12,15 +13,26 @@ const owned = group => group?.hooks?.length === 1 && group.hooks[0].statusMessag
   && /[/\\]codex-guard-hook\.js['"]?$/.test(group.hooks[0].command ?? '');
 
 // Merge with pacing before applying: both registrations share one hooks.json snapshot.
-export function planCodexGuard(context, remove = false) {
+// The pacing plan and the guard registration are separate (Runtime Convergence S3): a pacing or route sync never
+// activates the guard incidentally. Without `activate`, an already registered guard is kept in its position and only
+// repointed to this runtime; an absent guard stays absent. `activate: true` is the explicit, separate registration.
+// The guard's authorization policy (guardToolCall and the core team guard) is unchanged.
+export function planCodexGuard(context, remove = false, { activate = false } = {}) {
   const plan = planCodexPacing(context, remove);
   const document = JSON.parse(plan.next || '{}');
   const groups = document.hooks?.PreToolUse ?? [];
   if (!Array.isArray(groups)) throw new Error('Codex hooks.json PreToolUse must be an array.');
-  const others = groups.filter(group => !owned(group));
   const packageRoot = context.packageRoot ?? fileURLToPath(new URL('../../../', import.meta.url));
   const handler = { type: 'command', command: `${quote(process.execPath)} ${quote(join(packageRoot, 'src/global/hosts/codex-guard-hook.js'))}`, timeout: 10, statusMessage: marker };
-  const nextGroups = remove ? others : [...others, { hooks: [handler] }];
+  const others = groups.filter(group => !owned(group));
+  const registered = others.length !== groups.length;
+  let nextGroups;
+  if (remove) nextGroups = others;
+  else if (registered) {
+    // Keep the first owned entry in place (repointed), drop duplicates.
+    let kept = false;
+    nextGroups = groups.flatMap(group => !owned(group) ? [group] : kept ? [] : (kept = true, [{ hooks: [handler] }]));
+  } else nextGroups = activate ? [...others, { hooks: [handler] }] : groups;
   if (JSON.stringify(groups) === JSON.stringify(nextGroups)) return plan;
   document.hooks ??= {};
   if (!nextGroups.length) delete document.hooks.PreToolUse;
@@ -61,9 +73,41 @@ export function guardToolCall({ host, role, tool, input }, { nodePath = process.
   return { allow: false, reason: 'Kairo team guard unavailable or invalid response' };
 }
 
-export function runCodexGuardHook(input) {
+/**
+ * Stage 02 Unit 6: a native Codex agent (spawn_agent) under the same launch authority as kairo team exec. The requested model of a native
+ * Codex agent is not knowable at launch (the Codex host capabilities report the launch hook and the per-launch model as unverified), so while
+ * the authority is active for the project the native agent is declined with that reason and the governed external adapter (kairo team exec)
+ * is named instead; a spawn without a role is declined too. Unchanged while the authority is not activated. Null when it admits.
+ */
+let launchGate = null;
+/**
+ * Load the launch gate. It is a dynamic import on purpose: adapters/codex.js imports this file, and a static import of the gate would close an
+ * import cycle through the adapters registry. The hook entry point awaits it before deciding; an in-process caller that never loads it keeps
+ * the core write guard only (no such production caller exists).
+ */
+export async function loadLaunchGate() {
+  launchGate ??= await import('../team/launch-gate.js');
+  return launchGate;
+}
+
+function nativeSpawnDecision(input, deps) {
+  const tool = typeof input?.tool_name === 'string' ? input.tool_name.replace(/^(?:functions\.|tools\.)/, '') : '';
+  if (tool !== 'spawn_agent') return null;
+  // The hook entry point could not load the gate: a native launch it cannot check is refused (fail closed).
+  if (deps.gateUnavailable === true) return { allow: false, reason: 'Native spawn_agent refused: the Kairo launch gate could not be loaded, so the launch authority cannot be checked.' };
+  const nativeLaunchVerdictSync = deps.nativeLaunchVerdictSync ?? launchGate?.nativeLaunchVerdictSync;
+  if (!nativeLaunchVerdictSync) return null;
+  const args = input.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {};
+  const named = [args.agent_type, args.agent, args.subagent_type].find(value => typeof value === 'string' && value.trim());
+  let homeDir = deps.homeDir;
+  try { homeDir ??= resolveHomeDir(deps.env ?? process.env); } catch { homeDir = null; }
+  const verdict = nativeLaunchVerdictSync({ host: 'codex', provider: 'codex', role: named ? guardRole(named.trim()) : undefined, homeDir, cwd: input.cwd ?? deps.cwd });
+  return verdict.allowed ? null : { allow: false, reason: verdict.reason };
+}
+
+export function runCodexGuardHook(input, deps = {}) {
   const decision = input?.hook_event_name === 'PreToolUse'
-    ? guardToolCall({ host: 'codex', role: guardRole(input.agent_type), tool: input.tool_name, input: input.tool_input })
+    ? nativeSpawnDecision(input, deps) ?? guardToolCall({ host: 'codex', role: guardRole(input.agent_type), tool: input.tool_name, input: input.tool_input })
     : { allow: false, reason: 'Invalid Codex PreToolUse input' };
   // Codex 0.166.0 embedded pre-tool-use.command.output schema: do not approve
   // allowed calls, since that would bypass the host's ordinary permission checks.
@@ -73,5 +117,9 @@ export function runCodexGuardHook(input) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   let input;
   try { input = JSON.parse(readFileSync(0, 'utf8')); } catch { /* Invalid input denies below. */ }
-  console.log(JSON.stringify(runCodexGuardHook(input)));
+  // Only a native spawn needs the gate, so every other tool call loads nothing more. No top-level await: the gate's import graph reaches this
+  // entry module again (adapters/codex.js), so the gate is loaded after this module finished evaluating, then the decision is printed.
+  const spawn = typeof input?.tool_name === 'string' && input.tool_name.replace(/^(?:functions\.|tools\.)/, '') === 'spawn_agent';
+  (spawn ? loadLaunchGate().then(() => false, () => true) : Promise.resolve(false))
+    .then(gateUnavailable => { console.log(JSON.stringify(runCodexGuardHook(input, { gateUnavailable }))); });
 }

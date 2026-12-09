@@ -1,9 +1,10 @@
 import { spawnSync } from "node:child_process";
+import { createProviderSpawnSync } from "./provider-env.js";
 import { randomBytes } from "node:crypto";
-import { realpathSync } from "node:fs";
 import { lstat, mkdtemp, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, relative } from "node:path";
+import { canonicalDirectory } from "./execution-adapters/codex-trust.js";
 
 const TIMEOUT_MS = 15_000;
 const receipts = new WeakMap();
@@ -31,8 +32,12 @@ function tomlPath(path) {
   return JSON.stringify(path);
 }
 
-/** The single profile builder shared by exec and the no-model sandbox canary. */
-export function buildCodexWriteProfile(cwd, { realpathSync: rp = realpathSync } = {}) {
+/**
+ * The single profile builder shared by exec and the no-model sandbox canary. The root is the same canonical directory the Codex
+ * trust identity uses (the directory a chdir reaches: links first, no lexical normalization); a cwd that cannot be resolved that
+ * way is refused. Only tests inject another resolver.
+ */
+export function buildCodexWriteProfile(cwd, { realpathSync: rp = canonicalDirectory } = {}) {
   let root;
   try { root = rp(cwd); } catch { refuse("cwd cannot be canonicalized"); }
   const key = tomlPath(root);
@@ -67,11 +72,14 @@ export function consumeCodexWriteEvidence(evidence, cwd) {
 export async function verifyCodexWriteSandbox({ cwd, ...deps } = {}) {
   if ((deps.platform ?? process.platform) !== "darwin") refuse("requires macOS codex sandbox");
   const profile = buildCodexWriteProfile(cwd, deps);
-  const rp = deps.realpathSync ?? realpathSync;
+  const rp = deps.realpathSync ?? canonicalDirectory;
   const remove = deps.rm ?? rm;
   const hasFile = deps.exists ?? exists;
-  const run = deps.run ?? ((command, args, options) => spawnSync(command, args, {
-    ...options, encoding: "utf8", maxBuffer: 64 * 1024
+  // The canary starts `codex sandbox` through the canonical provider environment policy (allowlist, then assertion): no billing
+  // variable reaches it, and no variable the canary does not need is inherited. deps.env and deps.spawnImpl are test seams.
+  const launch = createProviderSpawnSync({ provider: "codex", kind: "sandbox", spawnImpl: deps.spawnImpl ?? spawnSync });
+  const run = deps.run ?? ((command, args, options) => launch(command, args, {
+    ...options, env: deps.env ?? process.env, encoding: "utf8", maxBuffer: 64 * 1024
   }));
   const deadline = Date.now() + TIMEOUT_MS;
   // User config can only add grants to the canary, never to exec (which ignores it).

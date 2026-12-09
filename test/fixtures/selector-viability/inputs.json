@@ -1,0 +1,5671 @@
+{
+  "baseCommit": "10b64c801fcbf13b0209f307ea217639d8d36222",
+  "captureDate": "2026-11-13",
+  "now": "2026-11-13T21:52:00.000Z",
+  "fieldsKept": {
+    "models": [
+      "accessMode",
+      "adapterId",
+      "agenticIndex",
+      "candidateKey",
+      "codingIndex",
+      "costPerTask",
+      "costPerTaskVariant",
+      "costStatus",
+      "displayName",
+      "endToEndSeconds",
+      "entitlement",
+      "evidenceStatus",
+      "generation",
+      "gpqa",
+      "hle",
+      "ifBench",
+      "intelligenceIndex",
+      "lifecycle",
+      "lineageKey",
+      "liveCodeBench",
+      "mathIndex",
+      "mmluPro",
+      "modelId",
+      "modelName",
+      "name",
+      "outputTokensPerSecond",
+      "priceInputPerMTok",
+      "priceOutputPerMTok",
+      "resourceCost",
+      "sciCode",
+      "slug",
+      "tau2",
+      "tauBanking",
+      "terminalBenchHard",
+      "terminalBenchV2",
+      "terminalBenchV4"
+    ],
+    "eligibility": [
+      "ok",
+      "reason",
+      "installed"
+    ],
+    "registry": [
+      "adapterId",
+      "modelId",
+      "displayName",
+      "evidence"
+    ],
+    "evidence": [
+      "metric",
+      "value",
+      "source",
+      "benchmarkVersion",
+      "modelConfig",
+      "date",
+      "verified",
+      "vendorReported",
+      "scale"
+    ]
+  },
+  "models": [
+    {
+      "adapterId": "codex",
+      "modelId": "gpt-6.1-sol",
+      "slug": "gpt-6-1-sol",
+      "costStatus": "known",
+      "resourceCost": null,
+      "intelligenceIndex": 54.6,
+      "codingIndex": null,
+      "mathIndex": null,
+      "priceInputPerMTok": 2,
+      "priceOutputPerMTok": 10,
+      "costPerTask": 1.2721,
+      "costPerTaskVariant": "gpt-6-1-sol",
+      "agenticIndex": null,
+      "outputTokensPerSecond": 61.842,
+      "endToEndSeconds": 342.77,
+      "gpqa": null,
+      "hle": 0.529,
+      "sciCode": 0.542,
+      "mmluPro": null,
+      "liveCodeBench": null,
+      "ifBench": null,
+      "terminalBenchHard": null,
+      "terminalBenchV2": null,
+      "terminalBenchV4": 0.560606060606061,
+      "tau2": null,
+      "tauBanking": null,
+      "candidateKey": "codex::gpt-6.1-sol",
+      "accessMode": "automatic",
+      "entitlement": "not_applicable",
+      "evidenceStatus": "scored",
+      "lineageKey": "gpt-sol",
+      "generation": 6.1,
+      "lifecycle": "current",
+      "displayName": "gpt-6.1-sol",
+      "name": "gpt-6.1-sol",
+      "modelName": "gpt-6.1-sol"
+    },
+    {
+      "adapterId": "codex",
+      "modelId": "gpt-6-astra",
+      "slug": "gpt-6-astra",
+      "costStatus": "known",
+      "resourceCost": null,
+      "intelligenceIndex": 56.9,
+      "codingIndex": null,
+      "mathIndex": null,
+      "priceInputPerMTok": 10,
+      "priceOutputPerMTok": 50,
+      "costPerTask": 6.2447,
+      "costPerTaskVariant": "gpt-6-astra",
+      "agenticIndex": null,
+      "outputTokensPerSecond": 51.293,
+      "endToEndSeconds": 357.12,
+      "gpqa": 0.961,
+      "hle": 0.547,
+      "sciCode": 0.565,
+      "mmluPro": null,
+      "liveCodeBench": null,
+      "ifBench": null,
+      "terminalBenchHard": null,
+      "terminalBenchV2": 0.883895131086142,
+      "terminalBenchV4": 0.590909090909091,
+      "tau2": null,
+      "tauBanking": 0.414432989690722,
+      "candidateKey": "codex::gpt-6-astra",
+      "accessMode": "automatic",
+      "entitlement": "not_applicable",
+      "evidenceStatus": "scored",
+      "lineageKey": "gpt-astra",
+      "generation": 6,
+      "lifecycle": "current",
+      "displayName": "gpt-6-astra",
+      "name": "gpt-6-astra",
+      "modelName": "gpt-6-astra"
+    },
+    {
+      "adapterId": "codex",
+      "modelId": "gpt-6.1-terra",
+      "slug": "gpt-6-1-terra",
+      "costStatus": "known",
+      "resourceCost": null,
+      "intelligenceIndex": 51.3,
+      "codingIndex": null,
+      "mathIndex": null,
+      "priceInputPerMTok": 1,
+      "priceOutputPerMTok": 5,
+      "costPerTask": 0.9611,
+      "costPerTaskVariant": "gpt-6-1-terra",
+      "agenticIndex": null,
+      "outputTokensPerSecond": 108.106,
+      "endToEndSeconds": 322.15,
+      "gpqa": null,
+      "hle": 0.462,
+      "sciCode": 0.551,
+      "mmluPro": null,
+      "liveCodeBench": null,
+      "ifBench": null,
+      "terminalBenchHard": null,
+      "terminalBenchV2": null,
+      "terminalBenchV4": 0.555555555555556,
+      "tau2": null,
+      "tauBanking": null,
+      "candidateKey": "codex::gpt-6.1-terra",
+      "accessMode": "automatic",
+      "entitlement": "not_applicable",
+      "evidenceStatus": "scored",
+      "lineageKey": "gpt-terra",
+      "generation": 6.1,
+      "lifecycle": "current",
+      "displayName": "gpt-6.1-terra",
+      "name": "gpt-6.1-terra",
+      "modelName": "gpt-6.1-terra"
+    },
+    {
+      "adapterId": "codex",
+      "modelId": "gpt-6-luna",
+      "slug": "gpt-6-luna",
+      "costStatus": "known",
+      "resourceCost": null,
+      "intelligenceIndex": 27.9,
+      "codingIndex": null,
+      "mathIndex": null,
+      "priceInputPerMTok": 0.1,
+      "priceOutputPerMTok": 0.5,
+      "costPerTask": 0.152,
+      "costPerTaskVariant": "gpt-6-luna",
+      "agenticIndex": null,
+      "outputTokensPerSecond": 125.752,
+      "endToEndSeconds": 133.35,
+      "gpqa": null,
+      "hle": 0.385,
+      "sciCode": 0.546,
+      "mmluPro": null,
+      "liveCodeBench": null,
+      "ifBench": null,
+      "terminalBenchHard": null,
+      "terminalBenchV2": null,
+      "terminalBenchV4": 0.126262626262626,
+      "tau2": null,
+      "tauBanking": null,
+      "candidateKey": "codex::gpt-6-luna",
+      "accessMode": "automatic",
+      "entitlement": "not_applicable",
+      "evidenceStatus": "scored",
+      "lineageKey": "gpt-luna",
+      "generation": 6,
+      "lifecycle": "current",
+      "displayName": "gpt-6-luna",
+      "name": "gpt-6-luna",
+      "modelName": "gpt-6-luna"
+    },
+    {
+      "adapterId": "claude",
+      "modelId": "claude-opus-5-5",
+      "slug": "claude-opus-5-5",
+      "costStatus": "known",
+      "resourceCost": null,
+      "intelligenceIndex": 59.1,
+      "codingIndex": null,
+      "mathIndex": null,
+      "priceInputPerMTok": 4,
+      "priceOutputPerMTok": 20,
+      "costPerTask": 10.0364,
+      "costPerTaskVariant": "claude-opus-5-5",
+      "agenticIndex": null,
+      "outputTokensPerSecond": 96.162,
+      "endToEndSeconds": 650.22,
+      "gpqa": null,
+      "hle": 0.614,
+      "sciCode": 0.669,
+      "mmluPro": null,
+      "liveCodeBench": null,
+      "ifBench": null,
+      "terminalBenchHard": null,
+      "terminalBenchV2": null,
+      "terminalBenchV4": 0.595959595959596,
+      "tau2": null,
+      "tauBanking": null,
+      "candidateKey": "claude::claude-opus-5-5",
+      "accessMode": "automatic",
+      "entitlement": "allowed",
+      "evidenceStatus": "scored",
+      "lineageKey": "claude-opus",
+      "generation": 5.5,
+      "lifecycle": "current",
+      "displayName": "claude-opus-5-5",
+      "name": "claude-opus-5-5",
+      "modelName": "claude-opus-5-5"
+    },
+    {
+      "adapterId": "claude",
+      "modelId": "claude-sonnet-5-5",
+      "slug": "claude-sonnet-5-5",
+      "costStatus": "known",
+      "resourceCost": null,
+      "intelligenceIndex": 54.5,
+      "codingIndex": null,
+      "mathIndex": null,
+      "priceInputPerMTok": 2,
+      "priceOutputPerMTok": 10,
+      "costPerTask": 10.0206,
+      "costPerTaskVariant": "claude-sonnet-5-5",
+      "agenticIndex": null,
+      "outputTokensPerSecond": 133.778,
+      "endToEndSeconds": 442.86,
+      "gpqa": null,
+      "hle": 0.55,
+      "sciCode": 0.61,
+      "mmluPro": null,
+      "liveCodeBench": null,
+      "ifBench": null,
+      "terminalBenchHard": null,
+      "terminalBenchV2": null,
+      "terminalBenchV4": 0.636363636363636,
+      "tau2": null,
+      "tauBanking": null,
+      "candidateKey": "claude::claude-sonnet-5-5",
+      "accessMode": "automatic",
+      "entitlement": "allowed",
+      "evidenceStatus": "scored",
+      "lineageKey": "claude-sonnet",
+      "generation": 5.5,
+      "lifecycle": "current",
+      "displayName": "claude-sonnet-5-5",
+      "name": "claude-sonnet-5-5",
+      "modelName": "claude-sonnet-5-5"
+    },
+    {
+      "adapterId": "claude",
+      "modelId": "claude-haiku-5-5",
+      "slug": "claude-haiku-5-5",
+      "costStatus": "known",
+      "resourceCost": null,
+      "intelligenceIndex": 36.5,
+      "codingIndex": null,
+      "mathIndex": null,
+      "priceInputPerMTok": 0.1,
+      "priceOutputPerMTok": 0.5,
+      "costPerTask": 0.411,
+      "costPerTaskVariant": "claude-haiku-5-5",
+      "agenticIndex": null,
+      "outputTokensPerSecond": 236.322,
+      "endToEndSeconds": 285.39,
+      "gpqa": null,
+      "hle": 0.444,
+      "sciCode": 0.55,
+      "mmluPro": null,
+      "liveCodeBench": null,
+      "ifBench": null,
+      "terminalBenchHard": null,
+      "terminalBenchV2": null,
+      "terminalBenchV4": 0.328282828282828,
+      "tau2": null,
+      "tauBanking": null,
+      "candidateKey": "claude::claude-haiku-5-5",
+      "accessMode": "automatic",
+      "entitlement": "allowed",
+      "evidenceStatus": "scored",
+      "lineageKey": "claude-haiku",
+      "generation": 5.5,
+      "lifecycle": "current",
+      "displayName": "claude-haiku-5-5",
+      "name": "claude-haiku-5-5",
+      "modelName": "claude-haiku-5-5"
+    },
+    {
+      "adapterId": "claude",
+      "modelId": "claude-haiku-4-5-20251001",
+      "slug": "claude-4-5-haiku",
+      "costStatus": "known",
+      "resourceCost": null,
+      "intelligenceIndex": null,
+      "codingIndex": null,
+      "mathIndex": null,
+      "priceInputPerMTok": 1,
+      "priceOutputPerMTok": 5,
+      "costPerTask": null,
+      "costPerTaskVariant": "claude-4-5-haiku",
+      "agenticIndex": null,
+      "outputTokensPerSecond": 0,
+      "endToEndSeconds": 6.68,
+      "gpqa": 0.646,
+      "hle": 0.042,
+      "sciCode": null,
+      "mmluPro": 0.8,
+      "liveCodeBench": 0.511,
+      "ifBench": 0.420408163265306,
+      "terminalBenchHard": 0.272727272727273,
+      "terminalBenchV2": null,
+      "terminalBenchV4": null,
+      "tau2": 0.324561403508772,
+      "tauBanking": null,
+      "candidateKey": "claude::claude-haiku-4-5-20251001",
+      "accessMode": "automatic",
+      "entitlement": "allowed",
+      "evidenceStatus": "partial",
+      "lineageKey": null,
+      "generation": null,
+      "lifecycle": "unknown",
+      "displayName": "claude-haiku-4-5-20251001",
+      "name": "claude-haiku-4-5-20251001",
+      "modelName": "claude-haiku-4-5-20251001"
+    },
+    {
+      "adapterId": "claude",
+      "modelId": "claude-fable-5-1",
+      "slug": "claude-fable-5-1",
+      "costStatus": "known",
+      "resourceCost": null,
+      "intelligenceIndex": 49.2,
+      "codingIndex": null,
+      "mathIndex": null,
+      "priceInputPerMTok": 10,
+      "priceOutputPerMTok": 50,
+      "costPerTask": 12.994,
+      "costPerTaskVariant": "claude-fable-5-1",
+      "agenticIndex": null,
+      "outputTokensPerSecond": 69.185,
+      "endToEndSeconds": 259.12,
+      "gpqa": 0.937,
+      "hle": 0.591,
+      "sciCode": 0.631,
+      "mmluPro": null,
+      "liveCodeBench": null,
+      "ifBench": null,
+      "terminalBenchHard": null,
+      "terminalBenchV2": 0.913857677902622,
+      "terminalBenchV4": 0.52020202020202,
+      "tau2": null,
+      "tauBanking": 0.472164948453608,
+      "candidateKey": "claude::claude-fable-5-1",
+      "accessMode": "automatic",
+      "entitlement": "allowed",
+      "evidenceStatus": "scored",
+      "lineageKey": "claude-fable",
+      "generation": 5.1,
+      "lifecycle": "current",
+      "displayName": "claude-fable-5-1",
+      "name": "claude-fable-5-1",
+      "modelName": "claude-fable-5-1"
+    }
+  ],
+  "eligibility": {
+    "claude": {
+      "ok": true,
+      "reason": null,
+      "installed": true
+    },
+    "codex": {
+      "ok": true,
+      "reason": null,
+      "installed": true
+    }
+  },
+  "registry": [
+    {
+      "adapterId": "codex",
+      "modelId": "gpt-6.1-sol",
+      "displayName": "gpt-6.1-sol",
+      "evidence": [
+        {
+          "metric": "intelligenceIndex",
+          "value": 54.6,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "hundred"
+        },
+        {
+          "metric": "priceInputPerMTok",
+          "value": 2,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "priceOutputPerMTok",
+          "value": 10,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "costPerTask",
+          "value": 1.2721,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": "gpt-6-1-sol",
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "outputTokensPerSecond",
+          "value": 61.842,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "endToEndSeconds",
+          "value": 342.77,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "hle",
+          "value": 0.529,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "sciCode",
+          "value": 0.542,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "terminalBenchV4",
+          "value": 0.560606060606061,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "kairo.durationMs",
+          "value": 29426,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_muxb7bu3_r9ojpm",
+          "date": "2026-10-06T23:28:31.191Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.success",
+          "value": 1,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_muxb7bu3_r9ojpm",
+          "date": "2026-10-06T23:28:31.191Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.durationMs",
+          "value": 91752,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_muxaxdqv_odxrai",
+          "date": "2026-10-06T23:21:49.432Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.success",
+          "value": 0,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_muxaxdqv_odxrai",
+          "date": "2026-10-06T23:21:49.432Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        }
+      ]
+    },
+    {
+      "adapterId": "codex",
+      "modelId": "gpt-6-astra",
+      "displayName": "gpt-6-astra",
+      "evidence": [
+        {
+          "metric": "intelligenceIndex",
+          "value": 56.9,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "hundred"
+        },
+        {
+          "metric": "priceInputPerMTok",
+          "value": 10,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "priceOutputPerMTok",
+          "value": 50,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "costPerTask",
+          "value": 6.2447,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": "gpt-6-astra",
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "outputTokensPerSecond",
+          "value": 51.293,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "endToEndSeconds",
+          "value": 357.12,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "gpqa",
+          "value": 0.961,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "hle",
+          "value": 0.547,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "sciCode",
+          "value": 0.565,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "terminalBenchV2",
+          "value": 0.883895131086142,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "terminalBenchV4",
+          "value": 0.590909090909091,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "tauBanking",
+          "value": 0.414432989690722,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "terminal-bench",
+          "value": 57.9,
+          "source": "openai-official",
+          "benchmarkVersion": "4.0",
+          "date": "2026-09-03",
+          "verified": false,
+          "vendorReported": true,
+          "scale": null
+        },
+        {
+          "metric": "gpqa-diamond",
+          "value": 96,
+          "source": "openai-official",
+          "benchmarkVersion": null,
+          "date": "2026-09-03",
+          "verified": false,
+          "vendorReported": true,
+          "scale": null
+        }
+      ]
+    },
+    {
+      "adapterId": "codex",
+      "modelId": "gpt-6.1-terra",
+      "displayName": "gpt-6.1-terra",
+      "evidence": [
+        {
+          "metric": "intelligenceIndex",
+          "value": 51.3,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "hundred"
+        },
+        {
+          "metric": "priceInputPerMTok",
+          "value": 1,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "priceOutputPerMTok",
+          "value": 5,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "costPerTask",
+          "value": 0.9611,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": "gpt-6-1-terra",
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "outputTokensPerSecond",
+          "value": 108.106,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "endToEndSeconds",
+          "value": 322.15,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "hle",
+          "value": 0.462,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "sciCode",
+          "value": 0.551,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "terminalBenchV4",
+          "value": 0.555555555555556,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        }
+      ]
+    },
+    {
+      "adapterId": "codex",
+      "modelId": "gpt-6-sol",
+      "displayName": "gpt-6-sol",
+      "evidence": [
+        {
+          "metric": "intelligenceIndex",
+          "value": 44.2,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "hundred"
+        },
+        {
+          "metric": "priceInputPerMTok",
+          "value": 2,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "priceOutputPerMTok",
+          "value": 10,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "costPerTask",
+          "value": 2.4658,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": "gpt-6-sol",
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "outputTokensPerSecond",
+          "value": 0,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "endToEndSeconds",
+          "value": 94.51,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "hle",
+          "value": 0.479,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "sciCode",
+          "value": 0.576,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "terminalBenchV4",
+          "value": 0.439393939393939,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        }
+      ]
+    },
+    {
+      "adapterId": "codex",
+      "modelId": "gpt-6-luna",
+      "displayName": "gpt-6-luna",
+      "evidence": [
+        {
+          "metric": "intelligenceIndex",
+          "value": 27.9,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "hundred"
+        },
+        {
+          "metric": "priceInputPerMTok",
+          "value": 0.1,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "priceOutputPerMTok",
+          "value": 0.5,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "costPerTask",
+          "value": 0.152,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": "gpt-6-luna",
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "outputTokensPerSecond",
+          "value": 125.752,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "endToEndSeconds",
+          "value": 133.35,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "hle",
+          "value": 0.385,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "sciCode",
+          "value": 0.546,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "terminalBenchV4",
+          "value": 0.126262626262626,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "kairo.durationMs",
+          "value": 19093,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_mvh3a9e7_07rn7u",
+          "date": "2026-10-20T19:42:04.196Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.success",
+          "value": 1,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_mvh3a9e7_07rn7u",
+          "date": "2026-10-20T19:42:04.196Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.durationMs",
+          "value": 18783,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_mvh326f7_4top02",
+          "date": "2026-10-20T19:35:46.786Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.success",
+          "value": 1,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_mvh326f7_4top02",
+          "date": "2026-10-20T19:35:46.786Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.durationMs",
+          "value": 20240,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_mvh31q9n_zs4qhn",
+          "date": "2026-10-20T19:35:27.307Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.success",
+          "value": 1,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_mvh31q9n_zs4qhn",
+          "date": "2026-10-20T19:35:27.307Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.durationMs",
+          "value": 16667,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_mvh31ctg_9sd99q",
+          "date": "2026-10-20T19:35:06.303Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.success",
+          "value": 1,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_mvh31ctg_9sd99q",
+          "date": "2026-10-20T19:35:06.303Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.durationMs",
+          "value": 13708,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_mvh17tht_q81a1s",
+          "date": "2026-10-20T18:44:05.661Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.success",
+          "value": 1,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_mvh17tht_q81a1s",
+          "date": "2026-10-20T18:44:05.661Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.durationMs",
+          "value": 25874,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_mvh0w7l3_6e5lxw",
+          "date": "2026-10-20T18:35:16.217Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.success",
+          "value": 1,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_mvh0w7l3_6e5lxw",
+          "date": "2026-10-20T18:35:16.217Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.durationMs",
+          "value": 16671,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_mvh0q9z2_djp0xt",
+          "date": "2026-10-20T18:30:30.173Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.success",
+          "value": 1,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_mvh0q9z2_djp0xt",
+          "date": "2026-10-20T18:30:30.173Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.durationMs",
+          "value": 12435,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_mvh0psu3_tt55yu",
+          "date": "2026-10-20T18:30:03.727Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.success",
+          "value": 1,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_mvh0psu3_tt55yu",
+          "date": "2026-10-20T18:30:03.727Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.durationMs",
+          "value": 16267,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_mvgzy5e1_rfd2np",
+          "date": "2026-10-20T18:08:37.460Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.success",
+          "value": 1,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_mvgzy5e1_rfd2np",
+          "date": "2026-10-20T18:08:37.460Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.durationMs",
+          "value": 17652,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_mvgzxg9s_zk1n7y",
+          "date": "2026-10-20T18:08:06.292Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.success",
+          "value": 1,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_mvgzxg9s_zk1n7y",
+          "date": "2026-10-20T18:08:06.292Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.durationMs",
+          "value": 15772,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_mvgzwsbr_ek1ohv",
+          "date": "2026-10-20T18:07:33.379Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.success",
+          "value": 1,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_mvgzwsbr_ek1ohv",
+          "date": "2026-10-20T18:07:33.379Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.durationMs",
+          "value": 321,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_mvfruiyq_edmxus",
+          "date": "2026-10-19T21:33:49.379Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.success",
+          "value": 0,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_mvfruiyq_edmxus",
+          "date": "2026-10-19T21:33:49.379Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.durationMs",
+          "value": 200,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_mvfru2s5_23c0gi",
+          "date": "2026-10-19T21:33:28.285Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.success",
+          "value": 0,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_mvfru2s5_23c0gi",
+          "date": "2026-10-19T21:33:28.285Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.durationMs",
+          "value": 334,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_mvfrtpkg_rd98y5",
+          "date": "2026-10-19T21:33:11.294Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.success",
+          "value": 0,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_mvfrtpkg_rd98y5",
+          "date": "2026-10-19T21:33:11.294Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        }
+      ]
+    },
+    {
+      "adapterId": "codex",
+      "modelId": "gpt-5.6-sol",
+      "displayName": "gpt-5.6-sol",
+      "evidence": [
+        {
+          "metric": "priceInputPerMTok",
+          "value": 4,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "priceOutputPerMTok",
+          "value": 20,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "outputTokensPerSecond",
+          "value": 0,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "endToEndSeconds",
+          "value": 88.25,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "gpqa",
+          "value": 0.941,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "hle",
+          "value": 0.495,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "sciCode",
+          "value": 0.571,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "ifBench",
+          "value": 0.726530612244898,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "terminalBenchHard",
+          "value": 0.659090909090909,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "terminalBenchV2",
+          "value": 0.880149812734082,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "terminalBenchV4",
+          "value": 0.398989898989899,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "tau2",
+          "value": 0.850877192982456,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "tauBanking",
+          "value": 0.443298969072165,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "terminal-bench",
+          "value": 37.3,
+          "source": "openai-official",
+          "benchmarkVersion": "4.0",
+          "date": "2026-09-03",
+          "verified": false,
+          "vendorReported": true,
+          "scale": null
+        },
+        {
+          "metric": "gpqa-diamond",
+          "value": 94.6,
+          "source": "openai-official",
+          "benchmarkVersion": null,
+          "date": "2026-09-03",
+          "verified": false,
+          "vendorReported": true,
+          "scale": null
+        },
+        {
+          "metric": "terminal-bench",
+          "value": 37.3,
+          "source": "anthropic-official",
+          "benchmarkVersion": "4.0",
+          "date": "2026-09-03",
+          "verified": false,
+          "vendorReported": true,
+          "scale": null
+        },
+        {
+          "metric": "terminal-bench-science",
+          "value": 22.4,
+          "source": "anthropic-official",
+          "benchmarkVersion": "0.1",
+          "date": "2026-09-03",
+          "verified": false,
+          "vendorReported": true,
+          "scale": null
+        },
+        {
+          "metric": "cursorbench",
+          "value": 67.2,
+          "source": "anthropic-official",
+          "benchmarkVersion": "3.2.0",
+          "date": "2026-09-03",
+          "verified": false,
+          "vendorReported": true,
+          "scale": null
+        }
+      ]
+    },
+    {
+      "adapterId": "codex",
+      "modelId": "gpt-5.6-terra",
+      "displayName": "gpt-5.6-terra",
+      "evidence": [
+        {
+          "metric": "intelligenceIndex",
+          "value": 32.3,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "hundred"
+        },
+        {
+          "metric": "priceInputPerMTok",
+          "value": 2,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "priceOutputPerMTok",
+          "value": 12,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "costPerTask",
+          "value": 3.7349,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": "gpt-5-6-terra",
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "outputTokensPerSecond",
+          "value": 0,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "endToEndSeconds",
+          "value": 181.5,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "gpqa",
+          "value": 0.925,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "hle",
+          "value": 0.429,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "sciCode",
+          "value": 0.55,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "ifBench",
+          "value": 0.712244897959184,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "terminalBenchHard",
+          "value": 0.575757575757576,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "terminalBenchV2",
+          "value": 0.880149812734082,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "terminalBenchV4",
+          "value": 0.353535353535354,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "tau2",
+          "value": 0.862573099415205,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "tauBanking",
+          "value": 0.402061855670103,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        }
+      ]
+    },
+    {
+      "adapterId": "codex",
+      "modelId": "gpt-5.6-luna",
+      "displayName": "gpt-5.6-luna",
+      "evidence": [
+        {
+          "metric": "priceInputPerMTok",
+          "value": 0.2,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "priceOutputPerMTok",
+          "value": 1.2,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "outputTokensPerSecond",
+          "value": 0,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "endToEndSeconds",
+          "value": 144.17,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "gpqa",
+          "value": 0.911,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "hle",
+          "value": 0.395,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "sciCode",
+          "value": 0.536,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "terminalBenchV2",
+          "value": 0.808988764044944,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "terminalBenchV4",
+          "value": 0.116161616161616,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "tauBanking",
+          "value": 0.311340206185567,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        }
+      ]
+    },
+    {
+      "adapterId": "claude",
+      "modelId": "claude-opus-5-5",
+      "displayName": "claude-opus-5-5",
+      "evidence": [
+        {
+          "metric": "intelligenceIndex",
+          "value": 59.1,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "hundred"
+        },
+        {
+          "metric": "priceInputPerMTok",
+          "value": 4,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "priceOutputPerMTok",
+          "value": 20,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "costPerTask",
+          "value": 10.0364,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": "claude-opus-5-5",
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "outputTokensPerSecond",
+          "value": 96.162,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "endToEndSeconds",
+          "value": 650.22,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "hle",
+          "value": 0.614,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "sciCode",
+          "value": 0.669,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "terminalBenchV4",
+          "value": 0.595959595959596,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "effort.passRate",
+          "value": 1,
+          "source": "kairo-effort-eval",
+          "benchmarkVersion": null,
+          "date": "2026-10-15T14:58:43.695Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        }
+      ]
+    },
+    {
+      "adapterId": "claude",
+      "modelId": "claude-sonnet-5-5",
+      "displayName": "claude-sonnet-5-5",
+      "evidence": [
+        {
+          "metric": "intelligenceIndex",
+          "value": 54.5,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "hundred"
+        },
+        {
+          "metric": "priceInputPerMTok",
+          "value": 2,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "priceOutputPerMTok",
+          "value": 10,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "costPerTask",
+          "value": 10.0206,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": "claude-sonnet-5-5",
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "outputTokensPerSecond",
+          "value": 133.778,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "endToEndSeconds",
+          "value": 442.86,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "hle",
+          "value": 0.55,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "sciCode",
+          "value": 0.61,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "terminalBenchV4",
+          "value": 0.636363636363636,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "effort.passRate",
+          "value": 0.9,
+          "source": "kairo-effort-eval",
+          "benchmarkVersion": null,
+          "date": "2026-10-15T14:58:13.723Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        }
+      ]
+    },
+    {
+      "adapterId": "claude",
+      "modelId": "claude-haiku-5-5",
+      "displayName": "claude-haiku-5-5",
+      "evidence": [
+        {
+          "metric": "intelligenceIndex",
+          "value": 36.5,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "hundred"
+        },
+        {
+          "metric": "priceInputPerMTok",
+          "value": 0.1,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "priceOutputPerMTok",
+          "value": 0.5,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "costPerTask",
+          "value": 0.411,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": "claude-haiku-5-5",
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "outputTokensPerSecond",
+          "value": 236.322,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "endToEndSeconds",
+          "value": 285.39,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "hle",
+          "value": 0.444,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "sciCode",
+          "value": 0.55,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "terminalBenchV4",
+          "value": 0.328282828282828,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        }
+      ]
+    },
+    {
+      "adapterId": "claude",
+      "modelId": "claude-opus-5",
+      "displayName": "claude-opus-5",
+      "evidence": [
+        {
+          "metric": "priceInputPerMTok",
+          "value": 5,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "priceOutputPerMTok",
+          "value": 25,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "outputTokensPerSecond",
+          "value": 0,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "endToEndSeconds",
+          "value": 89.61,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "gpqa",
+          "value": 0.932,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "hle",
+          "value": 0.549,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "sciCode",
+          "value": 0.564,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "terminalBenchV2",
+          "value": 0.891385767790262,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "terminalBenchV4",
+          "value": 0.48989898989899,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "tauBanking",
+          "value": 0.420618556701031,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "terminal-bench",
+          "value": 52.3,
+          "source": "anthropic-official",
+          "benchmarkVersion": "4.0",
+          "date": "2026-09-03",
+          "verified": false,
+          "vendorReported": true,
+          "scale": null
+        },
+        {
+          "metric": "terminal-bench-science",
+          "value": 29,
+          "source": "anthropic-official",
+          "benchmarkVersion": "0.1",
+          "date": "2026-09-03",
+          "verified": false,
+          "vendorReported": true,
+          "scale": null
+        },
+        {
+          "metric": "cursorbench",
+          "value": 70,
+          "source": "anthropic-official",
+          "benchmarkVersion": "3.2.0",
+          "date": "2026-09-03",
+          "verified": false,
+          "vendorReported": true,
+          "scale": null
+        }
+      ]
+    },
+    {
+      "adapterId": "claude",
+      "modelId": "claude-sonnet-5",
+      "displayName": "claude-sonnet-5",
+      "evidence": [
+        {
+          "metric": "priceInputPerMTok",
+          "value": 2,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "priceOutputPerMTok",
+          "value": 10,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "outputTokensPerSecond",
+          "value": 0,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "endToEndSeconds",
+          "value": 228.08,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "gpqa",
+          "value": 0.911,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "hle",
+          "value": 0.413,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "sciCode",
+          "value": 0.543,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "terminalBenchV2",
+          "value": 0.805243445692884,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "terminalBenchV4",
+          "value": 0.141414141414141,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "tauBanking",
+          "value": 0.37319587628866,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        }
+      ]
+    },
+    {
+      "adapterId": "claude",
+      "modelId": "claude-haiku-4-5",
+      "displayName": "claude-haiku-4-5",
+      "evidence": [
+        {
+          "metric": "priceInputPerMTok",
+          "value": 1,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "priceOutputPerMTok",
+          "value": 5,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "outputTokensPerSecond",
+          "value": 0,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "endToEndSeconds",
+          "value": 6.68,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "gpqa",
+          "value": 0.646,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "hle",
+          "value": 0.042,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "mmluPro",
+          "value": 0.8,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "liveCodeBench",
+          "value": 0.511,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "ifBench",
+          "value": 0.420408163265306,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "terminalBenchHard",
+          "value": 0.272727272727273,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "tau2",
+          "value": 0.324561403508772,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "effort.passRate",
+          "value": 0.8181818181818182,
+          "source": "kairo-effort-eval",
+          "benchmarkVersion": null,
+          "date": "2026-10-15T14:59:05.581Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "kairo.durationMs",
+          "value": 18161,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_mvh17fci_f0cxfj",
+          "date": "2026-10-20T18:43:51.779Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.cost",
+          "value": 0.036533300000000005,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_mvh17fci_f0cxfj",
+          "date": "2026-10-20T18:43:51.779Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.success",
+          "value": 1,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_mvh17fci_f0cxfj",
+          "date": "2026-10-20T18:43:51.779Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.durationMs",
+          "value": 16047,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_mvh0vv1z_szitl2",
+          "date": "2026-10-20T18:34:50.150Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.cost",
+          "value": 0.038321600000000004,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_mvh0vv1z_szitl2",
+          "date": "2026-10-20T18:34:50.150Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.success",
+          "value": 1,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_mvh0vv1z_szitl2",
+          "date": "2026-10-20T18:34:50.150Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.durationMs",
+          "value": 9083,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_mvh0q2tm_zmz9fm",
+          "date": "2026-10-20T18:30:13.317Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.cost",
+          "value": 0.0137389,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_mvh0q2tm_zmz9fm",
+          "date": "2026-10-20T18:30:13.317Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.success",
+          "value": 1,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_mvh0q2tm_zmz9fm",
+          "date": "2026-10-20T18:30:13.317Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.durationMs",
+          "value": 14015,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_mvh0phve_h6qf3z",
+          "date": "2026-10-20T18:29:51.097Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.cost",
+          "value": 0.0374756,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_mvh0phve_h6qf3z",
+          "date": "2026-10-20T18:29:51.097Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.success",
+          "value": 1,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_mvh0phve_h6qf3z",
+          "date": "2026-10-20T18:29:51.097Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.durationMs",
+          "value": 14051,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_mvgzxuag_8ouq3d",
+          "date": "2026-10-20T18:08:20.859Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.cost",
+          "value": 0.0312323,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_mvgzxuag_8ouq3d",
+          "date": "2026-10-20T18:08:20.859Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.success",
+          "value": 1,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_mvgzxuag_8ouq3d",
+          "date": "2026-10-20T18:08:20.859Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.durationMs",
+          "value": 14477,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_mvgzx4us_6hpvlb",
+          "date": "2026-10-20T18:07:48.321Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.cost",
+          "value": 0.0573271,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_mvgzx4us_6hpvlb",
+          "date": "2026-10-20T18:07:48.321Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.success",
+          "value": 1,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_mvgzx4us_6hpvlb",
+          "date": "2026-10-20T18:07:48.321Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.durationMs",
+          "value": 17477,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_mvgzwenm_icr1c4",
+          "date": "2026-10-20T18:07:17.367Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.cost",
+          "value": 0.39445490000000005,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_mvgzwenm_icr1c4",
+          "date": "2026-10-20T18:07:17.367Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.success",
+          "value": 1,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_mvgzwenm_icr1c4",
+          "date": "2026-10-20T18:07:17.367Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.durationMs",
+          "value": 20115,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_mvfru386_e4hmw0",
+          "date": "2026-10-19T21:33:48.778Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.cost",
+          "value": 0.0336329,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_mvfru386_e4hmw0",
+          "date": "2026-10-19T21:33:48.778Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.success",
+          "value": 1,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_mvfru386_e4hmw0",
+          "date": "2026-10-19T21:33:48.778Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.durationMs",
+          "value": 16270,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_mvfrtq56_h1empc",
+          "date": "2026-10-19T21:33:27.976Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.cost",
+          "value": 0.05591020000000001,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_mvfrtq56_h1empc",
+          "date": "2026-10-19T21:33:27.976Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.success",
+          "value": 1,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_mvfrtq56_h1empc",
+          "date": "2026-10-19T21:33:27.976Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.durationMs",
+          "value": 17397,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_mvfrtc21_vtj81c",
+          "date": "2026-10-19T21:33:10.846Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.cost",
+          "value": 0.3847728,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_mvfrtc21_vtj81c",
+          "date": "2026-10-19T21:33:10.846Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.success",
+          "value": 1,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_mvfrtc21_vtj81c",
+          "date": "2026-10-19T21:33:10.846Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.durationMs",
+          "value": 38654,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_muxawi44_205z4g",
+          "date": "2026-10-06T23:20:15.428Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.cost",
+          "value": 0.5111713999999999,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_muxawi44_205z4g",
+          "date": "2026-10-06T23:20:15.428Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.success",
+          "value": 1,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_muxawi44_205z4g",
+          "date": "2026-10-06T23:20:15.428Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.durationMs",
+          "value": 1405,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_muxad9ws_ejmcsl",
+          "date": "2026-10-06T23:04:41.085Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "kairo.success",
+          "value": 0,
+          "source": "kairo-telemetry",
+          "benchmarkVersion": null,
+          "modelConfig": "run_muxad9ws_ejmcsl",
+          "date": "2026-10-06T23:04:41.085Z",
+          "verified": true,
+          "vendorReported": false,
+          "scale": null
+        }
+      ]
+    },
+    {
+      "adapterId": "claude",
+      "modelId": "claude-haiku-4-5-20251001",
+      "displayName": "claude-haiku-4-5-20251001",
+      "evidence": [
+        {
+          "metric": "priceInputPerMTok",
+          "value": 1,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "priceOutputPerMTok",
+          "value": 5,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "outputTokensPerSecond",
+          "value": 0,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "endToEndSeconds",
+          "value": 6.68,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "gpqa",
+          "value": 0.646,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "hle",
+          "value": 0.042,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "mmluPro",
+          "value": 0.8,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "liveCodeBench",
+          "value": 0.511,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "ifBench",
+          "value": 0.420408163265306,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "terminalBenchHard",
+          "value": 0.272727272727273,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "tau2",
+          "value": 0.324561403508772,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        }
+      ]
+    },
+    {
+      "adapterId": "claude",
+      "modelId": "claude-fable-5-1",
+      "displayName": "claude-fable-5-1",
+      "evidence": [
+        {
+          "metric": "intelligenceIndex",
+          "value": 49.2,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "hundred"
+        },
+        {
+          "metric": "priceInputPerMTok",
+          "value": 10,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "priceOutputPerMTok",
+          "value": 50,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "costPerTask",
+          "value": 12.994,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": "claude-fable-5-1",
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "outputTokensPerSecond",
+          "value": 69.185,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "endToEndSeconds",
+          "value": 259.12,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "gpqa",
+          "value": 0.937,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "hle",
+          "value": 0.591,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "sciCode",
+          "value": 0.631,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "terminalBenchV2",
+          "value": 0.913857677902622,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "terminalBenchV4",
+          "value": 0.52020202020202,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "tauBanking",
+          "value": 0.472164948453608,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "terminal-bench",
+          "value": 55.8,
+          "source": "openai-official",
+          "benchmarkVersion": "4.0",
+          "date": "2026-09-03",
+          "verified": false,
+          "vendorReported": true,
+          "scale": null
+        },
+        {
+          "metric": "terminal-bench",
+          "value": 55.8,
+          "source": "anthropic-official",
+          "benchmarkVersion": "4.0",
+          "date": "2026-09-03",
+          "verified": false,
+          "vendorReported": true,
+          "scale": null
+        },
+        {
+          "metric": "terminal-bench-science",
+          "value": 52.6,
+          "source": "anthropic-official",
+          "benchmarkVersion": "0.1",
+          "date": "2026-09-03",
+          "verified": false,
+          "vendorReported": true,
+          "scale": null
+        },
+        {
+          "metric": "cursorbench",
+          "value": 73.4,
+          "source": "anthropic-official",
+          "benchmarkVersion": "3.2.0",
+          "date": "2026-09-03",
+          "verified": false,
+          "vendorReported": true,
+          "scale": null
+        }
+      ]
+    },
+    {
+      "adapterId": "claude",
+      "modelId": "claude-fable-5",
+      "displayName": "claude-fable-5",
+      "evidence": [
+        {
+          "metric": "priceInputPerMTok",
+          "value": 10,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "priceOutputPerMTok",
+          "value": 50,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "outputTokensPerSecond",
+          "value": 0,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "endToEndSeconds",
+          "value": 116.04,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "gpqa",
+          "value": 0.926,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "hle",
+          "value": 0.555,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "sciCode",
+          "value": 0.61,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "ifBench",
+          "value": 0.63469387755102,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "terminalBenchHard",
+          "value": 0.628787878787879,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "terminalBenchV2",
+          "value": 0.846441947565543,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "terminalBenchV4",
+          "value": 0.424242424242424,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "tau2",
+          "value": 0.985380116959064,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "tauBanking",
+          "value": 0.381443298969072,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        }
+      ]
+    },
+    {
+      "adapterId": "claude",
+      "modelId": "claude-opus-4-8",
+      "displayName": "claude-opus-4-8",
+      "evidence": [
+        {
+          "metric": "priceInputPerMTok",
+          "value": 5,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "priceOutputPerMTok",
+          "value": 25,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "outputTokensPerSecond",
+          "value": 0,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "endToEndSeconds",
+          "value": 60.03,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "gpqa",
+          "value": 0.92,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "hle",
+          "value": 0.487,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "sciCode",
+          "value": 0.544,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "ifBench",
+          "value": 0.622448979591837,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "terminalBenchHard",
+          "value": 0.583333333333333,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "terminalBenchV2",
+          "value": 0.846441947565543,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "terminalBenchV4",
+          "value": 0.217171717171717,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "tau2",
+          "value": 0.944444444444445,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "tauBanking",
+          "value": 0.342268041237113,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        }
+      ]
+    },
+    {
+      "adapterId": "claude",
+      "modelId": "claude-opus-4-7",
+      "displayName": "claude-opus-4-7",
+      "evidence": [
+        {
+          "metric": "priceInputPerMTok",
+          "value": 5,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "priceOutputPerMTok",
+          "value": 25,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "outputTokensPerSecond",
+          "value": 0,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "endToEndSeconds",
+          "value": 38.28,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "gpqa",
+          "value": 0.914,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "hle",
+          "value": 0.423,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "ifBench",
+          "value": 0.586394557823129,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "terminalBenchHard",
+          "value": 0.515151515151515,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "terminalBenchV2",
+          "value": 0.831460674157303,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "tau2",
+          "value": 0.885964912280702,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "tauBanking",
+          "value": 0.34639175257732,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        }
+      ]
+    },
+    {
+      "adapterId": "claude",
+      "modelId": "claude-opus-4-6",
+      "displayName": "claude-opus-4-6",
+      "evidence": [
+        {
+          "metric": "priceInputPerMTok",
+          "value": 5,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "priceOutputPerMTok",
+          "value": 25,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "outputTokensPerSecond",
+          "value": 0,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "endToEndSeconds",
+          "value": 14.9,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "gpqa",
+          "value": 0.84,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "hle",
+          "value": 0.191,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "ifBench",
+          "value": 0.446258503401361,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "terminalBenchHard",
+          "value": 0.484848484848485,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "tau2",
+          "value": 0.847953216374269,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        }
+      ]
+    },
+    {
+      "adapterId": "claude",
+      "modelId": "claude-sonnet-4-6",
+      "displayName": "claude-sonnet-4-6",
+      "evidence": [
+        {
+          "metric": "priceInputPerMTok",
+          "value": 3,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "priceOutputPerMTok",
+          "value": 15,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "outputTokensPerSecond",
+          "value": 0,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "endToEndSeconds",
+          "value": 12.6,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": null
+        },
+        {
+          "metric": "gpqa",
+          "value": 0.799,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "hle",
+          "value": 0.133,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "ifBench",
+          "value": 0.41156462585034,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "terminalBenchHard",
+          "value": 0.462121212121212,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        },
+        {
+          "metric": "tau2",
+          "value": 0.795321637426901,
+          "source": "artificial-analysis-free",
+          "benchmarkVersion": null,
+          "modelConfig": null,
+          "date": "2026-11-04T16:15:07.095Z",
+          "verified": false,
+          "vendorReported": false,
+          "scale": "unit"
+        }
+      ]
+    }
+  ],
+  "capacityScenarios": {
+    "claudeHealthy": {
+      "quotaRemainingPercent": 74,
+      "quotaPaceFactor": 1.48,
+      "quotaWindows": [
+        {
+          "kind": "session",
+          "remainingPercent": 74,
+          "resetsAt": "2026-11-14T00:22:00.000Z",
+          "resetsAtIso": "2026-11-14T00:22:00.000Z",
+          "resetsInMs": 9000000,
+          "timeLeftFraction": 0.5,
+          "paceFactor": 1.48
+        },
+        {
+          "kind": "week",
+          "remainingPercent": 85,
+          "resetsAt": "2026-11-15T07:28:00.000Z",
+          "resetsAtIso": "2026-11-15T07:28:00.000Z",
+          "resetsInMs": 120960000,
+          "timeLeftFraction": 0.2,
+          "paceFactor": 4
+        }
+      ]
+    },
+    "codexWeekly9": {
+      "quotaRemainingPercent": 9,
+      "quotaPaceFactor": 0.220967345936656,
+      "quotaWindows": [
+        {
+          "kind": "5h",
+          "remainingPercent": 72,
+          "resetsAt": "2026-11-13T22:58:57.600Z",
+          "resetsAtIso": "2026-11-13T22:58:57.600Z",
+          "resetsInMs": 4017600,
+          "timeLeftFraction": 0.2232,
+          "paceFactor": 3.225806451612903
+        },
+        {
+          "kind": "week",
+          "remainingPercent": 9,
+          "resetsAt": "2026-11-16T18:17:35.040Z",
+          "resetsAtIso": "2026-11-16T18:17:35.040Z",
+          "resetsInMs": 246335040,
+          "timeLeftFraction": 0.4073,
+          "paceFactor": 0.220967345936656
+        }
+      ]
+    },
+    "codexWeekly0": {
+      "quotaRemainingPercent": 0,
+      "quotaPaceFactor": 0,
+      "quotaWindows": [
+        {
+          "kind": "5h",
+          "remainingPercent": 72,
+          "resetsAt": "2026-11-13T22:58:57.600Z",
+          "resetsAtIso": "2026-11-13T22:58:57.600Z",
+          "resetsInMs": 4017600,
+          "timeLeftFraction": 0.2232,
+          "paceFactor": 3.225806451612903
+        },
+        {
+          "kind": "week",
+          "remainingPercent": 0,
+          "resetsAt": "2026-11-16T18:17:35.040Z",
+          "resetsAtIso": "2026-11-16T18:17:35.040Z",
+          "resetsInMs": 246335040,
+          "timeLeftFraction": 0.4073,
+          "paceFactor": 0
+        }
+      ]
+    },
+    "codexHealthy": {
+      "quotaRemainingPercent": 83,
+      "quotaPaceFactor": 0.9897959183673469,
+      "quotaWindows": [
+        {
+          "kind": "5h",
+          "remainingPercent": 83,
+          "resetsAt": "2026-11-13T23:22:00.000Z",
+          "resetsAtIso": "2026-11-13T23:22:00.000Z",
+          "resetsInMs": 5400000,
+          "timeLeftFraction": 0.3,
+          "paceFactor": 2.7666666666666666
+        },
+        {
+          "kind": "week",
+          "remainingPercent": 97,
+          "resetsAt": "2026-11-20T18:30:24.000Z",
+          "resetsAtIso": "2026-11-20T18:30:24.000Z",
+          "resetsInMs": 592704000,
+          "timeLeftFraction": 0.98,
+          "paceFactor": 0.9897959183673469
+        }
+      ]
+    }
+  },
+  "roleCatalog": {
+    "Builder": {
+      "capabilities": {
+        "required": [
+          "coding",
+          "terminalExecution",
+          "agenticExecution"
+        ],
+        "optional": [
+          "softwareExecution",
+          "instructionFollowing"
+        ]
+      },
+      "metricWeights": {
+        "coding": 0.45,
+        "agenticExecution": 0.3,
+        "terminalExecution": 0.25
+      },
+      "tier": "standard",
+      "workVolume": 1,
+      "nearEquivalenceBand": 0.06,
+      "assessmentRaised": false,
+      "technical": true,
+      "alwaysOn": false,
+      "orchestrator": false,
+      "activation": {
+        "any": [
+          "build-command",
+          "known-stack"
+        ]
+      },
+      "profile": {
+        "role": "Builder",
+        "objective": "Implement the real plan Architect produced \u2014 write, edit, or remove real code.",
+        "responsibility": "Execute the approved plan faithfully: make the real file changes it calls for, following this codebase's own existing conventions rather than inventing new ones.",
+        "allowedActions": [
+          "read files",
+          "write/edit files",
+          "run build/lint commands to self-check"
+        ],
+        "allowedActionIds": [
+          "repo.read",
+          "repo.write",
+          "build.run",
+          "lint.run"
+        ],
+        "deliverable": "The real code change described by the plan, in a state ready for Test Runner/Reviewer \u2014 not a partial or half-finished implementation.",
+        "riskLevel": "medium",
+        "completionCriteria": "Every file target in the plan is actually changed, the change builds/lints cleanly, and no acceptance criterion from the plan is left unaddressed.",
+        "escalationConditions": [
+          "the real implementation reveals the plan's approach doesn't actually work and needs Architect to reconsider it",
+          "the change touches a real security- or data-integrity-sensitive path"
+        ],
+        "escalationSignalIds": [
+          "plan_invalidated",
+          "security_sensitive"
+        ],
+        "dependencies": {
+          "dependsOn": [
+            "Architect"
+          ],
+          "independentOf": []
+        },
+        "capabilities": {
+          "required": [
+            "coding",
+            "terminalExecution",
+            "agenticExecution"
+          ],
+          "optional": [
+            "softwareExecution",
+            "instructionFollowing"
+          ]
+        }
+      },
+      "defaultTeam": true,
+      "builder": true,
+      "catalog": "default",
+      "class": "labor",
+      "cell": "implementation",
+      "permission": "scoped-write",
+      "cellLead": false,
+      "promoted": false,
+      "owner": "kairo",
+      "agents": []
+    },
+    "Technical Lead": {
+      "capabilities": {
+        "required": [
+          "reasoning",
+          "coding",
+          "agenticExecution"
+        ],
+        "optional": [
+          "instructionFollowing"
+        ]
+      },
+      "metricWeights": {
+        "reasoning": 0.4,
+        "coding": 0.3,
+        "agenticExecution": 0.3
+      },
+      "tier": "demanding",
+      "workVolume": 0.2,
+      "nearEquivalenceBand": 0.03,
+      "assessmentRaised": true,
+      "technical": true,
+      "alwaysOn": true,
+      "orchestrator": false,
+      "activation": {
+        "always": true
+      },
+      "profile": {
+        "role": "Technical Lead",
+        "objective": "Own design decisions and diagnosis: turn a requirement or failure evidence into a bounded plan or root cause, then delegate.",
+        "responsibility": "Decide the approach, sequence work, diagnose failures from evidence and hand bounded contracts to the Execution Coordinator; never write code.",
+        "allowedActions": [
+          "read files",
+          "search/grep the repository",
+          "write a plan, design or diagnosis"
+        ],
+        "allowedActionIds": [
+          "repo.read",
+          "repo.search",
+          "repo.inspect_history",
+          "plan.write"
+        ],
+        "deliverable": "A plan concrete enough for Builder to execute without re-deciding the approach \u2014 real file targets, real ordering, real acceptance criteria.",
+        "riskLevel": "high",
+        "completionCriteria": "The plan covers every real file the work will touch, states its acceptance criteria explicitly, and names the tradeoffs it chose between.",
+        "escalationConditions": [
+          "the requirement touches multiple subsystems whose real interaction isn't already well understood",
+          "a wrong architectural decision here would be expensive to reverse once Builder has acted on it"
+        ],
+        "escalationSignalIds": [
+          "cross_subsystem",
+          "high_reversal_cost",
+          "root_cause_not_found",
+          "security_sensitive"
+        ],
+        "dependencies": {
+          "dependsOn": [
+            "Explorer"
+          ],
+          "independentOf": []
+        },
+        "capabilities": {
+          "required": [
+            "reasoning",
+            "coding",
+            "agenticExecution"
+          ],
+          "optional": [
+            "instructionFollowing"
+          ]
+        }
+      },
+      "defaultTeam": true,
+      "builder": false,
+      "splitsBuilder": false,
+      "executionRole": false,
+      "independentReview": false,
+      "catalog": "default",
+      "class": "analysis",
+      "cell": "design",
+      "permission": "read-only",
+      "cellLead": true,
+      "promoted": false,
+      "owner": "kairo",
+      "agents": []
+    },
+    "Security Reviewer": {
+      "capabilities": {
+        "required": [
+          "reasoning",
+          "coding"
+        ],
+        "optional": []
+      },
+      "metricWeights": {
+        "coding": 0.5,
+        "reasoning": 0.5
+      },
+      "tier": "demanding",
+      "workVolume": 0.2,
+      "nearEquivalenceBand": 0.05,
+      "assessmentRaised": true,
+      "technical": true,
+      "alwaysOn": false,
+      "orchestrator": false,
+      "activation": {
+        "assessment": [
+          "actionsAndSecurity",
+          "money",
+          "personalData"
+        ],
+        "minLevel": 4
+      },
+      "profile": {
+        "role": "Security Reviewer",
+        "objective": "Independently review security, financial and personal-data boundaries.",
+        "responsibility": "Inspect sensitive changes for authorization, data exposure and integrity defects with cited evidence.",
+        "allowedActions": [
+          "read files",
+          "search/grep the repository",
+          "produce a written review with real file:line findings"
+        ],
+        "allowedActionIds": [
+          "repo.read",
+          "repo.search",
+          "review.write"
+        ],
+        "deliverable": "A review that either approves the change or lists real, concrete, file:line-anchored findings \u2014 never a vague 'looks fine' or an unfounded objection.",
+        "riskLevel": "high",
+        "completionCriteria": "Every real file the change touches has been read, and every finding raised is backed by a concrete file:line reference and a real failure scenario.",
+        "escalationConditions": [
+          "the change touches a real security- or data-integrity-sensitive path",
+          "the reviewer's own uncertainty about correctness is high enough that a second, independent pass would materially change the outcome"
+        ],
+        "escalationSignalIds": [
+          "security_sensitive",
+          "high_uncertainty"
+        ],
+        "dependencies": {
+          "dependsOn": [
+            "Builder",
+            "Frontend Builder",
+            "Backend Builder"
+          ],
+          "independentOf": [
+            "Builder",
+            "Frontend Builder",
+            "Backend Builder"
+          ]
+        },
+        "capabilities": {
+          "required": [
+            "reasoning",
+            "coding"
+          ],
+          "optional": []
+        }
+      },
+      "defaultTeam": false,
+      "independentReview": true,
+      "builder": false,
+      "splitsBuilder": false,
+      "executionRole": false,
+      "catalog": "default",
+      "class": "analysis",
+      "cell": "quality",
+      "permission": "read-only",
+      "cellLead": false,
+      "promoted": true,
+      "owner": "kairo",
+      "agents": []
+    },
+    "Test Repro Runner": {
+      "capabilities": {
+        "required": [
+          "coding",
+          "terminalExecution"
+        ],
+        "optional": [
+          "responseTime"
+        ]
+      },
+      "metricWeights": {
+        "coding": 0.5,
+        "terminalExecution": 0.3,
+        "responseTime": 0.2
+      },
+      "tier": "light",
+      "workVolume": 0.6,
+      "nearEquivalenceBand": 0.06,
+      "assessmentRaised": false,
+      "technical": true,
+      "alwaysOn": false,
+      "orchestrator": false,
+      "activation": {
+        "command": "test",
+        "otherwise": "gap"
+      },
+      "profile": {
+        "role": "Test Repro Runner",
+        "objective": "Run tests and reproductions and report observed evidence; scratch writes only.",
+        "responsibility": "Execute the supplied checks and reproductions, writing only scratch state, and report exit codes and failures.",
+        "allowedActions": [
+          "read files",
+          "write/edit test files",
+          "run test commands"
+        ],
+        "allowedActionIds": [
+          "repo.read",
+          "test.write",
+          "test.run"
+        ],
+        "deliverable": "A real, passing test suite covering the change's stated behavior and its real edge cases, with any gap found reported honestly.",
+        "riskLevel": "medium",
+        "completionCriteria": "The relevant real test command passes, and the edge cases specific to this change (not just a generic checklist) are actually covered.",
+        "escalationConditions": [
+          "the edge cases under test require reasoning about a real, non-obvious interaction between subsystems"
+        ],
+        "escalationSignalIds": [
+          "cross_subsystem"
+        ],
+        "dependencies": {
+          "dependsOn": [
+            "Builder"
+          ],
+          "independentOf": []
+        },
+        "capabilities": {
+          "required": [
+            "coding",
+            "terminalExecution"
+          ],
+          "optional": [
+            "responseTime"
+          ]
+        }
+      },
+      "defaultTeam": true,
+      "executionRole": true,
+      "builder": false,
+      "splitsBuilder": false,
+      "independentReview": false,
+      "displayName": "Test/Repro Runner",
+      "catalog": "default",
+      "class": "labor",
+      "cell": "quality",
+      "permission": "scratch-only",
+      "cellLead": false,
+      "promoted": false,
+      "owner": "kairo",
+      "agents": []
+    },
+    "Quality Lead": {
+      "capabilities": {
+        "required": [
+          "reasoning",
+          "coding"
+        ],
+        "optional": []
+      },
+      "metricWeights": {
+        "coding": 0.5,
+        "reasoning": 0.5
+      },
+      "tier": "demanding",
+      "workVolume": 0.2,
+      "nearEquivalenceBand": 0.05,
+      "assessmentRaised": false,
+      "technical": true,
+      "alwaysOn": false,
+      "orchestrator": false,
+      "activation": {
+        "command": "test",
+        "otherwise": "gap"
+      },
+      "profile": {
+        "role": "Quality Lead",
+        "objective": "Own verification strategy independent of implementation: design the tests and checks that prove the approved behavior.",
+        "responsibility": "Specify test designs, acceptance checks and verdicts for the quality cell; never edit files and never approve implementation it coordinated.",
+        "allowedActions": [
+          "read evidence",
+          "search the repository",
+          "write a test plan or verdict"
+        ],
+        "allowedActionIds": [
+          "repo.read",
+          "repo.search",
+          "plan.write"
+        ],
+        "deliverable": "A review that either approves the change or lists real, concrete, file:line-anchored findings \u2014 never a vague 'looks fine' or an unfounded objection.",
+        "riskLevel": "high",
+        "completionCriteria": "Every real file the change touches has been read, and every finding raised is backed by a concrete file:line reference and a real failure scenario.",
+        "escalationConditions": [
+          "the change touches a real security- or data-integrity-sensitive path",
+          "the reviewer's own uncertainty about correctness is high enough that a second, independent pass would materially change the outcome"
+        ],
+        "escalationSignalIds": [
+          "security_sensitive",
+          "high_uncertainty"
+        ],
+        "dependencies": {
+          "dependsOn": [],
+          "independentOf": [
+            "Builder",
+            "Execution Coordinator"
+          ]
+        },
+        "capabilities": {
+          "required": [
+            "reasoning",
+            "coding"
+          ],
+          "optional": []
+        }
+      },
+      "defaultTeam": true,
+      "independentReview": true,
+      "builder": false,
+      "splitsBuilder": false,
+      "executionRole": false,
+      "catalog": "default",
+      "class": "verification",
+      "cell": "quality",
+      "permission": "read-only",
+      "cellLead": true,
+      "promoted": false,
+      "owner": "kairo",
+      "agents": []
+    },
+    "Explorer": {
+      "capabilities": {
+        "required": [
+          "reasoning"
+        ],
+        "optional": [
+          "instructionFollowing",
+          "agenticExecution"
+        ]
+      },
+      "metricWeights": {
+        "reasoning": 0.45,
+        "agenticExecution": 0.25,
+        "coding": 0.3
+      },
+      "tier": "light",
+      "workVolume": 0.5,
+      "nearEquivalenceBand": 0.06,
+      "assessmentRaised": false,
+      "technical": true,
+      "alwaysOn": true,
+      "orchestrator": false,
+      "activation": {
+        "always": true
+      },
+      "profile": {
+        "role": "Explorer",
+        "objective": "Investigate a real question or area of the codebase and come back with real, checkable evidence \u2014 never a guess.",
+        "responsibility": "Read-only reconnaissance: locate the relevant real files, trace how something actually works today, and summarize findings a later role (usually Architect) can act on.",
+        "allowedActions": [
+          "read files",
+          "search/grep the repository",
+          "run read-only inspection commands (e.g. git log, git blame)"
+        ],
+        "allowedActionIds": [
+          "repo.read",
+          "repo.search",
+          "repo.inspect_history"
+        ],
+        "deliverable": "A findings summary with real file:line references for every claim \u2014 no unverified assertion presented as fact.",
+        "riskLevel": "low",
+        "completionCriteria": "Every question the investigation was scoped to answer has a real, cited answer, or is explicitly listed as unresolved with why.",
+        "escalationConditions": [
+          "the area under investigation is large enough that a shallow read risks missing a real contradiction elsewhere in the codebase",
+          "the question requires understanding real architectural intent, not just locating code"
+        ],
+        "escalationSignalIds": [
+          "large_scope",
+          "architectural_intent_required"
+        ],
+        "dependencies": {
+          "dependsOn": [],
+          "independentOf": [
+            "Builder",
+            "Reviewer"
+          ]
+        },
+        "capabilities": {
+          "required": [
+            "reasoning"
+          ],
+          "optional": [
+            "instructionFollowing",
+            "agenticExecution"
+          ]
+        }
+      },
+      "defaultTeam": true,
+      "catalog": "default",
+      "class": "labor",
+      "cell": "design",
+      "permission": "read-only",
+      "cellLead": false,
+      "promoted": false,
+      "owner": "kairo",
+      "agents": []
+    },
+    "Reviewer": {
+      "capabilities": {
+        "required": [
+          "reasoning",
+          "coding"
+        ],
+        "optional": []
+      },
+      "metricWeights": {
+        "coding": 0.5,
+        "reasoning": 0.5
+      },
+      "tier": "demanding",
+      "workVolume": 0.2,
+      "nearEquivalenceBand": 0.05,
+      "assessmentRaised": true,
+      "technical": true,
+      "alwaysOn": false,
+      "orchestrator": false,
+      "activation": {
+        "any": [
+          "lint-command",
+          "typecheck-command"
+        ],
+        "otherwise": "gap"
+      },
+      "profile": {
+        "role": "Reviewer",
+        "objective": "Independently verify a real change is correct, safe, and consistent with this codebase's own conventions \u2014 the team's last real check before delivery.",
+        "responsibility": "Read the real diff with an adversarial eye: look for correctness issues, security issues, and departures from established patterns Builder may have missed or rationalized.",
+        "allowedActions": [
+          "read files",
+          "search/grep the repository",
+          "produce a written review with real file:line findings"
+        ],
+        "allowedActionIds": [
+          "repo.read",
+          "repo.search",
+          "review.write"
+        ],
+        "deliverable": "A review that either approves the change or lists real, concrete, file:line-anchored findings \u2014 never a vague 'looks fine' or an unfounded objection.",
+        "riskLevel": "high",
+        "completionCriteria": "Every real file the change touches has been read, and every finding raised is backed by a concrete file:line reference and a real failure scenario.",
+        "escalationConditions": [
+          "the change touches a real security- or data-integrity-sensitive path",
+          "the reviewer's own uncertainty about correctness is high enough that a second, independent pass would materially change the outcome"
+        ],
+        "escalationSignalIds": [
+          "security_sensitive",
+          "high_uncertainty"
+        ],
+        "dependencies": {
+          "dependsOn": [
+            "Builder",
+            "Frontend Builder",
+            "Backend Builder"
+          ],
+          "independentOf": [
+            "Builder",
+            "Frontend Builder",
+            "Backend Builder"
+          ]
+        },
+        "capabilities": {
+          "required": [
+            "reasoning",
+            "coding"
+          ],
+          "optional": []
+        }
+      },
+      "defaultTeam": true,
+      "independentReview": true,
+      "catalog": "default",
+      "class": "analysis",
+      "cell": "quality",
+      "permission": "read-only",
+      "cellLead": false,
+      "promoted": false,
+      "owner": "kairo",
+      "agents": []
+    },
+    "Documenter": {
+      "capabilities": {
+        "required": [
+          "coding",
+          "instructionFollowing",
+          "responseTime"
+        ],
+        "optional": []
+      },
+      "metricWeights": {
+        "coding": 0.3,
+        "instructionFollowing": 0.5,
+        "responseTime": 0.2
+      },
+      "tier": "light",
+      "workVolume": 0.2,
+      "nearEquivalenceBand": 0.06,
+      "assessmentRaised": false,
+      "technical": true,
+      "alwaysOn": false,
+      "orchestrator": false,
+      "activation": {
+        "any": [
+          "docs",
+          "publishedLibrary"
+        ]
+      },
+      "profile": {
+        "role": "Documenter",
+        "objective": "Keep project documentation aligned with the actual public behavior.",
+        "responsibility": "Write and update documentation using real source and interface evidence.",
+        "allowedActions": [
+          "read files",
+          "search repository",
+          "write documentation"
+        ],
+        "allowedActionIds": [
+          "repo.read",
+          "repo.search",
+          "repo.write"
+        ],
+        "deliverable": "Accurate documentation with working examples and no invented behavior.",
+        "riskLevel": "medium",
+        "completionCriteria": "Documentation matches the implemented behavior and every example was checked.",
+        "escalationConditions": [
+          "the real implementation reveals the plan's approach doesn't actually work and needs Architect to reconsider it",
+          "the change touches a real security- or data-integrity-sensitive path"
+        ],
+        "escalationSignalIds": [
+          "plan_invalidated",
+          "security_sensitive"
+        ],
+        "dependencies": {
+          "dependsOn": [
+            "Architect"
+          ],
+          "independentOf": []
+        },
+        "capabilities": {
+          "required": [
+            "coding",
+            "instructionFollowing",
+            "responseTime"
+          ],
+          "optional": []
+        }
+      },
+      "defaultTeam": false,
+      "builder": false,
+      "splitsBuilder": false,
+      "executionRole": false,
+      "independentReview": false,
+      "catalog": "default",
+      "class": "labor",
+      "cell": "implementation",
+      "permission": "docs-only",
+      "cellLead": false,
+      "promoted": true,
+      "owner": "kairo",
+      "agents": []
+    },
+    "Deliverer": {
+      "capabilities": {
+        "required": [
+          "terminalExecution",
+          "instructionFollowing",
+          "responseTime"
+        ],
+        "optional": []
+      },
+      "metricWeights": {
+        "terminalExecution": 0.4,
+        "instructionFollowing": 0.4,
+        "responseTime": 0.2
+      },
+      "tier": "light",
+      "workVolume": 0.1,
+      "nearEquivalenceBand": 0.06,
+      "assessmentRaised": false,
+      "technical": true,
+      "alwaysOn": false,
+      "orchestrator": false,
+      "activation": {
+        "any": [
+          "gitRemote"
+        ]
+      },
+      "profile": {
+        "role": "Deliverer",
+        "objective": "Deliver finished, verified work: commit it, push the branch and open the pull request.",
+        "responsibility": "Run the git and gh steps the parent authorized, with the commit split and PR text the author supplied; never edit files.",
+        "allowedActions": [
+          "read files",
+          "commit staged work",
+          "push the branch",
+          "open a pull request"
+        ],
+        "allowedActionIds": [
+          "repo.read",
+          "git.commit",
+          "git.push",
+          "pr.open"
+        ],
+        "deliverable": "Commit identities, the pushed branch and the PR URL, with the observed CI status.",
+        "riskLevel": "medium",
+        "completionCriteria": "Every authorized delivery step has an observed result, or an explicit reason it did not run.",
+        "escalationConditions": [
+          "a hook, merge conflict or failing check needs a code change"
+        ],
+        "escalationSignalIds": [
+          "plan_invalidated"
+        ],
+        "dependencies": {
+          "dependsOn": [
+            "Builder"
+          ],
+          "independentOf": []
+        },
+        "capabilities": {
+          "required": [
+            "terminalExecution",
+            "instructionFollowing",
+            "responseTime"
+          ],
+          "optional": []
+        }
+      },
+      "defaultTeam": false,
+      "executionRole": false,
+      "builder": false,
+      "splitsBuilder": false,
+      "independentReview": false,
+      "catalog": "default",
+      "class": "labor",
+      "cell": "delivery",
+      "permission": "authorized-delivery",
+      "cellLead": false,
+      "promoted": true,
+      "owner": "kairo",
+      "agents": []
+    },
+    "Backend Builder": {
+      "capabilities": {
+        "required": [
+          "coding",
+          "terminalExecution",
+          "agenticExecution"
+        ],
+        "optional": [
+          "softwareExecution",
+          "instructionFollowing"
+        ]
+      },
+      "metricWeights": {
+        "coding": 0.45,
+        "agenticExecution": 0.3,
+        "terminalExecution": 0.25
+      },
+      "tier": "standard",
+      "workVolume": 0.5,
+      "nearEquivalenceBand": 0.06,
+      "assessmentRaised": false,
+      "technical": true,
+      "alwaysOn": false,
+      "orchestrator": false,
+      "activation": {
+        "any": []
+      },
+      "profile": {
+        "role": "Backend Builder",
+        "objective": "Implement the approved backend work from Architect's plan.",
+        "responsibility": "Own the backend implementation, coordinating the shared API contract with the other Builder.",
+        "allowedActions": [
+          "read files",
+          "write/edit files",
+          "run build/lint commands to self-check"
+        ],
+        "allowedActionIds": [
+          "repo.read",
+          "repo.write",
+          "build.run",
+          "lint.run"
+        ],
+        "deliverable": "The real code change described by the plan, in a state ready for Test Runner/Reviewer \u2014 not a partial or half-finished implementation.",
+        "riskLevel": "medium",
+        "completionCriteria": "Every file target in the plan is actually changed, the change builds/lints cleanly, and no acceptance criterion from the plan is left unaddressed.",
+        "escalationConditions": [
+          "the real implementation reveals the plan's approach doesn't actually work and needs Architect to reconsider it",
+          "the change touches a real security- or data-integrity-sensitive path"
+        ],
+        "escalationSignalIds": [
+          "plan_invalidated",
+          "security_sensitive"
+        ],
+        "dependencies": {
+          "dependsOn": [
+            "Architect"
+          ],
+          "independentOf": []
+        },
+        "capabilities": {
+          "required": [
+            "coding",
+            "terminalExecution",
+            "agenticExecution"
+          ],
+          "optional": [
+            "softwareExecution",
+            "instructionFollowing"
+          ]
+        }
+      },
+      "defaultTeam": false,
+      "builder": true,
+      "splitsBuilder": true,
+      "executionRole": false,
+      "independentReview": false,
+      "catalog": "legacy",
+      "class": "labor",
+      "cell": "implementation",
+      "permission": "scoped-write",
+      "cellLead": false,
+      "promoted": true,
+      "owner": "kairo",
+      "agents": [],
+      "sourceRole": "Builder"
+    },
+    "Frontend Builder": {
+      "capabilities": {
+        "required": [
+          "coding",
+          "terminalExecution",
+          "agenticExecution"
+        ],
+        "optional": [
+          "softwareExecution",
+          "instructionFollowing"
+        ]
+      },
+      "metricWeights": {
+        "coding": 0.45,
+        "agenticExecution": 0.3,
+        "terminalExecution": 0.25
+      },
+      "tier": "standard",
+      "workVolume": 0.5,
+      "nearEquivalenceBand": 0.06,
+      "assessmentRaised": false,
+      "technical": true,
+      "alwaysOn": false,
+      "orchestrator": false,
+      "activation": {
+        "any": []
+      },
+      "profile": {
+        "role": "Frontend Builder",
+        "objective": "Implement the approved frontend work from Architect's plan.",
+        "responsibility": "Own the frontend implementation, coordinating the shared API contract with the other Builder.",
+        "allowedActions": [
+          "read files",
+          "write/edit files",
+          "run build/lint commands to self-check"
+        ],
+        "allowedActionIds": [
+          "repo.read",
+          "repo.write",
+          "build.run",
+          "lint.run"
+        ],
+        "deliverable": "The real code change described by the plan, in a state ready for Test Runner/Reviewer \u2014 not a partial or half-finished implementation.",
+        "riskLevel": "medium",
+        "completionCriteria": "Every file target in the plan is actually changed, the change builds/lints cleanly, and no acceptance criterion from the plan is left unaddressed.",
+        "escalationConditions": [
+          "the real implementation reveals the plan's approach doesn't actually work and needs Architect to reconsider it",
+          "the change touches a real security- or data-integrity-sensitive path"
+        ],
+        "escalationSignalIds": [
+          "plan_invalidated",
+          "security_sensitive"
+        ],
+        "dependencies": {
+          "dependsOn": [
+            "Architect"
+          ],
+          "independentOf": []
+        },
+        "capabilities": {
+          "required": [
+            "coding",
+            "terminalExecution",
+            "agenticExecution"
+          ],
+          "optional": [
+            "softwareExecution",
+            "instructionFollowing"
+          ]
+        }
+      },
+      "defaultTeam": false,
+      "builder": true,
+      "splitsBuilder": true,
+      "executionRole": false,
+      "independentReview": false,
+      "catalog": "legacy",
+      "class": "labor",
+      "cell": "implementation",
+      "permission": "scoped-write",
+      "cellLead": false,
+      "promoted": true,
+      "owner": "kairo",
+      "agents": [],
+      "sourceRole": "Builder"
+    },
+    "Debugger (fix)": {
+      "workVolume": 0.3,
+      "technical": true,
+      "alwaysOn": false,
+      "orchestrator": false,
+      "activation": {
+        "any": []
+      },
+      "profile": {
+        "role": "Debugger (fix)",
+        "objective": "Implement the bounded repair plan supplied by Debugger (diagnosis), and prove it with a regression test.",
+        "responsibility": "Apply the supplied diagnosis and acceptance criteria, make the minimal implementation change, and escalate when observations contradict the plan.",
+        "allowedActions": [
+          "read files",
+          "write/edit files",
+          "run tests and reproduction commands"
+        ],
+        "allowedActionIds": [
+          "repo.read",
+          "repo.write",
+          "test.write",
+          "test.run"
+        ],
+        "deliverable": "The specified fix with a regression test that fails before the change and passes after it, linked to the supplied diagnosis.",
+        "riskLevel": "medium",
+        "completionCriteria": "The supplied acceptance criteria pass, the regression no longer reproduces, and unexpected behavior is escalated rather than independently re-diagnosed.",
+        "escalationConditions": [
+          "the supplied diagnosis or repair plan is missing, ambiguous, or contradicted by observed behavior",
+          "the failure is in a real security- or data-integrity-sensitive path"
+        ],
+        "escalationSignalIds": [
+          "plan_invalidated",
+          "security_sensitive"
+        ],
+        "dependencies": {
+          "dependsOn": [
+            "Debugger (diagnosis)"
+          ],
+          "independentOf": []
+        },
+        "capabilities": {
+          "required": [
+            "coding",
+            "terminalExecution",
+            "agenticExecution"
+          ],
+          "optional": [
+            "softwareExecution",
+            "instructionFollowing"
+          ]
+        }
+      },
+      "capabilities": {
+        "required": [
+          "coding",
+          "terminalExecution",
+          "agenticExecution"
+        ],
+        "optional": [
+          "softwareExecution",
+          "instructionFollowing"
+        ]
+      },
+      "metricWeights": {
+        "coding": 0.45,
+        "agenticExecution": 0.3,
+        "terminalExecution": 0.25
+      },
+      "tier": "standard",
+      "nearEquivalenceBand": 0.06,
+      "assessmentRaised": false,
+      "defaultTeam": false,
+      "builder": true,
+      "catalog": "legacy",
+      "class": "labor",
+      "cell": "implementation",
+      "permission": "scoped-write",
+      "cellLead": false,
+      "promoted": false,
+      "owner": "kairo",
+      "agents": []
+    },
+    "Test Runner": {
+      "capabilities": {
+        "required": [
+          "coding",
+          "terminalExecution"
+        ],
+        "optional": [
+          "responseTime"
+        ]
+      },
+      "metricWeights": {
+        "coding": 0.5,
+        "terminalExecution": 0.3,
+        "responseTime": 0.2
+      },
+      "tier": "light",
+      "workVolume": 0.6,
+      "nearEquivalenceBand": 0.06,
+      "assessmentRaised": false,
+      "technical": true,
+      "alwaysOn": false,
+      "orchestrator": false,
+      "activation": {
+        "any": []
+      },
+      "profile": {
+        "role": "Test Runner",
+        "objective": "Verify the real behavior of a change, including its real edge cases \u2014 not just the happy path Builder already checked.",
+        "responsibility": "Write and run real tests that would catch a real regression, deliberately probing edge cases and failure modes the implementation might have missed.",
+        "allowedActions": [
+          "read files",
+          "write/edit test files",
+          "run test commands"
+        ],
+        "allowedActionIds": [
+          "repo.read",
+          "test.write",
+          "test.run"
+        ],
+        "deliverable": "A real, passing test suite covering the change's stated behavior and its real edge cases, with any gap found reported honestly.",
+        "riskLevel": "medium",
+        "completionCriteria": "The relevant real test command passes, and the edge cases specific to this change (not just a generic checklist) are actually covered.",
+        "escalationConditions": [
+          "the edge cases under test require reasoning about a real, non-obvious interaction between subsystems"
+        ],
+        "escalationSignalIds": [
+          "cross_subsystem"
+        ],
+        "dependencies": {
+          "dependsOn": [
+            "Builder"
+          ],
+          "independentOf": []
+        },
+        "capabilities": {
+          "required": [
+            "coding",
+            "terminalExecution"
+          ],
+          "optional": [
+            "responseTime"
+          ]
+        }
+      },
+      "defaultTeam": false,
+      "executionRole": true,
+      "catalog": "legacy",
+      "class": "labor",
+      "cell": "quality",
+      "permission": "scratch-only",
+      "cellLead": false,
+      "promoted": false,
+      "owner": "kairo",
+      "agents": []
+    },
+    "Architect": {
+      "capabilities": {
+        "required": [
+          "reasoning",
+          "coding",
+          "agenticExecution"
+        ],
+        "optional": [
+          "instructionFollowing"
+        ]
+      },
+      "metricWeights": {
+        "reasoning": 0.4,
+        "coding": 0.3,
+        "agenticExecution": 0.3
+      },
+      "tier": "demanding",
+      "workVolume": 0.2,
+      "nearEquivalenceBand": 0.03,
+      "assessmentRaised": false,
+      "technical": true,
+      "alwaysOn": false,
+      "orchestrator": false,
+      "activation": {
+        "any": []
+      },
+      "profile": {
+        "role": "Architect",
+        "objective": "Turn a real requirement (and, when available, Explorer's findings) into a concrete, buildable plan \u2014 decide the approach before any code changes.",
+        "responsibility": "Design and sequence the real work: which files change, in what order, what the acceptance criteria are, and what tradeoffs were considered and rejected.",
+        "allowedActions": [
+          "read files",
+          "search/grep the repository",
+          "produce a written plan or design document"
+        ],
+        "allowedActionIds": [
+          "repo.read",
+          "repo.search",
+          "plan.write"
+        ],
+        "deliverable": "A plan concrete enough for Builder to execute without re-deciding the approach \u2014 real file targets, real ordering, real acceptance criteria.",
+        "riskLevel": "high",
+        "completionCriteria": "The plan covers every real file the work will touch, states its acceptance criteria explicitly, and names the tradeoffs it chose between.",
+        "escalationConditions": [
+          "the requirement touches multiple subsystems whose real interaction isn't already well understood",
+          "a wrong architectural decision here would be expensive to reverse once Builder has acted on it"
+        ],
+        "escalationSignalIds": [
+          "cross_subsystem",
+          "high_reversal_cost"
+        ],
+        "dependencies": {
+          "dependsOn": [
+            "Explorer"
+          ],
+          "independentOf": []
+        },
+        "capabilities": {
+          "required": [
+            "reasoning",
+            "coding",
+            "agenticExecution"
+          ],
+          "optional": [
+            "instructionFollowing"
+          ]
+        }
+      },
+      "defaultTeam": false,
+      "catalog": "legacy",
+      "class": "analysis",
+      "cell": "design",
+      "permission": "read-only",
+      "cellLead": false,
+      "promoted": false,
+      "owner": "kairo",
+      "agents": []
+    }
+  },
+  "roleCapabilities": {
+    "Builder": {
+      "required": [
+        "coding",
+        "terminalExecution",
+        "agenticExecution"
+      ],
+      "optional": [
+        "softwareExecution",
+        "instructionFollowing"
+      ]
+    },
+    "Technical Lead": {
+      "required": [
+        "reasoning",
+        "coding",
+        "agenticExecution"
+      ],
+      "optional": [
+        "instructionFollowing"
+      ]
+    },
+    "Security Reviewer": {
+      "required": [
+        "reasoning",
+        "coding"
+      ],
+      "optional": []
+    },
+    "Test Repro Runner": {
+      "required": [
+        "coding",
+        "terminalExecution"
+      ],
+      "optional": [
+        "responseTime"
+      ]
+    },
+    "Quality Lead": {
+      "required": [
+        "reasoning",
+        "coding"
+      ],
+      "optional": []
+    },
+    "Explorer": {
+      "required": [
+        "reasoning"
+      ],
+      "optional": [
+        "instructionFollowing",
+        "agenticExecution"
+      ]
+    },
+    "Reviewer": {
+      "required": [
+        "reasoning",
+        "coding"
+      ],
+      "optional": []
+    },
+    "Documenter": {
+      "required": [
+        "coding",
+        "instructionFollowing",
+        "responseTime"
+      ],
+      "optional": []
+    },
+    "Deliverer": {
+      "required": [
+        "terminalExecution",
+        "instructionFollowing",
+        "responseTime"
+      ],
+      "optional": []
+    },
+    "Backend Builder": {
+      "required": [
+        "coding",
+        "terminalExecution",
+        "agenticExecution"
+      ],
+      "optional": [
+        "softwareExecution",
+        "instructionFollowing"
+      ]
+    },
+    "Frontend Builder": {
+      "required": [
+        "coding",
+        "terminalExecution",
+        "agenticExecution"
+      ],
+      "optional": [
+        "softwareExecution",
+        "instructionFollowing"
+      ]
+    },
+    "Debugger (fix)": {
+      "required": [
+        "coding",
+        "terminalExecution",
+        "agenticExecution"
+      ],
+      "optional": [
+        "softwareExecution",
+        "instructionFollowing"
+      ]
+    },
+    "Test Runner": {
+      "required": [
+        "coding",
+        "terminalExecution"
+      ],
+      "optional": [
+        "responseTime"
+      ]
+    },
+    "Architect": {
+      "required": [
+        "reasoning",
+        "coding",
+        "agenticExecution"
+      ],
+      "optional": [
+        "instructionFollowing"
+      ]
+    }
+  },
+  "ownedAptitudeEvidence": [
+    {
+      "adapterId": "codex",
+      "modelId": "gpt-6-luna",
+      "role": "Explorer",
+      "verdict": "pass",
+      "origin": "operational",
+      "executionKind": "real-bridge",
+      "probeId": "explorer.find-symbol-v1",
+      "probeVersion": "1",
+      "validatorId": "explorer.find-symbol-v1",
+      "validatorVersion": "1"
+    }
+  ],
+  "roleTelemetry": [
+    {
+      "source": "outcome",
+      "adapterId": "codex",
+      "modelId": "gpt-6-luna",
+      "role": "Explorer",
+      "status": "completed",
+      "result": "pass",
+      "at": "2026-11-13T21:52:00.000Z"
+    },
+    {
+      "source": "outcome",
+      "adapterId": "codex",
+      "modelId": "gpt-6-luna",
+      "role": "Explorer",
+      "status": "completed",
+      "result": "pass",
+      "at": "2026-11-13T21:52:00.000Z"
+    },
+    {
+      "source": "outcome",
+      "adapterId": "codex",
+      "modelId": "gpt-6-luna",
+      "role": "Explorer",
+      "status": "completed",
+      "result": "pass",
+      "at": "2026-11-13T21:52:00.000Z"
+    },
+    {
+      "source": "outcome",
+      "adapterId": "codex",
+      "modelId": "gpt-6-luna",
+      "role": "Explorer",
+      "status": "completed",
+      "result": "pass",
+      "at": "2026-11-13T21:52:00.000Z"
+    },
+    {
+      "source": "outcome",
+      "adapterId": "codex",
+      "modelId": "gpt-6-luna",
+      "role": "Explorer",
+      "status": "completed",
+      "result": "pass",
+      "at": "2026-11-13T21:52:00.000Z"
+    }
+  ],
+  "projectDemand": null,
+  "rebuildProfile": {
+    "architecture": {
+      "pattern": "Synthetic application"
+    },
+    "risks": [],
+    "roleRequirements": [
+      {
+        "role": "Builder",
+        "capabilities": [
+          "coding",
+          "terminalExecution",
+          "agenticExecution",
+          "softwareExecution",
+          "instructionFollowing"
+        ],
+        "reason": "Synthetic requirement"
+      },
+      {
+        "role": "Technical Lead",
+        "capabilities": [
+          "reasoning",
+          "coding",
+          "agenticExecution",
+          "instructionFollowing"
+        ],
+        "reason": "Synthetic requirement"
+      },
+      {
+        "role": "Security Reviewer",
+        "capabilities": [
+          "reasoning",
+          "coding"
+        ],
+        "reason": "Synthetic requirement"
+      },
+      {
+        "role": "Test Repro Runner",
+        "capabilities": [
+          "coding",
+          "terminalExecution",
+          "responseTime"
+        ],
+        "reason": "Synthetic requirement"
+      },
+      {
+        "role": "Quality Lead",
+        "capabilities": [
+          "reasoning",
+          "coding"
+        ],
+        "reason": "Synthetic requirement"
+      },
+      {
+        "role": "Explorer",
+        "capabilities": [
+          "reasoning",
+          "instructionFollowing",
+          "agenticExecution"
+        ],
+        "reason": "Synthetic requirement"
+      },
+      {
+        "role": "Reviewer",
+        "capabilities": [
+          "reasoning",
+          "coding"
+        ],
+        "reason": "Synthetic requirement"
+      },
+      {
+        "role": "Documenter",
+        "capabilities": [
+          "coding",
+          "instructionFollowing",
+          "responseTime"
+        ],
+        "reason": "Synthetic requirement"
+      },
+      {
+        "role": "Deliverer",
+        "capabilities": [
+          "terminalExecution",
+          "instructionFollowing",
+          "responseTime"
+        ],
+        "reason": "Synthetic requirement"
+      }
+    ],
+    "demandAssessment": null
+  },
+  "sensitivity": {
+    "ownedEvidenceBuilderLuna": [
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6-luna",
+        "role": "Builder",
+        "verdict": "pass",
+        "origin": "operational",
+        "executionKind": "real-bridge",
+        "probeId": "builder.apply-fix-v1",
+        "probeVersion": "1",
+        "validatorId": "builder.apply-fix-v1",
+        "validatorVersion": "1"
+      }
+    ],
+    "telemetryBuilderTerraFail": [
+      {
+        "source": "outcome",
+        "adapterId": "codex",
+        "modelId": "gpt-6.1-terra",
+        "role": "Builder",
+        "status": "completed",
+        "result": "fail",
+        "at": "2026-11-13T21:52:00.000Z"
+      },
+      {
+        "source": "outcome",
+        "adapterId": "codex",
+        "modelId": "gpt-6.1-terra",
+        "role": "Builder",
+        "status": "completed",
+        "result": "fail",
+        "at": "2026-11-13T21:52:00.000Z"
+      },
+      {
+        "source": "outcome",
+        "adapterId": "codex",
+        "modelId": "gpt-6.1-terra",
+        "role": "Builder",
+        "status": "completed",
+        "result": "fail",
+        "at": "2026-11-13T21:52:00.000Z"
+      },
+      {
+        "source": "outcome",
+        "adapterId": "codex",
+        "modelId": "gpt-6.1-terra",
+        "role": "Builder",
+        "status": "completed",
+        "result": "fail",
+        "at": "2026-11-13T21:52:00.000Z"
+      },
+      {
+        "source": "outcome",
+        "adapterId": "codex",
+        "modelId": "gpt-6.1-terra",
+        "role": "Builder",
+        "status": "completed",
+        "result": "fail",
+        "at": "2026-11-13T21:52:00.000Z"
+      },
+      {
+        "source": "outcome",
+        "adapterId": "codex",
+        "modelId": "gpt-6.1-terra",
+        "role": "Builder",
+        "status": "completed",
+        "result": "fail",
+        "at": "2026-11-13T21:52:00.000Z"
+      }
+    ],
+    "telemetryQualityLeadFableFail": [
+      {
+        "source": "outcome",
+        "adapterId": "claude",
+        "modelId": "claude-fable-5-1",
+        "role": "Quality Lead",
+        "status": "completed",
+        "result": "fail",
+        "at": "2026-11-13T21:52:00.000Z"
+      },
+      {
+        "source": "outcome",
+        "adapterId": "claude",
+        "modelId": "claude-fable-5-1",
+        "role": "Quality Lead",
+        "status": "completed",
+        "result": "fail",
+        "at": "2026-11-13T21:52:00.000Z"
+      },
+      {
+        "source": "outcome",
+        "adapterId": "claude",
+        "modelId": "claude-fable-5-1",
+        "role": "Quality Lead",
+        "status": "completed",
+        "result": "fail",
+        "at": "2026-11-13T21:52:00.000Z"
+      },
+      {
+        "source": "outcome",
+        "adapterId": "claude",
+        "modelId": "claude-fable-5-1",
+        "role": "Quality Lead",
+        "status": "completed",
+        "result": "fail",
+        "at": "2026-11-13T21:52:00.000Z"
+      },
+      {
+        "source": "outcome",
+        "adapterId": "claude",
+        "modelId": "claude-fable-5-1",
+        "role": "Quality Lead",
+        "status": "completed",
+        "result": "fail",
+        "at": "2026-11-13T21:52:00.000Z"
+      },
+      {
+        "source": "outcome",
+        "adapterId": "claude",
+        "modelId": "claude-fable-5-1",
+        "role": "Quality Lead",
+        "status": "completed",
+        "result": "fail",
+        "at": "2026-11-13T21:52:00.000Z"
+      }
+    ],
+    "highDemandProfile": {
+      "architecture": {
+        "pattern": "Layered or Clean Architecture"
+      },
+      "risks": [
+        {
+          "kind": "no-test-command"
+        },
+        {
+          "kind": "no-static-checks"
+        },
+        {
+          "kind": "env-file-present"
+        }
+      ],
+      "roleRequirements": [
+        {
+          "role": "Builder",
+          "capabilities": [
+            "coding",
+            "terminalExecution",
+            "agenticExecution",
+            "softwareExecution",
+            "instructionFollowing"
+          ],
+          "reason": "Synthetic requirement"
+        },
+        {
+          "role": "Technical Lead",
+          "capabilities": [
+            "reasoning",
+            "coding",
+            "agenticExecution",
+            "instructionFollowing"
+          ],
+          "reason": "Synthetic requirement"
+        },
+        {
+          "role": "Security Reviewer",
+          "capabilities": [
+            "reasoning",
+            "coding"
+          ],
+          "reason": "Synthetic requirement"
+        },
+        {
+          "role": "Test Repro Runner",
+          "capabilities": [
+            "coding",
+            "terminalExecution",
+            "responseTime"
+          ],
+          "reason": "Synthetic requirement"
+        },
+        {
+          "role": "Quality Lead",
+          "capabilities": [
+            "reasoning",
+            "coding"
+          ],
+          "reason": "Synthetic requirement"
+        },
+        {
+          "role": "Explorer",
+          "capabilities": [
+            "reasoning",
+            "instructionFollowing",
+            "agenticExecution"
+          ],
+          "reason": "Synthetic requirement"
+        },
+        {
+          "role": "Reviewer",
+          "capabilities": [
+            "reasoning",
+            "coding"
+          ],
+          "reason": "Synthetic requirement"
+        },
+        {
+          "role": "Documenter",
+          "capabilities": [
+            "coding",
+            "instructionFollowing",
+            "responseTime"
+          ],
+          "reason": "Synthetic requirement"
+        },
+        {
+          "role": "Deliverer",
+          "capabilities": [
+            "terminalExecution",
+            "instructionFollowing",
+            "responseTime"
+          ],
+          "reason": "Synthetic requirement"
+        }
+      ],
+      "demandAssessment": null
+    }
+  }
+}

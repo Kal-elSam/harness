@@ -90,7 +90,8 @@ export function createProviderConnections({
     if (step.kind !== "exit") return { authentication: { state: "unknown", reason: failureReason(step.kind), ...base }, identifier: null, subscriptionType: null };
     const parsed = AUTH_PARSERS[providerId](step);
     const fingerprint = parsed.state === "authenticated" ? computeAccountFingerprint(parsed.identifier) : null;
-    const authentication = { state: parsed.state, ...base, accountFingerprint: fingerprint };
+    // Additive: the exit code of the status command, so a caller can tell a command that ran successfully from one that failed while printing a plausible answer.
+    const authentication = { state: parsed.state, ...base, accountFingerprint: fingerprint, statusExitCode: step.code };
     if (parsed.reason) authentication.reason = parsed.reason;
     if (providerId === "cursor") authentication.advisory = true; // status is not a proof a real call works (cursor-auth.js)
     return { authentication, identifier: parsed.identifier, subscriptionType: parsed.subscriptionType ?? null };

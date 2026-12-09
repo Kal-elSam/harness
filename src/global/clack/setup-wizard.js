@@ -3,6 +3,7 @@ import { BRAND, getAgentLabel, WIZARD_COPY } from "../brand/index.js";
 import { canUseSetupInk } from "../ink/terminal.js";
 import { shouldUseClackWizard } from "../ink/setup-routing.js";
 import { describeComponentCatalog, DEFAULT_COMPONENT_IDS } from "../component-registry.js";
+import { findHarnessLinkConflicts, formatSddConflictNotice, readSavedComponentIds } from "../global-installer.js";
 import { loadConsentAudit } from "../policy.js";
 import {
   GLOBAL_AGENT_IDS,
@@ -107,7 +108,12 @@ export async function runSetupWizard({
     }
 
     const agents = validateAdapterIds(agentSelection);
-    const defaultComponents = [...DEFAULT_COMPONENT_IDS];
+    // An existing install starts from its saved selection (the one read sync and setup use); a new install from
+    // the catalog defaults. What is ticked or unticked from there is an explicit selection.
+    const savedComponentIds = await readSavedComponentIds(homeDir).catch(() => null);
+    const defaultComponents = savedComponentIds == null
+      ? [...DEFAULT_COMPONENT_IDS]
+      : (savedComponentIds.length > 0 ? [...savedComponentIds] : ["__none__"]);
     const componentSelection = await prompts.multiselect({
       message: WIZARD_COPY.componentsPrompt,
       options: [
@@ -133,6 +139,16 @@ export async function runSetupWizard({
       componentSelection,
       { workspaceRoot }
     );
+
+    // A component link conflict is looked for before the preview and before the confirmation: nothing would be
+    // written, so there is nothing to confirm. The caller reports the conflict and fails the setup.
+    const conflicts = await findHarnessLinkConflicts({
+      packageRoot, workspaceRoot, homeDir, components: selectedComponents, noDefaultComponents
+    });
+    if (conflicts.length > 0) {
+      prompts.outro?.("Setup stopped: a symbolic link stands where Kairo writes. Nothing was written.");
+      return { cancelled: false, usedWizard: true, blocked: true, agents, components: selectedComponents, noDefaultComponents, conflicts };
+    }
 
     const preview = await buildSetupPreview({
       homeDir,
@@ -200,6 +216,8 @@ export function renderSetupWizardResult(result, { dryRun = false, prompts = defa
     formatResultNote(result, { dryRun }),
     dryRun ? WIZARD_COPY.resultDryRunTitle : WIZARD_COPY.resultSuccessTitle
   );
+  const conflictNotice = formatSddConflictNotice(result, result.homeDir, { dryRun });
+  if (conflictNotice) prompts.note(conflictNotice, "SDD files kept");
   prompts.outro(dryRun ? WIZARD_COPY.outroDryRun : WIZARD_COPY.outroSuccess);
 }
 

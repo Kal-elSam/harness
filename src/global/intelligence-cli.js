@@ -12,11 +12,17 @@ import { BRAND } from "./brand/index.js";
 import { formatCliCommand } from "./brand/cli.js";
 import { resolveSessionOverride } from "./intelligence-session.js";
 
-import { buildAptitudeAuthorizationRequest, executeAuthorizedAptitudeRun, stageOneResultsFromEvidence } from "./intelligence/role-aptitude-run.js";
-import { createRunInvokeAdapter } from "./intelligence/role-aptitude-invoke.js";
+import {
+  buildAptitudeAuthorizationRequest, createStage1SnapshotStore, executeAuthorizedAptitudeRun, planFromStage1Snapshot,
+  stage1SnapshotMaterialChanges, stageOneResultsFromEvidence
+} from "./intelligence/role-aptitude-run.js";
+import { readEvidenceReader, unreadableEvidenceReader } from "./intelligence/role-aptitude-state.js";
+import { createRunInvokeAdapter, ROLE_APTITUDE_INVOKE_ADAPTER_VERSION } from "./intelligence/role-aptitude-invoke.js";
+import { servedIdentityCapabilities } from "./intelligence/role-aptitude-providers.js";
 import { startRun } from "./runtime/run-manager.js";
 import { createPersistentRoleAptitudeEvidenceStore } from "./intelligence/role-aptitude-evidence.js";
-import { buildAptitudePlan, readOnlyAptitudeRoles } from "./intelligence/role-aptitude-plan.js";
+import { buildAptitudePlan, isAvailableAptitudeRole, readOnlyAptitudeRoles } from "./intelligence/role-aptitude-plan.js";
+import { buildAptitudeCoverage, formatOfflineCoverage, readOfflineAptitudeInputs } from "./intelligence/role-aptitude-offline.js";
 import { listRoleAptitudeProbes } from "./intelligence/role-aptitude-probes.js";
 import { createSubscriptionBridge } from "./intelligence/role-aptitude-subscription-bridge.js";
 import { assertOperationalAuthorization } from "./intelligence/role-aptitude-authorization.js";
@@ -31,6 +37,7 @@ export async function runIntelligenceCli(options, packageManifest, deps = {}) {
   const action = options.intelligenceAction ?? "status";
   // Refuse before profile, catalog, telemetry or provider discovery.
   if (action === "aptitude-run") {
+    if (options.aptitudeOffline) throw new Error("aptitude-run: --offline is a planning mode of aptitude-plan only; a run recomputes its plan from current inputs and never runs offline");
     let authorization = options.aptitudeAuthorization;
     if (typeof authorization === "string") {
       try { authorization = JSON.parse(authorization); }
@@ -48,7 +55,21 @@ export async function runIntelligenceCli(options, packageManifest, deps = {}) {
       const result = await assertOperationalAuthorization(grant, authorizationContext);
       if (!result.ok) throw new Error(`aptitude-run: authorization refused (${result.code}): ${result.reason}`);
     }
-    const plan = await printAptitudePlan(options, deps, true);
+    const freshPlan = await printAptitudePlan(options, deps, true);
+    // A plan that plans nothing because of a reported blocker (for example an adapter without a served-identity source)
+    // is never executed: name the blocker instead of failing on an empty binding.
+    if (freshPlan.blockers?.length && (freshPlan.totals?.calls ?? 0) === 0) {
+      throw new Error(`aptitude-run: refused: ${aptitudeBlockerSummary(freshPlan)}`);
+    }
+    const stage = authorization.stage ?? 1;
+    let plan = freshPlan;
+    // Stage 2 of an adaptive plan continues from the stored stage-1 snapshot, never from a replan.
+    if (stage === 2 && typeof freshPlan.fingerprint === "string") {
+      if (!authorization.snapshotDigest) {
+        throw new Error("aptitude-run: stage 2 requires the stage-1 snapshot binding (snapshotDigest); request it with --authorization request-stage-2 --snapshot <digest>");
+      }
+      plan = await authorizedStageTwoPlan(authorization.snapshotDigest, { deps, homeDir: deps.homeDir ?? resolveHomeDir(), plan: freshPlan });
+    }
     const evidenceStore = deps.evidenceStore ?? await createPersistentRoleAptitudeEvidenceStore({
       homeDir: deps.homeDir ?? resolveHomeDir()
     });
@@ -61,6 +82,8 @@ export async function runIntelligenceCli(options, packageManifest, deps = {}) {
         return output;
       };
       wrapped.executionKind = adapter.executionKind;
+      // The adapter's own version is recorded on every new row; the wrapper must not drop it.
+      if (adapter.adapterVersion !== undefined) wrapped.adapterVersion = adapter.adapterVersion;
       return wrapped;
     };
     // Adapter construction stays behind the executor's exact binding checks.
@@ -68,9 +91,10 @@ export async function runIntelligenceCli(options, packageManifest, deps = {}) {
       homeDir: deps.homeDir ?? resolveHomeDir(), startRun: deps.startRun ?? startRun
     }));
     const report = await executeAuthorizedAptitudeRun({
-      plan, stage: authorization.stage ?? 1, authorization,
+      plan, stage, authorization,
       invokeAdapter: deps.invokeAdapter ? captureTokens(deps.invokeAdapter) : undefined,
       createInvokeAdapter,
+      snapshotStore: deps.snapshotStore ?? createStage1SnapshotStore({ homeDir: deps.homeDir ?? resolveHomeDir() }),
       evidenceStore: { ...evidenceStore, recordAttempt: fields => {
         const recorded = evidenceStore.recordAttempt({ ...fields, tokens });
         tokens = null;
@@ -428,14 +452,43 @@ async function runIntelligenceAsk({
   return outcome;
 }
 
+/**
+ * The stage-2 plan derived from the stored stage-1 snapshot (read-only). Refuses, demanding a replan and a new
+ * authorization, when the snapshot is missing, damaged or the current inputs differ materially from it.
+ */
+async function authorizedStageTwoPlan(digest, { deps, homeDir, plan }) {
+  const store = deps.snapshotStore ?? createStage1SnapshotStore({ homeDir });
+  const read = await store.read(digest);
+  if (!read.ok) throw new Error(`aptitude: stage-1 snapshot unavailable (${read.code}): ${read.detail}; replan and request a new authorization`);
+  const changes = stage1SnapshotMaterialChanges(read.snapshot, plan);
+  if (changes.length) throw new Error(`aptitude: stage-1 snapshot is stale: material change (${changes.join(", ")}); replan and request a new authorization`);
+  return planFromStage1Snapshot(read.snapshot);
+}
+
+/** One line per blocker of a plan, naming code, scope, affected candidates and the resolution requested before planning more probes. */
+function aptitudeBlockerSummary(plan) {
+  return `no probe is planned: ${plan.blockers.map(item => `${item.code} (${item.scope} ${item.adapterId}, ${item.affectedCandidates.length} candidate(s) affected): ${item.detail}; ${item.resolution}`).join("; ")}. Resolve it before planning more probes`;
+}
+
 async function printAptitudePlan(options, deps, silent = false) {
-  const preflightProject = deps.preflightProject ?? (async args => {
-    const { createConversationService } = await import("./team/service.js");
-    return createConversationService().preflightProject(args);
-  });
-  const { candidates: inputs } = await preflightProject({ cwd: options.cwd, mode: "catalog" });
-  const candidates = inputs.teamSelectionPool ?? inputs.scoredAll ?? [];
   const homeDir = deps.homeDir ?? resolveHomeDir();
+  // Offline (S16): the persisted routing inputs only. The service preflight below is never called: its snapshot spawns provider CLIs,
+  // reads benchmark sources from the network and rewrites the routing-input cache.
+  if (options.aptitudeOffline && options.aptitudeAuthorization) {
+    throw new Error("aptitude-plan: --offline cannot request an authorization binding (--authorization): a binding must come from a plan of current inputs, which aptitude-run recomputes");
+  }
+  let offline = null;
+  let inputs;
+  if (options.aptitudeOffline) {
+    ({ candidates: inputs, offline } = await (deps.readOfflineAptitudeInputs ?? readOfflineAptitudeInputs)({ homeDir, cwd: options.cwd }));
+  } else {
+    const preflightProject = deps.preflightProject ?? (async args => {
+      const { createConversationService } = await import("./team/service.js");
+      return createConversationService().preflightProject(args);
+    });
+    ({ candidates: inputs } = await preflightProject({ cwd: options.cwd, mode: "catalog" }));
+  }
+  const candidates = inputs.teamSelectionPool ?? inputs.scoredAll ?? [];
   const [sessions, runs] = await Promise.all([
     Promise.resolve().then(() => (deps.readAgentSessionTelemetry ?? readAgentSessionTelemetry)({
       projectsDir: join(homeDir, ".claude", "projects"),
@@ -456,16 +509,40 @@ async function printAptitudePlan(options, deps, silent = false) {
   let roles = options.aptitudeRoles ?? undefined;
   if (options.aptitudeReadOnlyRoles) {
     const readOnly = readOnlyAptitudeRoles(probes);
-    roles = roles ? roles.filter(role => readOnly.includes(role)) : readOnly;
+    // Read-only is not a request: an available role joins only when named with --roles.
+    roles = roles ? roles.filter(role => readOnly.includes(role)) : readOnly.filter(role => !isAvailableAptitudeRole(role));
   }
-  const plan = (deps.buildAptitudePlan ?? buildAptitudePlan)({ probes, candidates, capabilityByRole, roles,
-    teamProviders: deps.teamProviders ?? await resolveTeamProviders({ homeDir, workspaceRoot: options.cwd ?? undefined }), providerCapacity: inputs.providerCapacity, roleTelemetry });
+  // Own evidence is consulted read-only before planning; a failed read is an unreadable reader (never QUALIFIED).
+  let evidence;
+  try { evidence = deps.evidenceReader ?? await readEvidenceReader({ homeDir, accountKey: deps.accountKey }); }
+  catch (error) { evidence = unreadableEvidenceReader(error); }
+  // Experiment scope: restricts the candidate pool of THIS plan only; it is recorded in the plan and never stored.
+  const experimentScope = options.aptitudeProviders ? { providers: options.aptitudeProviders } : undefined;
+  // Owner-approved grant limits: bound into the plan (and so its fingerprint and binding) only when given.
+  const grantLimits = { ...(options.aptitudeAbsoluteTimeoutMs == null ? {} : { absoluteTimeoutMs: options.aptitudeAbsoluteTimeoutMs }),
+    ...(options.aptitudeMaxOutputBytes == null ? {} : { maxOutputBytes: options.aptitudeMaxOutputBytes }) };
+  const teamProviders = deps.teamProviders ?? await resolveTeamProviders({ homeDir, workspaceRoot: options.cwd ?? undefined });
+  // What each adapter can reliably confirm about the model that served a call: the provider policy declaration (the
+  // same one the invoke bridge reads), with the adapter version recorded on every row. Planning never writes it anywhere.
+  const identityCapabilities = deps.identityCapabilities ?? servedIdentityCapabilities(teamProviders, { extra: { adapterVersion: ROLE_APTITUDE_INVOKE_ADAPTER_VERSION } });
+  const built = (deps.buildAptitudePlan ?? buildAptitudePlan)({ probes, candidates, capabilityByRole, roles, evidence, experimentScope,
+    ...(Object.keys(grantLimits).length ? { grantLimits } : {}), identityCapabilities,
+    teamProviders, providerCapacity: inputs.providerCapacity, roleTelemetry });
+  // The offline block and the coverage sit beside the plan; they never enter its fingerprint.
+  const plan = offline ? { ...built, offline, coverage: buildAptitudeCoverage({ plan: built, candidates: inputs, teamProviders, identityCapabilities }) } : built;
   if (silent) return plan;
   if (options.aptitudeAuthorization === "request-stage-2") {
     // Stage 2 is resolved from stored stage-1 results before authorization is requested.
     const store = deps.evidenceStore ?? await createPersistentRoleAptitudeEvidenceStore({ homeDir });
-    const stageOneResults = stageOneResultsFromEvidence(plan, store, { accountKey: deps.accountKey });
-    const request = buildAptitudeAuthorizationRequest({ plan, stage: 2, stageOneResults });
+    let stagePlan = plan;
+    if (typeof plan.fingerprint === "string") {
+      if (!options.aptitudeSnapshot) {
+        throw new Error("aptitude-plan: request-stage-2 requires --snapshot <digest> (the snapshotDigest of the authorized stage-1 run report); replan and authorize stage 1 again otherwise");
+      }
+      stagePlan = await authorizedStageTwoPlan(options.aptitudeSnapshot, { deps, homeDir, plan });
+    }
+    const stageOneResults = stageOneResultsFromEvidence(stagePlan, store, { accountKey: deps.accountKey });
+    const request = buildAptitudeAuthorizationRequest({ plan: stagePlan, stage: 2, stageOneResults });
     console.log(JSON.stringify(request, null, 2));
     return request;
   }
@@ -476,25 +553,43 @@ async function printAptitudePlan(options, deps, silent = false) {
   }
   if (options.json) console.log(JSON.stringify(plan, null, 2));
   else {
-    console.log("Role aptitude plan — dry run, no model invoked (Artificial Analysis prices)");
+    console.log("Role aptitude plan — dry run, no model invoked (Artificial Analysis prices); planning is not authorization");
+    console.log(`Criteria v${plan.criteriaVersion}, fingerprint ${plan.fingerprint}`);
+    if (plan.offline) for (const line of formatOfflineCoverage(plan)) console.log(line);
+    if (plan.experimentScope) console.log(`Experiment scope: providers ${plan.experimentScope.providers.join(", ")} (this plan only, never persisted); the algorithm still selects the candidate; no conditional stage 2 is planned`);
+    for (const blocker of plan.blockers ?? []) {
+      console.log(`Blocker (${blocker.scope} ${blocker.adapterId}): ${blocker.code} — ${blocker.detail}`);
+      console.log(`  Affected candidates (${blocker.affectedCandidates.length}): ${blocker.affectedCandidates.join(", ")}`);
+      console.log(`  Resolution: ${blocker.resolution}. Resolve it before planning more probes: repeating a probe or promoting another candidate of this adapter adds no information.`);
+    }
+    console.log(`Evidence: ${plan.evidence?.consulted ? (plan.evidence.readable ? "own store read (read-only)" : "own store UNREADABLE, every candidate stays PENDING_QUALIFICATION") : "not consulted"}`);
     console.log(`Most paced quota headroom: ${plan.headroomProvider ?? "unknown"}`);
     console.log(`Default tokens/call: ${plan.defaults.tokensPerCall} (conservative context/tool-turn allowance)`);
     for (const entry of plan.roles) {
       console.log(`\n${entry.role}: ${entry.probes.join(", ")}`);
-      console.log(`  Cheap-first candidates: ${entry.candidates.map(model => `${model.adapterId}::${model.modelId}`).join(", ")}`);
-      for (const model of entry.stage1) console.log(`  Stage 1: ${model.adapterId}::${model.modelId}`);
-      for (const { model, reason } of entry.stage2) console.log(`  Stage 2 (conditional): ${model.adapterId}::${model.modelId} — ${reason}`);
+      console.log(`  Ranked candidates: ${entry.candidates.map(model => `${model.adapterId}::${model.modelId}`).join(", ")}`);
+      const justification = model => entry.criteria.find(item => item.key === `${model.adapterId}::${model.modelId}`)?.justification;
+      for (const model of entry.stage1) console.log(`  Stage 1: ${model.adapterId}::${model.modelId} — ${justification(model)}`);
+      for (const { model, reason } of entry.stage2) console.log(`  Stage 2 (conditional): ${model.adapterId}::${model.modelId} — ${reason}; ${justification(model)}`);
+      for (const item of entry.excluded) console.log(`  Excluded: ${item.key} — ${item.reason}${item.prunedBy ? ` by ${item.prunedBy}` : ""} (${item.state})`);
+      for (const item of entry.criteria.filter(candidate => candidate.identityReconciliation)) {
+        const reconciliation = item.identityReconciliation;
+        console.log(`  Identity reconciliation: ${item.key} — ${reconciliation.pending ? "pending (a repeat adds no information while the condition is unchanged)" : "re-opened (the condition changed)"}; changed: ${reconciliation.condition.changed.join(", ") || "nothing"}`);
+      }
+      for (const item of entry.excludedHighValue) console.log(`  Left out by one-per-provider: ${item.key} (score ${item.score}, rank ${item.rank}) behind ${item.displacedBy}`);
       for (const [key, value] of Object.entries(entry.estimate)) {
         console.log(`  ${key}: calls=${value.calls}, tokens=${value.tokens} (${value.tokenSource}), USD=${value.usd ?? "unknown"}; ${value.priceAssumption}`);
       }
     }
+    console.log(`\nLimits: maxCalls ${plan.limits.maxCalls.value} (enforced by ${plan.limits.maxCalls.by}); absoluteTimeoutMs ${plan.limits.absoluteTimeoutMs.value ?? "(set in each grant)"} and maxOutputBytes ${plan.limits.maxOutputBytes.value ?? "(set in each grant)"} (enforced: timeout aborts the call; output bytes bound the captured transcript or, for Builder and Test Runner, the captured provider events${plan.limits.absoluteTimeoutMs.value != null || plan.limits.maxOutputBytes.value != null ? "; every grant must carry exactly the bound values" : ""}); tokens ${plan.limits.tokens.value} — ${plan.limits.tokens.label}`);
+    console.log(`Auth: ${plan.authModality.modality}; billingCertainty=${plan.authModality.billingCertaintyRequired}; pay-as-you-go: no`);
     console.log(`\nTotals: calls=${plan.totals.calls}, tokens=${plan.totals.tokens}, USD=${plan.totals.usd ?? "unknown"}`);
     console.log(plan.totalsAssumption);
     console.log(plan.stage2Policy);
-    console.log("Authorization binding: kairo intelligence aptitude-plan --authorization request --json");
+    console.log("Authorization binding: kairo intelligence aptitude-plan --authorization request --json (repeat --roles, --providers, --absolute-timeout-ms and --max-output-bytes here and on aptitude-run)");
     console.log("Run: kairo intelligence aptitude-run --authorization '<JSON binding plus grants>'");
     console.log("Grants require provider, modelId, accountKey, exact roles, maxCalls, absoluteTimeoutMs, maxOutputBytes, billingCertainty=no_additional_charge, verifiedIdentity; bridge receipts are mandatory.");
-    console.log("Stage 2 binding (resolved from stored stage 1 results): kairo intelligence aptitude-plan --authorization request-stage-2");
+    console.log("Stage 2 binding (derived from the stage-1 snapshot stored by the authorized run, plus its stage 1 results): kairo intelligence aptitude-plan --authorization request-stage-2 --snapshot <snapshotDigest of the run report>");
     console.log("Stage 2 additionally requires stage=2 binding, stage1Report and issuedAt after stage1Report.completedAt.");
   }
   return plan;

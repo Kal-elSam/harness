@@ -2,14 +2,17 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createConversationService } from "../src/global/team/service.js";
 import { computeProposalId, strategyHash } from "../src/global/team/pending-team-proposal-store.js";
+import { EVIDENCE } from "./helpers/synthetic-evidence.js";
 
 // T4b / D1: a run started before a recovery proposal is approved keeps the
 // assignment it started with. executePlan, the plan -> assignment path and
 // the real approve path are REAL; only stores, eligibility and the process
 // launcher are in-memory fakes.
 
-const CODEX = { candidateKey: "codex::gpt-6-astra", adapterId: "codex", modelId: "gpt-6-astra", displayName: "GPT-6 Astra", accessMode: "automatic" };
-const CLAUDE = { candidateKey: "claude::claude-opus-5", adapterId: "claude", modelId: "claude-opus-5", displayName: "Claude Opus 5", accessMode: "automatic" };
+// Stage 03B: an approved seat with no scorer evidence is qualification_unknown and blocks, so both models carry benchmark evidence.
+// Both assignments must remain non-frontier Builder resources across approval.
+const CODEX = { candidateKey: "codex::gpt-6.1-sol", adapterId: "codex", modelId: "gpt-6.1-sol", displayName: "GPT-6.1 Sol", accessMode: "automatic", ...EVIDENCE.qualified };
+const CLAUDE = { candidateKey: "claude::claude-sonnet-5-5", adapterId: "claude", modelId: "claude-sonnet-5-5", displayName: "Claude Sonnet 5.5", accessMode: "automatic", ...EVIDENCE.qualified };
 const entry = (model) => ({
   role: "Builder", model, fallback: null, decisionEvidence: null, assignmentSource: "recommended",
   recommendedAssignment: { model, fallback: null, decisionEvidence: null }, overrideEvidence: null
@@ -40,7 +43,9 @@ function world() {
       return { metadata: { state: "running", startedAt: "now", updatedAt: "now" } };
     }
   });
-  service.snapshot = async () => ({ modelIntelligence: { eligibility: { codex: { ok: true }, claude: { ok: true } } } });
+  // Access policy: an absent Claude entry is no evidence, so the Claude model the proposal seats carries a confirmed entry.
+  service.snapshot = async () => ({ modelIntelligence: { scoredAll: [CODEX, CLAUDE], eligibility: { codex: { ok: true }, claude: { ok: true } },
+    claudeEntitlement: { [CLAUDE.modelId]: { status: "allowed", reason: null } }, modelEntitlement: { claude: { [CLAUDE.modelId]: { status: "allowed", reason: null } } } } });
   return { store, service };
 }
 

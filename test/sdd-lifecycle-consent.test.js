@@ -12,12 +12,13 @@ import { SDD_SKILL_IDS, resolveSddSkillPath } from "../src/global/integrations/s
 import { listSddReceipts, sddIntegrationsDir } from "../src/global/integrations/sdd-receipts.js";
 import { runGlobalDoctorChecks } from "../src/global/global-doctor.js";
 import { runComponentsConfigure } from "../src/global/component-integration-cli.js";
+import { tmpdir } from "node:os";
 
 const packageRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 const base = { packageRoot, packageName: "@kal-elsam/kairo-runtime", cliVersion: "0.5.0" };
 
 function home() {
-  const homeDir = mkdtempSync(join(process.cwd(), ".tmp-sdd-life-"));
+  const homeDir = mkdtempSync(join(tmpdir(), ".tmp-sdd-life-"));
   mkdirSync(join(homeDir, ".cursor"), { recursive: true });
   mkdirSync(join(homeDir, ".codex"), { recursive: true });
   return homeDir;
@@ -27,7 +28,7 @@ test("install with sdd-core materializes nine skills persona off; without skips"
   const withSdd = home();
   const without = home();
   try {
-    const applied = await installGlobalHarness({ ...base, homeDir: withSdd });
+    const applied = await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...base, homeDir: withSdd });
     assert.equal(applied.integrations.sdd.status, "applied");
     assert.equal(applied.integrations.sdd.persona, "off");
     assert.deepEqual(applied.integrations.sdd.personaAgentIds, []);
@@ -55,7 +56,7 @@ test("install with sdd-core materializes nine skills persona off; without skips"
 test("dry-run install/setup plans SDD with zero mutations or receipts", async () => {
   const homeDir = home();
   try {
-    const plan = await installGlobalHarness({ ...base, homeDir, dryRun: true });
+    const plan = await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...base, homeDir, dryRun: true });
     assert.equal(plan.integrations.sdd.status, "planned");
     assert.equal(plan.integrations.sdd.receipt, null);
     assert.equal(existsSync(harnessHomePaths(homeDir).statePath), false);
@@ -63,7 +64,7 @@ test("dry-run install/setup plans SDD with zero mutations or receipts", async ()
     assert.equal(existsSync(resolveSddSkillPath("sdd-init", "codex", homeDir)), false);
 
     const setup = await runHarnessSetup({
-      ...base, homeDir, dryRun: true, yes: false, interactive: false, json: true
+      components: ["orchestrator", "sdd-core"], ...base, homeDir, dryRun: true, yes: false, interactive: false, json: true
     });
     assert.equal(setup.cancelled, false);
     assert.equal(setup.result.integrations.sdd.status, "planned");
@@ -78,7 +79,7 @@ test("identical sync noops and preserves sdd persona; teaching not expanded", as
   const previousHome = process.env.HARNESS_HOME;
   process.env.HARNESS_HOME = homeDir;
   try {
-    await installGlobalHarness({ ...base, homeDir });
+    await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...base, homeDir });
     await runComponentsConfigure({
       componentId: "sdd-core", adapters: ["codex"], yes: true, json: true, packageRoot, persona: "teaching"
     });
@@ -114,7 +115,7 @@ test("lifecycle preserves conflicts under --yes; cancel blocks before materializ
     mkdirSync(dirname(userPath), { recursive: true });
     writeFileSync(userPath, "user owned\n");
 
-    const result = await installGlobalHarness({ ...base, homeDir });
+    const result = await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...base, homeDir });
     assert.ok(result.integrations.sdd.conflicts.length >= 1);
     assert.equal(readFileSync(userPath, "utf8"), "user owned\n");
 
@@ -144,7 +145,7 @@ test("lifecycle preserves conflicts under --yes; cancel blocks before materializ
 test("doctor reports disk state without claiming runtime; refresh only on effective change", async () => {
   const homeDir = home();
   try {
-    const first = await installGlobalHarness({ ...base, homeDir });
+    const first = await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...base, homeDir });
     assert.equal(first.sessionRefreshRequired, true);
     const doctor = await runGlobalDoctorChecks(homeDir, { packageRoot });
     const skill = doctor.checks.find((check) => check.name === "sdd-core:skills");
@@ -169,7 +170,7 @@ test("doctor reports disk state without claiming runtime; refresh only on effect
 test("sync repairs missing SDD skills via integration warning", async () => {
   const homeDir = home();
   try {
-    await installGlobalHarness({ ...base, homeDir });
+    await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...base, homeDir });
     const skillPath = resolveSddSkillPath("sdd-init", "codex", homeDir);
     rmSync(skillPath, { force: true });
     const doctor = await runGlobalDoctorChecks(homeDir, { packageRoot });

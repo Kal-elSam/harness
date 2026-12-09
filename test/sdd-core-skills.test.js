@@ -10,6 +10,7 @@ import {
   hashSddSkillFiles, listSddSkillFiles, loadCanonicalSddSkill, readSddSkillFiles
 } from "../src/global/integrations/sdd-skill-files.js";
 import { verifySddConfigure } from "../src/global/integrations/sdd-verify.js";
+import { tmpdir } from "node:os";
 
 const packageRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 const skillsRoot = join(packageRoot, "global-template", "components", "sdd-core", "skills");
@@ -24,7 +25,7 @@ const EXPECTED_SKILLS = [
   "sdd-verify",
   "sdd-archive"
 ];
-const tmp = (n) => mkdtempSync(join(process.cwd(), n));
+const tmp = (n) => mkdtempSync(join(tmpdir(), n));
 
 test("sdd-core ships exactly nine unique skills with valid frontmatter", async () => {
   assert.equal(new Set(EXPECTED_SKILLS).size, 9);

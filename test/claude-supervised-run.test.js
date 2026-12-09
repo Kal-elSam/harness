@@ -6,7 +6,6 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { startRun } from "../src/global/runtime/run-manager.js";
 import { DelegatedWriteAdmissionError } from "../src/global/runtime/delegated-write-admission.js";
-import { withStubExecutables } from "./helpers/stub-executables.js";
 
 test("detached-run path preserves reserved run id and revalidates Claude auth before spawn", async () => {
   const homeDir = await mkdtemp(join(tmpdir(), "kairo-claude-supervisor-"));
@@ -21,7 +20,7 @@ test("detached-run path preserves reserved run id and revalidates Claude auth be
   try {
     const result = await startRun({
       homeDir, runId: "run_reserved", agentId: "claude", task: "Implement",
-      cwd: homeDir, permissions: [], allowUnsafePermissions: false,
+      cwd: homeDir, model: "haiku", permissions: [], allowUnsafePermissions: false,
       permissionSource: "cockpit", wait: true,
       spawnImpl(command, args) {
         launch = { command, args };
@@ -43,25 +42,34 @@ test("detached-run path preserves reserved run id and revalidates Claude auth be
   assert.equal(launch.command, "claude");
   assert.equal(launch.args.includes("--force"), false);
   assert.equal(launch.args.includes("--dangerously-skip-permissions"), false);
-  assert.deepEqual(launch.args.slice(2, 6), ["stream-json", "--verbose", "--permission-mode", "auto"]);
+  assert.deepEqual(launch.args.slice(0, 2), ["--model", "haiku"]);
+  assert.deepEqual(launch.args.slice(4, 8), ["stream-json", "--verbose", "--permission-mode", "auto"]);
 });
 
-test("ordinary Claude startRun is unchanged; only explicit strict floor denies unverified containment", async () => {
+test("ordinary Claude startRun is unchanged; a strict write run without a valid receipt is refused as isolation_unavailable", async () => {
   const homeDir = await mkdtemp(join(tmpdir(), "kairo-claude-strict-"));
-  // The strict floor is evaluated after the CLI is found on PATH; a stub keeps
-  // this test independent of a real Claude CLI install.
-  await withStubExecutables(["claude"], () => assert.rejects(
+  // The strict floor now reaches Claude's preflight (it can return an srt receipt). This adapter's preflight returns none, so the
+  // admission gate refuses the run and nothing spawns; the real srt canary is covered in claude-write-containment.test.js.
+  const adapter = {
+    id: "claude", label: "Claude Code",
+    availability: () => ({ available: true, launchable: true }),
+    preflight: async () => ({ ok: true }),
+    buildLaunch: () => { throw new Error("must not build a launch without a receipt"); },
+    parseEventLine: () => null, capabilities: {}
+  };
+  await assert.rejects(
     () => startRun({
       homeDir,
       agentId: "claude",
       task: "Implement",
       cwd: homeDir,
       requireVerifiedWriteContainment: true,
+      resolveAdapterImpl: () => adapter,
       spawnImpl() {
         throw new Error("spawn must not run under strict floor");
       }
     }),
     (error) => error instanceof DelegatedWriteAdmissionError
-      && error.code === "delegated_write_admission_denied"
-  ));
+      && error.code === "isolation_unavailable"
+  );
 });

@@ -1,0 +1,3 @@
+# Read-only mapper for ODD Mapping trigger: cheap model, compact path:line handoff.
+# No model or effort is set here: a Codex agent file cannot express a dynamic model. Provider, model and effort come from `kairo team route --host codex --role ROLE --json`, and the launch goes through `kairo team exec` (see the Codex delegation block). Native spawn_agent is declined by the Kairo Codex guard while its per-launch model is unverified.
+sandbox_mode = "read-only"

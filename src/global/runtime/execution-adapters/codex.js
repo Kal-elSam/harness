@@ -4,8 +4,17 @@ import { codexAgentMessageText } from "../codex-agent-message.js";
 import { assertReadOnlyExclusive, normalizePermissions } from "../run-permissions.js";
 import { isReadOnlyPermissions, verifyCodexReadOnlySandbox } from "../readonly-containment.js";
 import { buildCodexWriteProfile, verifyCodexWriteSandbox } from "../codex-write-containment.js";
+import { prepareCodexTrust } from "./codex-trust.js";
+import { assertCodexSubscriptionSession } from "./subscription-env.js";
+import { assertProviderEnv, assertSafeTempEnv, buildProviderEnv, resolveScopedOutputFile } from "../provider-env.js";
+import { codexLaunchBilling } from "../../intelligence/effective-model.js";
+import { ROLE_REGISTRY, rolesWhere } from "../../intelligence/role-registry.js";
 
 const EXECUTABLE = "codex";
+// Independent review analysts inspect code; verification roles have separate duties.
+const REVIEW_ROLES = new Set(rolesWhere("independentReview")
+  .filter((role) => ROLE_REGISTRY[role].class === "analysis")
+  .map((role) => role.toLowerCase()));
 
 function buildCodexPermissionsArgs(permissions = []) {
   const normalized = new Set(permissions.map((entry) => String(entry).toLowerCase()));
@@ -34,35 +43,88 @@ function buildCodexReadOnlyArgs() {
   return ["--sandbox", "read-only", "--ignore-user-config"];
 }
 
-function buildCodexLaunch({ task, cwd, model, permissions = [], requireVerifiedWriteContainment = false }) {
+/**
+ * `catalogAdmittedModel`: set only by team exec, to the exact model its executability check has just verified against the account
+ * catalog (routing cache rows or the live model/list); the launch then skips the second listing read for that same model only.
+ * `outputFile` (Codex native `-o`, validated to a real path inside an allowed temporary root) and `search` (Codex top-level `--search`,
+ * placed before `exec`) are explicit, off by default, and built only here from validated fields: no caller string becomes a flag.
+ */
+function buildCodexLaunch({ task, cwd, model, permissions = [], requireVerifiedWriteContainment = false, requireSubscriptionSession = false, env: launchEnv, catalogAdmittedModel = null, role, outputFile, search }) {
+  if (search !== undefined && typeof search !== "boolean") throw new Error("Invalid search option: expected true or false.");
+  const outputPath = outputFile === undefined ? null : resolveScopedOutputFile(outputFile);
   let strictArgs;
   if (requireVerifiedWriteContainment) {
     if (normalizePermissions(permissions).some((p) => ["force", "yolo", "read-only"].includes(p))) {
       throw new Error("Strict Codex writes forbid bypass and read-only permissions.");
     }
+    // The profile builder canonicalizes the cwd like a chdir (the very function the trust identity uses) and refuses when it cannot,
+    // so the profile covers the directory the child runs in.
     const profile = buildCodexWriteProfile(cwd);
     cwd = profile.root;
     strictArgs = ["-c", `default_permissions="${profile.name}"`, ...profile.configArgs,
       "-c", 'approval_policy="never"', "--ignore-user-config"];
   }
-  const readOnly = isReadOnlyPermissions(permissions);
-  if (readOnly) assertReadOnlyExclusive(permissions);
+  const explicitReadOnly = isReadOnlyPermissions(permissions);
+  if (explicitReadOnly) assertReadOnlyExclusive(permissions);
+  const governed = typeof role === "string" && role.trim() !== "";
+  const readOnly = explicitReadOnly || (!strictArgs && governed && REVIEW_ROLES.has(role.trim().toLowerCase()));
+  const ignoreUserConfig = strictArgs !== undefined || readOnly || governed;
+  // Billing (correction batch L8): the effective Codex model (explicit, else the Codex config model unless the launch ignores the user
+  // config, else the account catalog default) is validated against the account catalog and passed explicitly. An unresolvable, hidden or
+  // unlisted model refuses the launch below, after the trust decision is read (a broken config keeps its trust refusal) and before any
+  // launch shape is returned, so nothing can be spawned.
+  const admitted = typeof model === "string" && model.trim() !== "" && catalogAdmittedModel === model;
+  const billing = admitted ? { model, gate: null }
+    : codexLaunchBilling({ model, env: launchEnv ?? process.env, cwd, ignoreUserConfig });
+  model = billing.model;
+  // A task that starts with a dash would otherwise be read by Codex as a flag (--sandbox=..., -m ...): `--` ends option parsing.
+  // Other tasks keep the existing argv byte for byte.
   const args = [
     "exec",
     "--json",
-    ...(strictArgs ?? (readOnly ? buildCodexReadOnlyArgs() : buildCodexPermissionsArgs(permissions))),
+    ...(outputPath ? ["-o", outputPath] : []),
+    ...(strictArgs ?? (readOnly ? buildCodexReadOnlyArgs()
+      : [...buildCodexPermissionsArgs(permissions), ...(governed ? ["--ignore-user-config"] : [])])),
+    ...(typeof task === "string" && task.startsWith("-") ? ["--"] : []),
     task
   ];
 
+  if (search === true) args.unshift("--search");
   if (model) {
     args.unshift("--model", model);
   }
 
+  // Finding 10: a writable launch in a project without a trust decision makes Codex persist
+  // trust_level = "trusted" in the global config. Kairo never causes that: the global -c flag below
+  // marks the project untrusted for this invocation only (nothing is written), and an existing
+  // decision, trusted or untrusted, is respected when user config is loaded. An unknown state
+  // throws before any launch. Read-only cannot write the cwd, so no override is added.
+  // Strict and governed writable launches ignore user config and always get the override.
+  // The lookup and the child agree by construction: the supplied cwd is canonicalized like a chdir (links first, no lexical
+  // normalization; an omitted cwd is the current directory) and that canonical directory is the launch cwd; the child
+  // environment is finalized once (a set CODEX_HOME made absolute) and that same object is both read from and returned.
+  let launchCwd = cwd;
+  // Subscription-only child: the launch environment comes from the canonical provider environment policy (allowlist: no
+  // pay-per-token or billing-route variable survives, HOME, PATH, proxies, certificates, XDG_* and CODEX_HOME do), and a store
+  // that is not a ChatGPT session refuses the launch before any spawn. The process boundary asserts the same policy again.
+  let effectiveEnv = buildProviderEnv({ provider: "codex", kind: "exec", sourceEnv: launchEnv ?? process.env });
+  assertProviderEnv({ provider: "codex", kind: "exec", env: effectiveEnv });
+  // TMPDIR/TMP/TEMP must name a real directory inside an allowed temporary root (never the home or work directory); unset is fine.
+  assertSafeTempEnv(effectiveEnv, { workDir: cwd ?? process.cwd() });
+  assertCodexSubscriptionSession({ env: effectiveEnv, cwd, allowMissingStore: !requireSubscriptionSession });
+  if (!readOnly) {
+    const trust = prepareCodexTrust({ cwd, env: effectiveEnv, ignoreUserConfig });
+    args.unshift(...trust.args);
+    launchCwd = trust.cwd;
+    effectiveEnv = trust.env;
+  }
+  if (billing.gate) throw new Error(`Launch refused: ${billing.gate.message} Nothing was launched.`);
+
   return {
     command: EXECUTABLE,
     args,
-    cwd,
-    env: process.env
+    cwd: launchCwd,
+    env: effectiveEnv
   };
 }
 

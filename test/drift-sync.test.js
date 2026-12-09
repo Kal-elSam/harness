@@ -28,7 +28,7 @@ async function createFakeHome({ withUserContent = false } = {}) {
 
 test("doctor detects missing component asset", async () => {
   const homeDir = await createFakeHome();
-  await installGlobalHarness({ ...baseOptions, homeDir });
+  await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
   await rm(join(harnessHomePaths(homeDir).root, "components", "sdd-core", "workflow.md"));
 
   const { checks, ok, hasDrift } = await runGlobalDoctorChecks(homeDir, { packageRoot });
@@ -43,7 +43,7 @@ test("doctor detects missing component asset", async () => {
 
 test("doctor detects stale component asset hash", async () => {
   const homeDir = await createFakeHome();
-  await installGlobalHarness({ ...baseOptions, homeDir });
+  await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
 
   const assetPath = join(harnessHomePaths(homeDir).root, "components", "sdd-core", "workflow.md");
   await writeFile(assetPath, "# tampered\n");
@@ -57,7 +57,7 @@ test("doctor detects stale component asset hash", async () => {
 
 test("doctor detects stale component section in one target while another stays healthy", async () => {
   const homeDir = await createFakeHome();
-  await installGlobalHarness({ ...baseOptions, homeDir });
+  await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
 
   const cursorConfig = await readFile(join(homeDir, ".cursor", "AGENTS.md"), "utf8");
   await writeFile(join(homeDir, ".cursor", "AGENTS.md"), cursorConfig.replace("### SDD Core", "### Missing"));
@@ -77,7 +77,7 @@ test("doctor detects stale component section in one target while another stays h
 
 test("update repairs stale sections across all managed targets", async () => {
   const homeDir = await createFakeHome();
-  await installGlobalHarness({ ...baseOptions, homeDir });
+  await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
 
   for (const configFile of [".cursor/AGENTS.md", ".codex/AGENTS.md"]) {
     const content = await readFile(join(homeDir, configFile), "utf8");
@@ -95,7 +95,7 @@ test("update repairs stale sections across all managed targets", async () => {
 
 test("update recreates missing component assets and refreshes state hashes", async () => {
   const homeDir = await createFakeHome();
-  await installGlobalHarness({ ...baseOptions, homeDir });
+  await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
 
   const assetPath = join(harnessHomePaths(homeDir).root, "components", "sdd-core", "workflow.md");
   await rm(assetPath);
@@ -112,7 +112,7 @@ test("update recreates missing component assets and refreshes state hashes", asy
 
 test("update dry-run shows planned repairs without writing", async () => {
   const homeDir = await createFakeHome();
-  await installGlobalHarness({ ...baseOptions, homeDir });
+  await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
   await rm(join(harnessHomePaths(homeDir).root, "components", "sdd-core", "workflow.md"));
 
   const repair = await syncGlobalHarness({
@@ -129,7 +129,7 @@ test("update dry-run shows planned repairs without writing", async () => {
 
 test("user content before and after managed block remains unchanged on repair", async () => {
   const homeDir = await createFakeHome({ withUserContent: true });
-  await installGlobalHarness({ ...baseOptions, homeDir, agents: ["cursor"] });
+  await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir, agents: ["cursor"] });
 
   const beforePath = join(homeDir, ".cursor", "AGENTS.md");
   const beforeOwned = userOwnedContent(await readFile(beforePath, "utf8"));

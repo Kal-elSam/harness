@@ -62,6 +62,42 @@ export async function resolveProjectRoot(cwd, { exec = execFileSync } = {}) {
   return canonical;
 }
 
+/**
+ * Canonical task root (S112 2B): the checkout whose `.ai/tasks` holds the project's Architect records. A linked
+ * worktree shares its repository's identity through the git commondir, the same derivation the launch ledger key uses,
+ * so a task resolves to one place whichever worktree the agent works from. Only a real linked worktree (`.git` FILE
+ * whose gitdir has a `commondir` pointing at a `.git` directory) maps to the main checkout; anything else, including a
+ * bare or moved repository, keeps the given root. Synchronous fs reads only; no git process.
+ */
+export async function canonicalTaskRoot(projectRoot) {
+  const root = await realpath(resolve(projectRoot));
+  try {
+    const gitPath = join(root, ".git");
+    if (!lstatSync(gitPath).isFile()) return root;
+    const pointer = readFileSync(gitPath, "utf8").match(/^gitdir:\s*(.+?)\s*$/m);
+    if (!pointer) return root;
+    const gitDir = resolve(root, pointer[1]);
+    const commonDir = await realpath(resolve(gitDir, readFileSync(join(gitDir, "commondir"), "utf8").trim()));
+    if (basename(commonDir) !== ".git" || !lstatSync(commonDir).isDirectory()) return root;
+    return await realpath(dirname(commonDir));
+  } catch {
+    return root;
+  }
+}
+
+/**
+ * Task record lookup through the canonical task root. Read compatibility, explicit and never a merge: the canonical
+ * record wins; only when the canonical root has no such task, a record that an older release wrote under this
+ * worktree's own `.ai/tasks` is still read from there. An unreadable canonical record is an error, never a fallback.
+ */
+export async function readCanonicalTaskRecord(projectRoot, taskId) {
+  const canonical = await canonicalTaskRoot(projectRoot);
+  const record = await readTaskRecord(canonical, taskId);
+  if (record) return record;
+  const own = await realpath(resolve(projectRoot));
+  return own === canonical ? null : readTaskRecord(own, taskId);
+}
+
 export function resolveHead(projectRoot, { exec = execFileSync } = {}) {
   try {
     return String(exec("git", ["rev-parse", "HEAD"], {
@@ -170,7 +206,7 @@ function extractTaskText(taskMarkdown) {
   return String(taskMarkdown ?? "").replace(/^#\s*Task\s*\n+/, "").trim();
 }
 
-export async function listTaskRecords(projectRoot) {
+async function listRootRecords(projectRoot) {
   const tasksRoot = join(projectRoot, TASKS_RELATIVE_DIR);
   const stat = await statOrNull(tasksRoot);
   if (!stat) return [];
@@ -184,6 +220,26 @@ export async function listTaskRecords(projectRoot) {
       if (record) rows.push({ ...record.status, taskText: extractTaskText(record.taskMarkdown) });
     } catch { /* malformed task is not advertised */ }
   }
+  return rows;
+}
+
+/**
+ * Lists the canonical task root (S112 2B: the same project identity as task resolution). For a linked worktree, records an
+ * older release wrote under the worktree's own `.ai/tasks` are listed after the canonical ones, never overriding a task id
+ * the canonical root already has. A single checkout lists exactly its own records, as before.
+ */
+export async function listTaskRecords(projectRoot) {
+  let canonical = projectRoot;
+  try { canonical = await canonicalTaskRoot(projectRoot); } catch { /* a missing root lists nothing below */ }
+  const rows = await listRootRecords(canonical);
+  if (canonical !== projectRoot) {
+    let own = projectRoot;
+    try { own = await realpath(resolve(projectRoot)); } catch { /* keep as given */ }
+    if (own !== canonical) {
+      const seen = new Set(rows.map(row => row.taskId));
+      for (const row of await listRootRecords(own)) if (!seen.has(row.taskId)) rows.push(row);
+    }
+  }
   return rows.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
 }
 
@@ -193,7 +249,7 @@ export async function findReusableRequest(projectRoot, requestKey, {
   const records = await listTaskRecords(projectRoot);
   const status = records.find((row) => row.requestKey === requestKey
     && states.includes(row.state));
-  return status ? readTaskRecord(projectRoot, status.taskId) : null;
+  return status ? readCanonicalTaskRecord(projectRoot, status.taskId) : null;
 }
 
 function assertRequestKey(requestKey) {

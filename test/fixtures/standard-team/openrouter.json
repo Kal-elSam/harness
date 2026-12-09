@@ -1,0 +1,19 @@
+{
+ "data": [
+  {
+   "model_permaslug": "fx-claude-mid-20260101",
+   "source": "openrouter",
+   "benchmark_type": "gpqa_diamond",
+   "accuracy": 0.71,
+   "last_run_timestamp": "2026-10-01T00:00:00Z"
+  },
+  {
+   "model_permaslug": "fx-codex-mid",
+   "source": "design-arena",
+   "arena": "models",
+   "category": "codecategories",
+   "win_rate": 61,
+   "last_run_timestamp": "2026-10-01T00:00:00Z"
+  }
+ ]
+}

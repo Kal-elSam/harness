@@ -6,6 +6,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { assertOperationalAuthorization } from "./role-aptitude-authorization.js";
 import { createFailClosedOperationalBridge } from "./role-aptitude-bridge.js";
+import { buildAttemptIdentity } from "./role-aptitude-evidence.js";
 import {
   getRoleAptitudeProbe,
   listRelativeFiles,
@@ -14,6 +15,7 @@ import {
   writeWorkspaceFile
 } from "./role-aptitude-probes.js";
 import { validateProbeAttempt } from "./role-aptitude-validators.js";
+import { launchBillingGate } from "./billing-policy.js";
 
 const DEFAULT_TIMEOUT_MS = 8_000;
 
@@ -41,14 +43,20 @@ export function asTestDoubleInvokeAdapter(fn) {
 /**
  * Tag a callback as the real provider bridge path. Only this kind may
  * produce production-enabling operational evidence when the run passes.
+ * `adapterVersion` is the adapter's own declared version, recorded on every new row; when absent the row stores null.
+ * An adapter result may carry `servedModel: { servedModelId, identitySource }` only when the provider itself confirmed it, or a multi-source
+ * finding (`identityConfidence`, `identityReason`, `observedModels`, see role-aptitude-invoke.js) whose claims buildAttemptIdentity re-checks.
+ * It may also carry `sessionRef` (run id and provider session link, see role-aptitude-evidence.js): traceability only, never a confirmation.
  * @param {(ctx: object) => Promise<object>|object} fn
+ * @param {{ adapterVersion?: string }} [options]
  */
-export function asRealBridgeInvokeAdapter(fn) {
+export function asRealBridgeInvokeAdapter(fn, { adapterVersion } = {}) {
   if (typeof fn !== "function") throw new Error("role-aptitude-runner: real-bridge adapter must be a function");
   const wrapped = function realBridgeInvokeAdapter(...args) {
     return fn(...args);
   };
   wrapped.executionKind = EXECUTION_KIND.REAL_BRIDGE;
+  if (typeof adapterVersion === "string" && adapterVersion.trim()) wrapped.adapterVersion = adapterVersion;
   return wrapped;
 }
 
@@ -193,6 +201,7 @@ export async function runSyntheticProbe(args) {
         origin: "synthetic",
         executionKind: EXECUTION_KIND.SYNTHETIC,
         modelContext: identity.modelContext ?? null,
+        identity: buildAttemptIdentity({ requestedModelId: identity.modelId, provider: identity.adapterId, probeId: liveProbe.probeId, probeVersion: liveProbe.probeVersion }),
         startedAt,
         finishedAt,
         durationMs: Date.now() - startedMs,
@@ -218,6 +227,7 @@ export async function runSyntheticProbe(args) {
         origin: "synthetic",
         executionKind: EXECUTION_KIND.SYNTHETIC,
         modelContext: identity.modelContext ?? null,
+        identity: buildAttemptIdentity({ requestedModelId: identity.modelId, provider: identity.adapterId, probeId: liveProbe.probeId, probeVersion: liveProbe.probeVersion }),
         startedAt,
         finishedAt,
         durationMs: Date.now() - startedMs,
@@ -285,6 +295,7 @@ export async function runSyntheticProbe(args) {
       origin: "synthetic",
       executionKind: EXECUTION_KIND.SYNTHETIC,
       modelContext: identity.modelContext ?? null,
+      identity: buildAttemptIdentity({ requestedModelId: identity.modelId, provider: identity.adapterId, probeId: liveProbe.probeId, probeVersion: liveProbe.probeVersion }),
       startedAt,
       finishedAt,
       durationMs: Date.now() - startedMs,
@@ -400,6 +411,21 @@ export async function runOperationalProbe(args) {
   }
 
   const executionKind = resolveExecutionKind(invokeAdapter);
+  // Billing (slice 1) before authorization, the call ledger and any invocation: an authorization never admits a model billing blocks.
+  const billing = authorization && typeof authorization === "object"
+    ? launchBillingGate({ provider: authorization.provider, model: authorization.modelId }) : null;
+  if (billing) {
+    return {
+      verdict: "error",
+      blocked: true,
+      code: billing.code,
+      error: billing.message,
+      billing: { state: billing.state, reason: billing.reason, source: billing.source },
+      validation: null,
+      attempt: null,
+      executionKind
+    };
+  }
   const auth = await assertOperationalAuthorization(authorization, {
     role: probe.role,
     providerPolicy,
@@ -465,6 +491,10 @@ export async function runOperationalProbe(args) {
   /** @type {string|null} */
   let artifactPath = null;
 
+  // What the provider itself reported as served, set as soon as the adapter result is known (also on error and timeout).
+  let servedModel = null;
+  // Private traceability link to the provider session of this attempt (never identity evidence), set from the same adapter result.
+  let sessionRef = null;
   const recordOperational = (fields) => store.recordAttempt({
     adapterId: identity.adapterId,
     modelId: identity.modelId,
@@ -475,6 +505,10 @@ export async function runOperationalProbe(args) {
     origin: "operational",
     executionKind,
     modelContext: grant.authorizationId,
+    identity: buildAttemptIdentity({
+      requestedModelId: identity.modelId, provider: identity.adapterId, adapterVersion: invokeAdapter.adapterVersion,
+      probeId: liveProbe.probeId, probeVersion: liveProbe.probeVersion, served: servedModel, sessionRef
+    }),
     startedAt,
     finishedAt: new Date().toISOString(),
     durationMs: Date.now() - startedMs,
@@ -529,6 +563,8 @@ export async function runOperationalProbe(args) {
         // never pass expected
       }));
       adapterResult = await Promise.race([invocation, deadline]);
+      servedModel = adapterResult?.servedModel ?? null;
+      sessionRef = adapterResult?.sessionRef ?? null;
       if (adapterResult?.errorKind) throw Object.assign(new Error(adapterResult.error ?? adapterResult.errorKind), adapterResult);
     } catch (err) {
       // Expiry requests cancellation first, then gives the adapter time to settle.
@@ -536,6 +572,8 @@ export async function runOperationalProbe(args) {
         const settled = await waitForAptitudeCleanup(invocation, cleanupGraceMs);
         if (settled) {
           adapterResult = await invocation.catch(() => null);
+          servedModel = adapterResult?.servedModel ?? null;
+          sessionRef = adapterResult?.sessionRef ?? null;
         } else {
           workspaceRetained = true;
           retainedCleanup = invocation.then(result => result?.cleanupCompletion);

@@ -114,7 +114,8 @@ test('S4 routing never blocks on reapprovalRequired', async () => {
   const route = resolveProjectRoute({
     role: 'Technical Lead', strategy,
     eligibility: { claude: { ok: true }, codex: { ok: true } },
-    models: [{ ...OPUS, intelligenceIndex: 40 }]
+    // S24: intelligence alone is below_role_floor, which blocks the seat; the row carries benchmark evidence the scorer qualifies.
+    models: [{ ...OPUS, intelligenceIndex: 40, codingIndex: 90, gpqa: 0.8, hle: 0.7 }]
   });
   assert.notEqual(route.decision, 'WAIT_FOR_PROJECT_TEAM');
   assert.equal(route.model?.modelId, 'opus', 'the seat runs on the highest-demand old pick');

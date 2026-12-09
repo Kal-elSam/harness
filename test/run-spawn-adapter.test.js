@@ -13,6 +13,8 @@ import { createRunRecord, readRunEvents, readRunState, writeRunState } from "../
 import { createRunMetadata, RUN_STATES } from "../src/global/runtime/run-types.js";
 import { DelegatedWriteAdmissionError } from "../src/global/runtime/delegated-write-admission.js";
 import codex from "../src/global/runtime/execution-adapters/codex.js";
+import claude from "../src/global/runtime/execution-adapters/claude.js";
+import { verifyClaudeWriteSandbox } from "../src/global/runtime/claude-write-containment.js";
 import { verifyCodexWriteSandbox } from "../src/global/runtime/codex-write-containment.js";
 
 const HOME = "/tmp/fake-home";
@@ -75,6 +77,8 @@ test("startRun receives exactly the strict-floor argument object", async () => {
     task: "Do the work",
     cwd: "/repo",
     model: "opus-x",
+    // The WorkRequest role reaches startRun: a strict Claude launch derives its tool set (Bash only for Debugger and Test Runner) from it.
+    role: "Builder",
     permissions: [],
     allowUnsafePermissions: false,
     requireVerifiedWriteContainment: true,
@@ -83,6 +87,14 @@ test("startRun receives exactly the strict-floor argument object", async () => {
     wait: true,
     strategy: "direct"
   });
+});
+
+test("the WorkRequest role is passed to startRun for every role, never guessed or dropped", async () => {
+  for (const role of ["Builder", "Debugger (fix)", "Test Runner"]) {
+    const f = fakes();
+    await make(f)(decision({ role }), createWorkRequest({ role, task: "t", projectRoot: "/repo", sessionId: "11111111-1111-4111-8111-111111111111" }));
+    assert.equal(f.calls.start[0].role, role);
+  }
 });
 
 test("success with a real summary returns a completed WorkResult keyed by runId", async () => {
@@ -205,20 +217,28 @@ test("MANUAL_HANDOFF and WAIT_FOR_PROJECT_TEAM never invoke the adapter", async 
   }
 });
 
-test("real startRun: strict floor rejects non-codex before preflight and codex on failed canary, before any run record", async () => {
+test("real startRun: strict floor rejects other adapters before preflight, and Codex and Claude on a failed canary, before any run record", async () => {
   // startRun checks adapter.availability() BEFORE admission and that would probe real CLIs, so the
-  // wrapper injects a stub adapter (available, launchable). Non-Codex preflight must never run.
-  // Codex uses its real preflight with an unsupported canary platform: no CLI or probe writes.
+  // wrapper injects a stub adapter (available, launchable). Adapters other than Codex and Claude must never reach preflight.
+  // Codex and Claude use their real preflight with an unsupported canary platform: no CLI, srt or probe writes.
   for (const adapterId of ["codex", "claude", "cursor", "opencode", "pi"]) {
     const homeDir = await mkdtemp(join(tmpdir(), "run-spawn-adapter-"));
     let preflights = 0;
+    const provesContainment = adapterId === "codex" || adapterId === "claude";
     const stubAdapter = {
       id: adapterId,
       label: adapterId,
       availability: () => ({ available: true, launchable: true }),
       preflight: async (options) => {
         preflights += 1;
-        if (adapterId !== "codex") throw new Error("preflight must not run");
+        if (!provesContainment) throw new Error("preflight must not run");
+        if (adapterId === "claude") {
+          return claude.preflight({
+            ...options,
+            verifyAuth: async () => ({ ok: true }),
+            verifyWriteSandbox: (input) => verifyClaudeWriteSandbox({ ...input, platform: "unsupported-test" })
+          });
+        }
         return codex.preflight({
           ...options,
           verifyAuth: async () => ({ ok: true }),
@@ -234,13 +254,39 @@ test("real startRun: strict floor rejects non-codex before preflight and codex o
       const dec = decision({ provider: adapterId, model: { adapterId, modelId: "m1" } });
       await assert.rejects(
         () => adapter(dec, { ...request(), projectRoot: homeDir }),
-        (error) => adapterId === "codex"
+        (error) => provesContainment
           ? error.code === "isolation_unavailable"
           : error instanceof DelegatedWriteAdmissionError,
         adapterId
       );
-      assert.equal(preflights, adapterId === "codex" ? 1 : 0, adapterId);
+      assert.equal(preflights, provesContainment ? 1 : 0, adapterId);
       assert.deepEqual(await readdir(homeDir, { recursive: true }), [], `${adapterId}: no run directory or record`);
+    } finally {
+      await rm(homeDir, { recursive: true, force: true });
+    }
+  }
+});
+
+test("real startRun: cursor, opencode and pi still never reach preflight and fail with DelegatedWriteAdmissionError", async () => {
+  for (const adapterId of ["cursor", "opencode", "pi"]) {
+    const homeDir = await mkdtemp(join(tmpdir(), "run-spawn-adapter-others-"));
+    let preflights = 0;
+    const stubAdapter = {
+      id: adapterId, label: adapterId,
+      availability: () => ({ available: true, launchable: true }),
+      preflight: async () => { preflights += 1; return { ok: true }; }
+    };
+    const adapter = createRunSpawnAdapter({
+      homeDir, cliVersion: "1", startRunImpl: (args) => startRun({ ...args, resolveAdapterImpl: () => stubAdapter }),
+      readRunEventsImpl: async () => { throw new Error("must not read"); }
+    });
+    try {
+      await assert.rejects(
+        () => adapter(decision({ provider: adapterId, model: { adapterId, modelId: "m1" } }), { ...request(), projectRoot: homeDir }),
+        (error) => error instanceof DelegatedWriteAdmissionError && error.code === "delegated_write_admission_denied",
+        adapterId
+      );
+      assert.equal(preflights, 0, adapterId);
     } finally {
       await rm(homeDir, { recursive: true, force: true });
     }

@@ -6,9 +6,26 @@ Moved from the npm README. Day-to-day commands: `kairo status`, `kairo setup`, `
 
 `kairo team onboarding [--json] [--cwd DIR]` reads the project's team status
 without running analysis or changing files. JSON contains `ok: true`, `state`
-(`not_git`, `no_team`, `suggested`, `stale`, or `active`) and a one-paragraph
-`ask` for the assistant to inject; `ask` is `null` for an active team.
-A non-Git directory returns `not_git` successfully, not an error.
+(`not_git`, `no_team`, `default_team`, `suggested`, `stale`, or `active`) and a
+one-paragraph `ask` for the assistant to inject; `ask` is `null` for an active
+team. A non-Git directory returns `not_git` successfully, not an error.
+
+With no project strategy, onboarding reads the official default team once, the
+same read-only path as `kairo team default` (account scope, persisted evidence
+only: no provider process, no network, nothing written, no Git required). When
+that read succeeds and the team has at least one recommended or provisional
+seat, the state is `default_team` (also for a project without Git). JSON then
+carries an optional `defaultTeam` object (`ok`, `recommendedSeats`,
+`provisionalSeats`, `launchableSeats`, `provisionalOnly`, `authorized: false`,
+`git`). The default team is a recommendation, not an operational permission: it
+is never stored as a project strategy, the ask says it is not yet approved for
+governed delegation, work continues inline, and project analysis is optional and
+is not requested again after the user declines. A readable preset with no
+recommended or provisional seat keeps `no_team` or `not_git` with its previous
+text; `defaultTeam` then shows the zero seats. When the read fails the state
+also stays `no_team` or `not_git`, and `defaultTeam` carries `ok: false` and an
+`error`. A project with a `suggested`, `active` or `stale` strategy never reads
+the default team.
 
 The Claude Code router injects this advice on the first prompt when no routing
 plan is available: ask before analyzing, reviewing a draft, refreshing a stale
@@ -21,7 +38,7 @@ Run these commands from your Git project (or add `--cwd /path/to/project`):
 
 ```bash
 kairo team analysts
-kairo team analyze --analyst MODEL [--goal "TEXT"] --yes
+kairo team analyze --analyst MODEL [--goal "TEXT"] [--timeout SECONDS] --yes
 kairo team approve --yes [--proposal ID]
 kairo team reject --proposal ID
 kairo team roles init --yes
@@ -37,11 +54,24 @@ unsupported provider executable. Current project-team policy permits Claude
 and Codex; Cursor and OpenCode Go drafts cannot currently be read back.
 
 Choose a model ID (or its row number from the current list):
-`kairo team analyze --analyst MODEL --yes`. If an ID appears on multiple providers,
+`kairo team analyze --analyst MODEL --yes`.
+The analyst time limit defaults to 600 seconds. Use `--timeout SECONDS` with an
+integer from 60 to 1800 to change it. Invalid limits fail before any analyst runs.
+A time limit failure returns `analyst_timeout` and numeric `timeoutMs` in JSON,
+with a retry command in the human message. Other failures without a specific
+next step show a redacted first-line `detail` (at most 300 characters) in text
+and JSON, never the later analyst transcript. If an ID appears on multiple providers,
 use the row number or `PROVIDER::MODEL`. Rows are ordered by provider/model identity,
 not quality or price; row numbers refer to the current inventory and may change.
 Without `--analyst`, a preview prints the list; `--yes` refuses and runs nothing.
 An unknown or unavailable analyst gives a one-line error naming `kairo team analysts`.
+When no analyst is available, the table is empty and `kairo team analysts` prints the cause. `--json` adds
+`emptyReason`: `access_unverified` when Kairo can run a model but nobody has verified its paid access yet, or
+`no_usable_provider` when no provider is usable. For `access_unverified` it also adds `unverified`, a list of
+`{modelId, provider}`, and the text output names `kairo team verify-access --refresh` with what that step
+consumes (one model call per Claude model, which counts against your plan or credits). The command itself
+verifies nothing. `kairo team analyze --analyst MODEL` refuses a model whose access is not verified with the code
+`analyst_access_unverified`, and its message names the same verification step.
 Use `--goal "TEXT"` to give the analyst the project purpose. Without it, Kairo reads
 `.kairo/goal.md` when present; otherwise it keeps today's analysis behavior unchanged.
 
@@ -54,12 +84,67 @@ verify model access, run analysis, or persist changes.
 Use `kairo team show` to review the host-session orchestrator above the role, model, provider, and draft/approved status
 in a read-only table before approval. Approval reuses the server-side integrity
 and availability checks; a rejected approval leaves the draft unchanged.
+When `kairo team approve --yes` is blocked, the failure lists each reason on its own line, and `--json` adds
+`reasons` (a list of strings) next to `code: "approval_blocked"`. `kairo team show` prints the reason of a blocked
+seat as a `ROLE: reason` line below the table, and `--json` carries it as `blockedReason` on that seat.
+
+**Seat composition.** The table, the cells, the dropped list and the forecast of `kairo team show` come from one
+composition: every catalog role is in exactly one of four states. `assigned`: needed, and the selector qualified a
+model. `provisional`: needed, a model is shown but no capability evidence qualifies it (a standard-list seat, an unscored model, or a seat
+with an evidence gap); the table marks it `(provisional, not launchable)` and a line
+below gives model, provider, source, confidence and reasons. A provisional seat is never launched automatically and
+this change promotes nothing. `unavailable`: needed, and no model is available; the table marks it `(unavailable)` and
+the selector's own reason is printed. `dropped`: not needed, with its reason. `--json` keeps every existing field of
+each `team` row and adds `state` (and `launchable: false` for a provisional or unavailable seat), and adds a top-level
+`composition` with `seats`, `transitory`, `modelLoad` and `violations`. A role never appears as a seat and as dropped.
+
+A role is needed when the profile floor, the analyst, the repository signals or the task goal asks for it. The goal
+(`--goal` or `.kairo/goal.md`) is read with fixed English and Spanish keywords, no model call: a goal that asks to
+implement, add, build, create, fix, write or develop code (implementar, agregar, corregir, crear, escribir, ...) needs
+a Builder, a Technical Lead, a Quality Lead and a Reviewer (review applies once code exists), and a Test Repro Runner
+when no test command exists yet; a goal that mentions tests (test, node:test, pytest, jest, spec, pruebas, ...) needs a
+Test Repro Runner, even when no tests exist yet. Without a goal, the repository signals decide, as before. At most two
+persistent seats per real model; the Project Analyst is transitory and reported apart (`composition.transitory`).
+A needed role the selector could not seat stays visible with its real reason. If it can recover after a quota reset,
+`kairo team show` includes that assignment in the `conditional forecast`, not as a seat available now. Dropped roles
+are omitted from the forecast. A draft saved before this change renders with the same rules.
 
 The show output also includes `suggestedMasterOrchestrator: {advisory, model, reason}` in JSON
 and an explicitly advisory suggestion in text. It uses the existing non-frontier coordination
 scoring and current eligibility; missing evidence yields a null model with a reason. The
 suggestion is never stored as an assignment and never replaces the user's host session model.
 JSON show is read-only. Text show retains the existing reform-notice acknowledgement; neither mode stores advisory assignments.
+
+The Master suggestion considers only models the active host runs natively (Claude models inside Claude Code, Codex
+models inside Codex), filtered before selection; a provider reached only through a bridge agent never hosts the Master.
+It is ordinary selection, so the generation gate applies (see Official default team): a model superseded by its stored
+published lifecycle (Anthropic deprecation, Codex `upgrade`) or by its catalog lineage is never suggested
+(`justified_legacy` is only a recommendation). The host comes from the session (`CLAUDECODE`, the Codex session variables), `KAIRO_HOST` or `--host`. With no bound
+host the suggestion is `model: null` with `reasonCode: "host_unknown"` and a reason starting with `host_unknown:`; no
+provider is assumed. JSON adds `host` (the active host id or null), `reasonCode` (`host_unknown`,
+`evidence_unavailable`, `no_qualified_candidate`, or null when a model is suggested), `sessionModel` (the host session
+model only when the host accredits it, otherwise the string `"not accredited"`) and `criterion`
+(`{capabilitiesOf: "Execution Coordinator", status: "starting_criterion", limitation}`): Master aptitude is not
+measured, so the Execution Coordinator capabilities are only the starting criterion. Text adds the lines
+`Session model: not accredited.` and `Starting criterion: Execution Coordinator capabilities; Master aptitude is not
+measured; ...`. The command never changes the session model.
+
+The Master section is one shared computation (G3): `kairo team show` and `kairo team default` render the same fields and
+the same text lines, each over its own evidence (`team show` the snapshot or routing cache of the project, `team default`
+the account evidence). It uses the final result of the shared selector with the generation policy, not only the host
+filter. Besides the active slot above, JSON adds `recommendation` (for the active host: `provider`, `modelId`,
+`displayName`, `configurationKey` `adapter::model::effort`, `effort` with `effortSource` `model` or `provider_fallback`
+and `effortReason` (the same effort rule as `team route`, over the stored declared list or the provider fallback list),
+`contextWindow` `{value, source, label}` (`unmeasured` without a stored declaration), `rankPosition` in the selector's
+Execution Coordinator ranking and `aptitude: {status: "not_measured", reason}`), `recommendedVsSession`
+(`{recommended: configurationKey|null, recommendedBy: "kairo", session, sessionAccredited, sessionChanged: false}`:
+what Kairo recommends is kept apart from the session model, which is never changed) and `byHost`, one entry per
+supported host session (`claude-code`, then `codex`), each `{host, model, reasonCode, reason, recommendation}` over that
+host's native providers only. With an unknown active host the active slot stays `host_unknown`, and `byHost` still shows
+both recommendations. Text adds `Recommended by Kairo: <configurationKey>; session model: <session> (never changed by
+Kairo).` and one `Master for <host>: <provider>/<model> effort <effort> (...), context window <n|unmeasured>, rank <n>
+for Execution Coordinator; Master aptitude not measured` line per host (`Master for <host>: none: <reason>` without a
+candidate).
 
 The read-only, escalation-only **Frontier Authority** seat requires a frontier model;
 that authority may request evidence but never explores or implements. All cell leads and labor seats use non-frontier models.
@@ -120,6 +205,13 @@ it saves the result as a draft you still approve with `kairo team approve --yes`
 Over an approved team, `--yes` files a pending proposal and the approved team
 stays until you approve it with `kairo team approve --yes --proposal ID`. Without a stored analysis it refuses: run
 `kairo team analysts` and `kairo team analyze` first.
+Rebuild keeps your manual assignments (see `kairo team assign` below) that are still valid today. A
+manual assignment whose model lost access, is no longer offered, is not eligible now or no longer fits
+the role is not kept: the output names the role, the model and the reason (`Manual assignment not kept:
+ROLE, MODEL: REASON`), and that seat goes back to what formation produces (no model, or the model
+formation picks). Rebuild never writes a capability acknowledgement for a seat you did not assign, and
+`--json` carries the same data in `manualAssignments: {kept, dropped}`. With no manual assignment the
+output is unchanged.
 `kairo team analyze --analyst MODEL --yes` over an approved team re-analyzes the
 project and stores the result as a pending proposal; the approved team keeps
 routing. The output lists the proposed roles and models, the proposal ID and the
@@ -131,6 +223,70 @@ model, ID, source). `kairo team approve --yes --proposal ID` activates it and
 `kairo team reject --proposal ID` discards it. The ID is never defaulted: a
 missing or different ID refuses and names the current one. With no pending
 proposal, `kairo team approve` approves the draft as before.
+
+### Assigning a model by hand
+
+Without Artificial Analysis data (no key, no cache) and without local role probe evidence, Kairo has no
+capability evaluation for any model, so it never gives a seat to one on its own. Lead seats stay empty
+with a reason, and roles the project needs that no model qualified for are listed without a seat. You can
+fill them yourself:
+
+```
+kairo team assign --role ROLE --model MODEL [--yes] [--json] [--cwd DIR]
+```
+
+`MODEL` is a model id or a candidate key such as `codex::MODEL`. Without `--yes` the command is a preview
+that changes nothing: it prints the old and the new assignment and every warning. With `--yes` it applies
+that one role and that one model through the same preview and confirmation as the MCP tools
+(`kairo_setup_plan` with `set_assignment`, then `kairo_setup_set_assignment`). `--yes` confirms that one
+assignment and nothing else. It works only while the team is a draft. It refuses, and names the next step,
+for an unknown role, an unknown or ambiguous model (pass the candidate key), a model whose access is not
+verified (the model is never offered), a team that is not a draft, and an unscored model for an authority
+seat (authority seats need a frontier model).
+
+Kairo keeps four things apart:
+
+- Verified access: the provider lets you use the model. Only models with verified access are offered.
+- Approved assignment: you authorized that model for that role.
+- Verified capability: there is valid evidence that the model meets the role's requirements, from
+  Artificial Analysis data or from a local role probe.
+- Verified result: a specific run produced evidence and passed the required checks.
+
+An approved assignment is not verified capability, and neither is a verified result. When the chosen
+model has no capability evaluation for that role, the preview and the result say so:
+
+```
+Capability is unverified for MODEL in ROLE: no capability evaluation is available for this role. The assignment is your decision and gives no capability credit.
+```
+
+and the seat records `capabilityAcknowledged: true` inside `overrideEvidence`, with the role, provider and
+model it was given for; it counts only while the seat still has exactly that role, provider and model. A
+record written without a role by an earlier build is not accepted: approval refuses the seat and prints the
+command that repairs it, `kairo team assign --role ROLE --model MODEL --yes`, which writes a valid record. Only this explicit assignment writes that record, for that role and that model: setup, rebuild,
+recovery, reform and approval never do, choosing another model replaces it and resetting the seat removes
+it. Rebuild, recovery and automatic structural reform restore a manual seat only after the same check:
+current access, provider eligibility, role class, the acknowledgement for that role and model, one provider for
+all Builders and Reviewer independence against the formed team. A seat that fails is not restored; the
+output (and the reform record, shown by `kairo team show`) names the role, the model and the reason, and the
+seat is what formation produces. `kairo team approve --yes` accepts such a seat for its own model only. Every other approval rule still
+applies: role class, one provider for all Builders, a Reviewer on a provider that no Builder uses,
+availability, access, a non-empty team and no missing or blocked seat.
+
+`kairo team show` (text and `--json`) marks such a seat `capability unverified, manual` in the Status
+column, in a draft and in an approved team (`capability: "unverified"` and `assignmentSource: "override"` in
+the JSON row). For each seat with no model, and for each role the project needs that has no seat, it lists
+the models with verified access that can be assigned, `No capability evaluation is available for this
+role.` and the command to run (`unassigned` in the JSON, with `assignable` and `command`). When no model
+with verified access exists it says so and names `kairo team verify-access --refresh` with its
+consumption. A role with no seat is not part of the team and does not block approval; after you assign
+it, it is. Output for a team with none of these seats is unchanged.
+
+A host-file pick (gentle-ai) for the role that names another model is ignored for such a seat; the route
+answer says `host pick PROVIDER/MODEL ignored` and the trace row carries `hostPickIgnored`. A routed launch for such a seat goes to exactly that model: no pool, phase, tier band, fallback or quota
+substitute replaces it. If the model cannot run (provider unavailable, quota exhausted, access lost, a
+Reviewer on a Builder provider) the route waits or is refused with the reason. The route answer carries
+`capability: "unverified"` and `manualAssignment: true` (read from the routing input cache, which also lists the unscored model identities, so the label does not depend on an evidence status the saved team does not hold) and says the assignment is manual. It goes away once real evidence exists for that model in the role. Every routing trace row recorded for such a
+launch has `override: true` and `capabilityUsed: "unverified"`; other launches keep their values.
 
 An approved team stored with pre-v2 role ids is migrated at read time (Architect, Planner and
 Debugger (diagnosis) become Technical Lead, and so on). When several old seats with different models
@@ -174,10 +330,13 @@ The Claude Code `kairo-router` plugin injects one short pacing context line per
 prompt and refreshes pacing before subsequent work launches. Delegated launches
 follow Kairo's per-launch route and equal provider split, not pacing
 `nextWriter`, `preferredProvider`, or writer counts. Redirects retain
-launch/outcome accounting and one exhaustion handover. `[no-redirect]` in the
-user or Agent prompt skips launch rewrites. Claude Opus subagents drop to Sonnet
+launch/outcome accounting and one exhaustion handover. No text in a user prompt
+or an Agent field, including a bracketed `no-redirect`, skips launch rewrites;
+it is ordinary text. Claude Opus subagents drop to Sonnet
 at CONSERVE or CRITICAL; the orchestrator model never changes. Gentle-ai review
-and judge actors are excluded.
+and judge actors are excluded only by their exact agent names (`review-risk`,
+`review-resilience`, `review-readability`, `review-reliability`,
+`review-refuter`, `jd-judge-a`, `jd-judge-b`, `jd-fix-agent`).
 
 Main-session Edit, Write and MultiEdit calls over 20 changed lines are blocked,
 regardless of quota tier. Lines are counted from replacement/content text,
@@ -185,8 +344,7 @@ summing MultiEdit replacements. The denial names Builder's real model and
 provider from `kairo team route --role Builder --json`; if routing fails, it
 still blocks with `Delegate it to the Builder role (route unavailable).`
 Calls of 20 lines or fewer and subagents' own writes are allowed.
-`[no-redirect]` on the user prompt bypasses this block. Other routing failures
-continue to fail open.
+Routing failures continue to fail open.
 
 Plugin `userConfig` fields `showContext`, `enforceAgents` and `showCodeGraph`
 default to `true`. Set them through Claude Code's plugin configuration (`/config`), or in
@@ -218,8 +376,9 @@ role changes share one row, with local date/time ranges. Each row lists only
 roles differing from the ideal team, plus waiting roles and their reset time.
 
 Each phase caps roles per model at `ceil(assignable roles / qualified models
-with budget)`. Only a sole qualified option or all qualified models being full
-permits explained overflow; provider-share preferences cannot hide models with room.
+with budget)`, never above 2. The cap has no overflow exception: when every
+qualified model is full the role is incomplete with its restriction; provider-share
+preferences cannot hide models with room.
 Transfers must not increase the receiving provider's expected dead time: the
 maximum, across its quota windows, of time until reset minus projected time
 until exhaustion (never below zero), including the transferred workload's burn.
@@ -250,15 +409,36 @@ unknown).
 
 
 Analysis and rebuild apply a strict per-model cap of
-`ceil(assignable roles / qualified models)`; the host-session orchestrator is
+`min(2, ceil(assignable roles / qualified models))`: no path, option or
+configuration lets a model hold more than 2 roles. The host-session orchestrator is
 excluded. A qualified model passes eligibility and the quality floor for at
 least one assignable role. For example, 12 roles and 7 qualified models means
 at most 2 roles per model. If the best model is full, Kairo selects the next
 qualified model with room and explains the cap-driven move in the role reason.
-A model may exceed the cap only when it is the role's single qualified model,
-or when every qualified model for that role is already full; then the best
-qualified model with the fewest roles takes it. The role reason explains both
-cases, so no role stays empty and no cap is exceeded silently.
+The cap is never exceeded. When no qualified model has room, Kairo first looks
+for a valid composition: it moves an earlier seat to another floor-qualified
+model with room so the freed model can take the role, and explains the move in
+the role reason. If none exists, the role stays unassigned: the team is
+incomplete, the entry has `failureCode: "model_cap"`, the violated `restriction`
+and `discardedCandidates` (each candidate with its reason), and an incomplete
+independent-review seat makes analysis fail with the same restriction and
+candidates in the message. Floors and Builder/Reviewer provider independence are
+never relaxed to fill a seat.
+
+The provider cap of 3 technical roles is a soft target. A provider may end with
+more when the qualified alternatives would cost more, lower quality or hurt
+availability; no seat is moved to a costlier model only to respect it. Each seat
+past the target carries `selection.providerCapExcess` with `target`,
+`providerRolesAfter`, the `reason`, and every evaluated alternative with
+`candidateKey` and `discardedBecause`. The model cap of 2 is never relaxed for it.
+
+When the lineage inventory is passed (the global `aiTeam` and `efficientTeam` of the models snapshot, and the project strategy built from that snapshot, whose
+`qualityTeam`, `efficientTeam` and phase teams carry the same `selection`), the `selection` of a seat also carries the additive generation evidence: a
+`generation` object on each `evaluated` row (`status`, `successor`, `successorResults[]`, `pendingReasons[]`, `basis`), the diagnostic rows of models outside
+the candidate list in `generationDiagnostics`, and `generationTrace` on a seat held by a dominated predecessor. They are explanation only and never exclude or
+promote a model (see `docs/intelligence.md`, "Generation competitiveness"). Without the inventory none of these fields exists. `aptitude-plan` roles gain
+`upgrades`, and the access plan and the implicit verify sweep order a pending successor of a verified lineage first, within the same probe cap and at most
+half of it.
 
 All team setup commands accept `--json`. Preview responses have `ok`, `action`,
 `applied: false`, `strategyStatus`, and either `analyst`/`spend` or `team`/`warnings`.
@@ -298,9 +478,12 @@ and `provider/model` keeps that provider prefix. Unknown providers are reported,
 never inferred from the host.
 
 Exact role IDs and existing agent aliases win. Otherwise provider suffixes are
-stripped and role-name tokens match catalog IDs. `researcher` is unmapped unless
-a `Researcher` catalog role exists; capabilities are never invented. Roles must
-belong to the approved team (workflow roles may use their approved source role).
+stripped and role-name tokens match catalog IDs. `researcher` matches the
+`Researcher` catalog role, an available responsibility that no team seats by
+default: it is registered only when the approved team seats a Researcher, and is
+otherwise unmapped with the reason `Role Researcher is not in the analysis-approved
+team`. Capabilities are never invented. Roles must belong to the approved team
+(workflow roles may use their approved source role).
 Ambiguous or unmatched agents appear under `unmapped` with a reason.
 
 The preview includes `roles`, `unmapped`, `conflicts` and `warnings`. New agents
@@ -318,14 +501,35 @@ printf '%s' '{"host":"codex","role":"Execution Coordinator","tool":"Bash","comma
 ```
 
 Reads one JSON object from stdin: `host`, `role`, `tool`, optional `command`
-(shell calls), and `paths` (actual write targets). A missing role denotes the
-session orchestrator. Prints `{ "allow": true|false, "reason": "..." }`;
-exit 0 allows, exit 1 denies, including malformed input. No policy, provider,
-filesystem state, or service initialization is needed.
+(shell calls), `paths` (actual write targets) and `agent` (the agent a native
+launch requests). A missing role denotes the session orchestrator. Prints
+`{ "allow": true|false, "reason": "..." }`; exit 0 allows, exit 1 denies, including
+malformed input. No policy, provider, or service initialization is needed. A native
+agent launch it admits (Codex `spawn_agent`, OpenCode `task`) also passes the launch
+gate of the project in the working directory, the same rule as the Codex guard hook:
+while that project's launch authority is active the launch is denied with the reason
+(see "Launch authority on the launch path"). Only such a launch reads the project's
+admission activation; every other call reads no state.
+
+Codex registration: the prompt pacing hook (`UserPromptSubmit`) and this guard
+(`PreToolUse`) are planned separately in `~/.codex/hooks.json`. `kairo setup`,
+`kairo sync` and `kairo update` keep pacing current but never add the guard; a
+guard that is already registered stays in place and is only repointed to the
+current runtime, without duplicates. Registering the guard is a separate,
+explicit activation. Uninstall removes only Kairo-owned entries; other
+`PreToolUse` and third-party hooks are preserved.
 
 Registry permissions govern writes: Builder `scoped-write`, Documenter
 `docs-only` (`docs/` and root README/CHANGELOG/CONTRIBUTING/LICENSE files),
-Test Repro Runner `scratch-only` (`/tmp/`, `/private/tmp/`, `/dev/null`).
+Test Repro Runner `scratch-only` (writes only inside the private per-execution
+scratch root `<home>/.harness/scratch/<executionId>` that `kairo team exec`
+creates for that run with mode 0700, plus `/dev/null`; outside `team exec`
+there is no root and every scratch-only write except `/dev/null` is denied,
+fail closed). This is a pre-check, defense in depth, not a containment
+boundary: processes of the same user, including child hooks and other Kairo
+agents, can bypass it, and the root is removed best effort without recursive
+deletion (an entry that is not the one created is left in place and reported).
+Real containment is pending OS sandbox work.
 Deliverer's `authorized-delivery` permits `git push`, `gh pr
 create|edit|merge|ready|comment`, and `gh release create`, not source edits.
 Read-only roles, including the orchestrator and Execution Coordinator, may
@@ -379,6 +583,151 @@ with a rejected model; missing evidence or a failed auth/catalog/entitlement pro
 exits nonzero and identifies the failure. A refresh failure is never masked by an
 older successful cache entry in the command's output. Other providers are not checked.
 
+Owner-consent credit families (currently Fable, matched as a whole segment of the
+normalized ID) are excluded from access-plan checks and implicit sweep/refresh
+probe candidates, even with verified allowed evidence already stored. `--refresh`
+does not authorize credit-family probes; `team verify-access` has no model-specific
+consent flag. Confirming the access-plan runner executes only its pending planned
+checks and does not bypass this exclusion.
+
+Billing policy (charge prevention). Every governed inference path passes one
+billing decision before anything is spawned: entitlement probes (including the
+human-confirmed single-model analyst verification), the analyst default and the
+analysis launch, the Master Orchestrator suggestion of `team show`, the default
+team and its formation, standard-list candidates, the automatic execution pool,
+routing alternatives and fallbacks of `team route`, `team exec` launches and
+capacity switches, run-supervisor Claude launches, quick ask questions to Claude,
+the aptitude planner intake (a blocked model is reported under `billingBlocked`
+and never planned), and operational aptitude runs. A model has one of four billing
+states: `subscription_included` (Claude haiku, sonnet and opus lines; a Codex
+model the account catalog lists as visible) is the only executable state;
+`conditional_subscription` (the credit family, Fable) stays blocked while no
+verifiable evidence of inclusion exists; `additional_credits` is never run
+automatically; `unknown` (an unrecognized Claude line, a hidden or unlisted Codex
+model, or a launch without an explicit model) is blocked until verified. An
+entitlement of `allowed` proves access only and never changes the state. A
+blocked model is never probed or spawned; outputs report `billing_blocked` with
+the state and reason, for example `team exec` exits `1` with
+`Launch refused: claude-fable-5-1 is blocked by billing (conditional_subscription): ... Nothing was launched.`
+Fable stays listed in the catalog and in `team show` evidence.
+
+The decision is taken on the effective model and configuration the launch would
+really run, not only on the requested name. A Claude alias (`sonnet`, `opus`,
+`haiku`) remapped by `ANTHROPIC_DEFAULT_SONNET_MODEL`,
+`ANTHROPIC_DEFAULT_OPUS_MODEL` or `ANTHROPIC_DEFAULT_HAIKU_MODEL`, in the launch
+environment or in the `env` block of the Claude settings files (user, project,
+project local, Claude Code managed settings), is evaluated as the model it resolves to; the background and
+subagent models a child would also run (`ANTHROPIC_SMALL_FAST_MODEL`,
+`CLAUDE_CODE_SUBAGENT_MODEL`, the haiku remap) are evaluated too, and every
+candidate value must be included. Claude Code managed settings are read with the
+highest precedence (macOS `/Library/Application Support/ClaudeCode/managed-settings.json`,
+Linux `/etc/claude-code/managed-settings.json`), under the same rule as every settings
+file: only a regular file of at most 1 MiB is read, and one that exists but cannot be
+read blocks. A `--settings` value is read only for an argv Kairo builds itself (it builds
+none for `claude` today); a host session the user started with `--settings` cannot be
+seen. A remap to an unrecognized identity, or an
+unreadable settings file, is `unknown`. Case never matters (`FABLE`, `Claude`).
+A configuration variant (`-fast`, `-1m`, `[1m]`, `-thinking-*`, `-no-zdr`) is
+`unknown`: no verified evidence shows its billing is included. A Codex launch
+without an explicit model resolves its model from the Codex config `model`
+(project `.codex/config.toml`, then the user config; skipped when the launch
+passes `--ignore-user-config`, as architect and review runs do), else the
+account catalog default, validates it against the last good account catalog
+(`model/list`) and passes it explicitly; an unresolvable, hidden or unlisted
+model, or a missing catalog, refuses the launch. This applies to quick ask,
+run-supervisor Codex launches, architect and review runs and `kairo continue`.
+A refused model is never replaced by another one.
+
+The STALE fallback of `team route` (routing inputs missing or stale) revalidates
+billing: an approved model the policy does not admit is not offered; the route
+answers `STALE` with `provider` and `model` null, the assignment under
+`blockedAssignment` (with its `billing` state and reason) and the reason in
+`why`. `kairo team roles sync` never writes a billing-blocked model into an
+agent file and never writes the file without a model (an absent model inherits
+the host model): the role gets no file and a note
+`ROLE: billing-blocked, no role file written: ...`. A file written by an earlier
+sync is left as it is; remove it or run sync after the team changes.
+
+
+A Claude probe that times out on every attempt (two attempts) is stored as a distinct
+technical result, `probe_timeout`, in the same entitlement file (with `probedAt`,
+`attempts`, `timeoutMs` and `cause: "timeout"`; no prompt or output text). It is
+not a denial and it grants no access: the model stays `unverified` and is not
+routable, exactly like an untested model. Each `--json` model row carries an
+additive `evidence` field: `allowed`, `denied`, `probe_timeout`, `temporary_limit`,
+`expired` or `never_tested`; a timeout row also carries `probe` (`outcome`,
+`probedAt`, `attempts`, `timeoutMs`). Text output marks it `unverified (probe_timeout)`
+and adds `(N probe_timeout)` to the provider's counts. A timeout never replaces
+`allowed` or `denied` evidence that is still within its seven days: it is recorded beside it
+as `lastProbe`, and the access status stays. A later allowed or denied probe overwrites
+a timeout. A timeout expires after 30 minutes (until then an implicit sweep does not
+re-probe the model); afterwards the model reads as `never_tested`, with the timeout
+kept as `lastProbe`, and a re-probe is permitted. Files written before this status
+load unchanged.
+
+### Provider preflight
+
+```sh
+kairo team preflight [--refresh] [--cwd PATH] [--json]
+```
+
+Account-level quota, model access and Claude catalog evidence for Claude Code and
+Codex CLI, collected without a strategy, an approved team, a project or a git
+repository (the first team needs this evidence, so the command cannot depend on
+one; `team route --refresh` still requires an approved team). `--cwd` is accepted
+for uniformity with the other team commands and is not used: the evidence is
+account-level and no project root is resolved. Only the `claude` and `codex`
+readers are used. The command never starts or reads OpenCode Go, OpenCode or
+Cursor, never calls a benchmark source (Artificial Analysis, OpenRouter, Hugging
+Face), approves nothing, runs no aptitude or entitlement probe and makes no model
+call.
+
+**Local read (default).** Reads only persisted evidence: the usage samples, the
+Claude entitlement cache, the Codex model last-good file and the catalog snapshot.
+It starts no process, makes no network call and writes nothing (not even the
+harness home). Missing evidence is reported as `unknown`, never as available.
+The quota section applies the trusted-observation rule: only `observed` rows from a
+registered source count, so legacy and unregistered rows leave the window `unknown`
+(listed in `unknownWindows` with its reason), never available and never exhausted.
+
+**`--refresh`.** Invalidates the claude and codex readers and probes them: Claude
+usage (`claude -p "/usage"`, zero cost) and subscription auth (`claude auth
+status`), Codex usage (`account/rateLimits/read`) and `model/list`, then records the
+offline Claude catalog snapshot (the same step as `team route --refresh`, which
+reads the local Artificial Analysis and OpenRouter cache files and never fetches).
+It may write only the evidence stores those readers already write: usage samples
+(`sessions/usage-samples/`), `codex-models-last-good.json` and the `catalog/claude/`
+directory. The Codex `model/list` read follows `nextCursor` to the last page (a repeated
+cursor or a failed page leaves the catalog `unknown`, never partial), and each model row
+in `codex-models-last-good.json` additionally keeps `upgrade`, `supportedReasoningEfforts`,
+`defaultReasoningEffort` and `contextWindow` when Codex returns them; readers of the file
+ignore fields they do not know. Usage sample rows also carry a source from a closed list (`codex-app-server` and `claude-usage` for the Codex and Claude usage probes, `claude-statusline`; rows without one are `legacy`, rows of other providers `unregistered`), a kind (`observed`; `attributed` and `estimated` never count as availability), the original observation time, a validity limit and an account identity (`verified` with a fingerprint, else `unknown`). Only `observed` rows from a registered source prove availability: `latestObservedWindows` reports each window as `observed` (the lowest percent across accounts, with its shared-budget scope), `exhausted`, `stale` or `unknown`. Statusline samples are observation only: task cost estimates ignore them, so a session-wide quota change is never attributed to an agent. It never writes a strategy or the routing-input cache, never re-forms a
+team and does not require a git repository or an approved team. It does not run the
+paid per-model Claude entitlement probe: that stays behind `team verify-access
+--refresh`, so Claude access shows the cached entitlement evidence (checked against
+the live subscription and account identity).
+
+Every quota window, access entry and the catalog snapshot carries `source`,
+`observedAt`, `ageSeconds` and `validity`, with the validity rules the product
+already uses: a quota window whose reset time has passed is `expired`, a reset that
+cannot be read is `unknown`, a persisted usage sample older than 30 minutes is
+`expired`; Claude entitlement evidence is valid for seven days, the Codex last-good
+model list for 24 hours, and the catalog snapshot for seven days (after that its
+access evidence is stale). Only `fresh` evidence can be `available: true`; unknown
+and expired quota or access is never available.
+
+`--json` prints `{schema: "kairo.team-preflight/v1", ok, mode: "local"|"refresh",
+observedAt, providers: [{providerId, quota: {available, validity, windows},
+access: {identityChecked, models}}], catalog: {claude: {...}}, errors}`. A provider
+that does not respond, is not installed or is not logged in becomes an entry in
+`errors` (`{provider, code, message}`, codes `provider_unresponsive`,
+`provider_not_installed`, `provider_not_authenticated`, `evidence_unreadable`,
+`catalog_refresh_failed`); the other provider is still reported.
+
+Exit code, as `team verify-access`: `0` when the report was produced with no error
+entry (unknown or expired evidence is data, read from `validity`); `1` when any
+provider or reader reported an error, or the command itself failed.
+
 ```bash
 kairo team route --refresh --cwd /path/to/project --json
 kairo team route --role Builder --cwd /path/to/project --json
@@ -386,13 +735,853 @@ kairo team route --role Builder --cwd /path/to/project --json
 
 `team route --role ROLE_ID` returns the approved project's current distribution
 choice: `decision`, `provider`, `model`, `agentName`, and `why`, plus the router's
-explanation fields. A routed role also carries `effort` (`low`, `medium` or
-`high`) and `effortReason`: the role class sets the base, high-risk demand raises
-it, and a routed provider with 25% quota or less lowers it one level. Providers
-without effort support (and unrouted decisions) carry no effort. Generated Claude
+explanation fields. A routed role also carries `effort` and `effortReason`: the
+role class sets the base, high-risk demand raises it, and a routed provider with 25%
+quota or less lowers it one level. The levels come from the routed model's own
+declared effort list when a stored source lists one (the Codex `model/list` row,
+the Claude catalog snapshot or the stored Anthropic published pages; files only,
+no fetch or spawn): the route never names a level the model does not list, and a
+base level the model does not list moves to the nearest listed level at or above
+it. A model with no declared list keeps the static fallback `low`, `medium`,
+`high`. Providers without effort support (and unrouted decisions) carry no effort.
+With a known active host (`--host`, `KAIRO_HOST` or a session marker) the route
+also names `host` and `transport`: `kind` (`native_agent`, `provider_bridge` or
+`external_adapter`), `mechanism`, `authority`, `reason` and `declined` (native
+mechanisms skipped because they cannot enforce the routed model); `transport` is
+null when nothing is routed. `hostExcluded` lists the request's providers the host
+cannot launch, each with its reason. A routed answer also names the kind of evidence
+the routed model qualifies for the role on, in `qualificationEvidence`
+(`evidenceKind`, `basis`, `reasonCode`, `detail`): `confirmed` (`basis: role_probe`)
+for a validated pass of the role's own probe with a confirmed served-model identity;
+`indirect` (`basis: public_intelligence_index`) for a qualification on public
+benchmark scores against the role's demand floor, which is never confirmed aptitude;
+`insufficient` (`basis: null`) for anything else, with the scorer's reason code (for
+example a member of the approved pool the scorer does not qualify, or a probe pass
+whose served identity is unconfirmed). It is explanatory only: it never changes who
+routes. From Codex CLI, Claude and Codex workers run
+through `kairo team exec`; see docs/host-adaptive-delegation.md. Generated Claude
 agents hardcode no model or effort; they follow this route, and the host default
 model applies only when no route exists. Role IDs are case-sensitive. `--cwd PATH` defaults to the
 current directory; `--json` emits machine-readable output. No model is launched.
+
+Without any project strategy the shared router (`resolveProjectRoute`, `strategy: null`) keeps `decision: WAIT_FOR_PROJECT_TEAM`
+and its text, and adds a `bootstrap` object: a provisional Default Team (the nine official seats of the role registry: Technical Lead,
+Explorer, Builder, Documenter, Quality Lead, Test Repro Runner, Reviewer, Security Reviewer and Deliverer, listed in
+`bootstrap.responsibilities`; a seat the two-roles-per-model limit cannot fit is left unseated) formed in
+memory from the models and access evidence the caller supplies. It is never persisted, never approved and never permission to launch
+(`persisted`, `approved` and `launchPermitted` are `false`; `humanConfirmationRequired` is `true`), so approving a strategy still needs the
+analyst confirmation. Only inside it does the router run with the per-task admission contract: the team-wide Builder provider veto does not
+apply and independence follows the task's effective authors. `bootstrap.reviewer.certified` is `true` only when those authors are known and the
+Reviewer provider is outside them; otherwise `humanApprovalRequired` is `true`. With no eligible Builder the route carries
+`blockedReason: bootstrap_no_eligible_builder` and a `remedy`. Credit-billing families need explicit consent and are listed in
+`bootstrap.excluded`, each with its own structured cause (`provider_quota_exhausted`, `provider_quota_reserve`, `provider_rate_limited`, `provider_evidence_expired`, `provider_not_automatic`, `provider_access_unverified`, `provider_unavailable`, `entitlement_unverified`, `entitlement_denied`, `not_automatic`). A seat the selector could only fill without demonstrated aptitude is never seated and is listed in `bootstrap.withheld`, decided from structured state and never from reason text (`below_role_floor`, `capability_unscored`, `standard_list_without_aptitude`; the shipped standard list is off for the bootstrap, so a catalog name is not an aptitude). `bootstrap.unlisted` names a team provider that has no candidate row at all: its model access is not verified, which is neither granted nor an exhausted quota. Limitation: Claude models denied or unverified upstream are filtered out of the candidate arrays before the bootstrap, so their individual exclusion is not reported. An unknown `--role` (own registry keys only; `constructor` or `toString` are unknown) is `unknown_role` with exit 1.
+
+`kairo team route --role ROLE_ID` takes this path only when no strategy is readable for the project: a strategy that `readProjectStrategy` returns (suggested, stale, active or legacy) keeps its existing result, but a missing, malformed, wrong-schema or inactive-provider suggested file reads as none and takes this path (exit 0, not `no_approved_team`). It exits 0 with `decision: WAIT_FOR_PROJECT_TEAM`, reads the repository's persisted routing inputs only (the baseline behavior: a plain route never refreshes providers, launches no provider CLI and writes no strategy, approval, cache or provider-owned store; Git, which resolves the repository root, is the only process) and forms the bootstrap with the shared `bootstrapRouteArgs`, so the conversation service gives the same composition, `bootstrap.excluded`, `bootstrap.withheld` and block reasons for the same evidence. A provisional bootstrap never reads or applies a manual pick, on either path. `--provider P` selects the role's provisional seat from that provider (an explicit block with `blockedReason: bootstrap_provider_unavailable` and a `remedy` when it has no eligible candidate; `requestedProvider` echoes it), and `--task-id` reads the task's effective authors (read-only) and the roles the task already holds per model (a task never holds a third role on one model), so independence is decided per task; incomplete authorship coverage or a related anomaly counts as unknown authors, so the review is never certified.
+
+Persisted evidence counts only while the cache is fresh (schema `kairo.routing-input-cache/v2`, at most 30 minutes old, with eligibility, entitlement and capacity present), and each piece also keeps its own date and validity: a provider whose cached quota window has reset since it was observed is `provider_evidence_expired` (unknown again), and a Claude entitlement older than its own validity, without a valid probe date, or dated in the future is `entitlement_unverified` again. Quota resets accept ISO timestamps in either `resetsAtIso` or `resetsAt`. `bootstrap.evidence` carries the provenance (`mode` of `persisted-cache` or `local-only`, `source`, `state` of `fresh`, `stale`, `invalid` or `missing`, `generatedAt`, `ageMs`, `ttlMs`, `availability: observation_not_current_availability`, per-provider `observedAt`/`state`/`quotaWindows` and `entitlementExpired`). Cached quota, access and entitlement are observations dated `generatedAt`, never a guarantee of current availability, and an observation never authorizes a launch (`bootstrap.launchPermitted` stays `false`). Without fresh persisted inputs the answer is `blockedReason: bootstrap_evidence_stale` with a `remedy`, an empty `bootstrap.team` and no invented Builder; a persisted cache exists only after a team approval or an explicit refresh, so a brand-new repository answers it until a team is approved.
+
+`kairo team route --role ROLE_ID --local-only [--task-id ID] [--cwd PATH] [--json]` reads the same persisted evidence and additionally runs no child process at all (the Git root is found by walking up to a `.git` that must be a real repository: a `.git` directory with a `HEAD`, or a linked-worktree file naming an existing gitdir with a `HEAD`; a dangling or hollow marker is `not_a_git_repository`), announces no re-form and writes nothing. For a repository that has a strategy the flag does not change the route. `--local-only` with `--refresh` or `--launch-protocol` is `local_only_unsupported` (exit 1). A directory with no Git repository is `not_a_git_repository` (exit 1) only for plain and local-only bootstrap reads without `--refresh`, `--launch-protocol` or `--agent`. Routes using `--refresh`, `--launch-protocol` or `--agent` retain their baseline `route_failed` error and `Architect requires a Git repository: PATH` message; their stdout, stderr and exit code are unchanged.
+
+`team route --refresh` never changes the approved team because a provider catalog
+read came back empty, failed or timed out. When a team provider the team was formed
+with has no catalog model, the refresh keeps the approved team, marks the provider
+as `unavailable` in the routing-input state (`catalogAvailability`: `state`, `reason`
+`catalog_empty` or `catalog_read_failed`, `at`; present only while a catalog is
+unavailable) and reports `catalogUnavailable` plus `reformHeld` (`reason:
+"catalog_unavailable"`, `wouldReform`, and the `reasons` the re-form would have
+recorded). Text output prints one line per provider and the plain refresh line.
+While the catalog is unavailable every re-form is held, including one a role change
+would cause. A team change then needs the explicit path (`kairo team rebuild` and
+approval). A provider lost to installation or login, and a role change with healthy
+catalogs, keep their previous behavior.
+
+### Official default team
+
+```sh
+kairo team default [--json] [--cwd PATH] [--host claude-code|codex|opencode|gentle-shell] [--level high|medium|low]
+```
+
+The official default team of the release: a recommendation at account scope that
+needs no Git repository, no `team analyze`, no approved team and no inference, and runs from any directory. It reuses the shared team formation (the bootstrap
+formation behind `team route` for a repository without a strategy: the same ranking,
+aptitude floor, two-roles-per-model limit and Reviewer independence) over the account
+evidence that `team preflight` reads, so it is not a second selector. Only the
+`claude` and `codex` providers appear; OpenCode Go, OpenCode, Cursor and every
+benchmark fetch stay out. It reads persisted evidence only (usage samples, the
+Claude entitlement cache, the Codex model last-good file, the catalog snapshot and
+the cached model-intelligence snapshot and the cached OpenRouter benchmark snapshot,
+read through its cache-only branch): it starts no process, makes no network
+call and writes nothing, not even the harness home. There is no `--refresh` option
+(`team default --refresh` is refused): refresh provider evidence with `team preflight
+--refresh`. `--cwd` is accepted and informational (the text and JSON report
+whether a Git root exists at or above it, by filesystem reads alone).
+
+`--level high|medium|low` computes the team for that level of work complexity,
+demand and depth; a level is never a consumption level or a model power class, and
+the three teams come from the same selector, which picks the most efficient
+qualified candidate for each seat (aptitude sets the quality floor, efficiency
+chooses among the eligible candidates). `high` raises the demand floors of the
+assessment-raised roles as an analyst assessment of level high does (never the
+critical level) and raises the reasoning effort (risk high); `medium`, the default,
+keeps the base floors and effort, and no `--level` gives the same output; `low`
+keeps the base floors (the quality floor is never lowered) and lowers the effort
+one level, never below `low` and never for an independent-review role. The JSON of
+a `high` or `low` team carries a `level` object with the raised floors and the
+effort rule. Quota pacing reads every fresh quota window (5h, weekly and the time
+left to each reset), the recorded Kairo runs feed the measured role volumes
+(Outcome Learning) and the owned role-aptitude evidence is read as in team
+formation; all of it is read-only. `team default approve` takes no `--level`.
+
+The output keeps seven sections strictly apart, in the text and in the JSON:
+`recommended`, `provisional`, `unavailable`, `access`, `quota`, `launchability` and `authorization`.
+
+The team is the nine official roles (Official Team Readiness G1): Technical Lead and
+Explorer (design), Builder and Documenter (implementation), Quality Lead, Test Repro
+Runner, Reviewer and Security Reviewer (quality), and Deliverer (delivery). It is a
+catalog of responsibilities, not nine agents that run at once. Frontier Authority,
+Execution Coordinator and Delivery Coordinator are not seats. The preset source names
+no model: every seat comes from the shared formation over the account evidence, with
+at most two roles per physical model (an effort level is not another model) and every
+independent review role on a provider other than the Builder's. `seats` lists the
+nine roles in registry order, one row each: `available`, `tier` (`recommended`,
+`provisional` or `unavailable`: the qualification of the seated configuration, see
+"Two-level evaluation" below; nine rows never mean nine qualified candidates),
+`physicalTier` (the section the existing evidence rules put the role in: the physical
+model ranking), `provider` and `modelId` (`null`
+when unavailable), `reason` (the unavailable reason and detail when unavailable),
+`nativeAgent` (`{agent, reasonCode, reason}` for the seated provider: the mapped native
+agent, `no_native_agent`, or `no_seat` when the role has no seat) and
+`nativeAgentCoverage` (the static mapping of both providers).
+
+Candidates, eligibility and configurations (slices 8 and 11 minimum). `candidates` lists
+every discovered model (the persisted access lists of both providers) with:
+`dimensions`, the four computed dimensions `published`, `discovered`, `entitled` and
+`eligible`. The first three are `{state: true|false|null, reason, ...}`: `published` is
+`true` or `false` for Claude from the stored Anthropic published pages (`null` without
+them) and `null` for Codex (no published source is read; its model list is the account
+discovery); `entitled` is `true` only on fresh allowed access evidence. `eligible` is a
+`kairo.eligibility/v1` execution view over the gates the read can evaluate (`access`,
+`identity`, `quota`, `billing`, `generation`); `containment`, `providerContract` and
+`band` stay unevaluated, so `eligible` is never a bare pass. A superseded model fails the
+`generation` gate (code `generation_superseded`). `configurations` holds the
+effort-unspecified configuration `adapter::model` plus one per listed effort
+(`adapter::model::effort`, none unlisted). A signal attaches only to the configuration
+it measured: an Artificial Analysis row that names no effort measures `adapter::model`;
+a Terminal-Bench row measures the effort it was run at. A configuration no signal
+measured is `label: "unmeasured"` with no signals (never interpolated); a signal of an
+effort the model does not list stays in `signalsOutsideListedEfforts` with reason
+`effort_not_listed`. `costSignal` is the configuration's own AA API list price (`kind:
+"api_price"`, `use: "information_only"`): never a subscription consumption, and `null`
+on an unmeasured configuration. `contextWindow` is `{value, source, label}` (`unmeasured`
+without a declared window). A published undated Claude alias takes the declared efforts,
+default effort and context window of the dated snapshot it points to (the published alias
+map), with `efforts.aliasOf` naming that snapshot, and it reads `published` true; `labels` add `unmeasured`, `context_window_unmeasured`,
+`coding_index_not_provided` and `no_artificial_analysis_row`. LMArena ratings appear as
+signals with `weight: null` (D2).
+
+Evidence, confidence and limitations (C7). Every signal of a configuration carries its
+own provenance: `measures` (the source's declared measurement text for that metric, or
+`not described: ...` when the source declares none; never invented), `fetchedAt`,
+`dateBasis`, `asOf` when the row carries its own date, and `coverage` (the capability the
+signal measures, `[]` when none). `dateBasis` says what `fetchedAt` means: `fetched`
+(Kairo fetched the source at `fetchedAt`: the Artificial Analysis, OpenRouter and LMArena
+caches), `retrieved` (a shipped independent snapshot records the date its curator
+retrieved it) or `vendor_published` (a shipped vendor snapshot records only the vendor's
+publication date, so `fetchedAt` is `null` and `asOf` names that date); `unknown`
+otherwise. Each candidate adds `provenance`, one row per evidence source of the model:
+`source`, `authority`, `measures` (per metric the source supplied), `fetchedAt`,
+`dateBasis`, `asOf`, `configurations` (the configuration keys its rows measured, with
+`variantsNotAnEffort` when a row names a variant that is not an effort), `coverage`
+(`{capabilities}`, the capabilities the source measures) and `confidence`; and
+`confidence`, the candidate's own confidence over all of its rows. Each seated `seats`
+row adds `provenance` with the same per-source rows, read against the role:
+`coverage` is `{required, covered, missing}` (the role's required capabilities, those the
+source measures and those it does not) and `configurations` lists the configurations each
+source measured (the seat's own configuration evidence stays in `configuration`).
+Confidence comes from the existing evidence policy (the same policy as the physical tier)
+read on each source's rows alone, with no new formula: `{status: "rated", byCapability,
+basis}` with one level per capability it covers, or `{status: "unrated", byCapability: {},
+reason}` when the policy rates nothing (a source that measures no capability a role uses,
+or LMArena, which stays at `weight: null`).
+
+Each `seats` row adds `roleEvidence` (`status: "evidence_insufficient"` with the
+`unmeasuredCapabilities` when no signal of any candidate measures a required capability
+of the role, else `measured`), `aptitude` (`label: "no_owned_aptitude"` for a role
+without an aptitude probe; `aptitude_not_evaluated` when a probe exists, since this
+command reads no aptitude evidence and runs no probe) and `contextMinimum` (`null`
+unless the role declares `contextWindowMin`; no shipped role does). A seated row adds
+`measuredConfigurations` (the configurations whose signals the physical ranking used),
+`dimensions` and `labels` of its candidate. A role that declares a context minimum never
+takes a model whose declared window is below it or unknown.
+
+Two-level evaluation (owner decision L8). The physical model keeps the orientative
+ranking: the shared selector ranks it with every signal attached to it, with the existing
+weights and eligibility thresholds (`physicalTier`, `physicalRanking` with `tier`,
+`basis`, `evidenceTier` and `confidence`; the `recommended` and `provisional` sections
+are this level). Each seated row also names its seated configuration: `physicalKey`
+(`adapter::model`), `configurationKey` (`adapter::model::effort`, with the effort the
+route would use: the same effort rule as `team route`, over the model's declared list
+or the provider fallback list) and `configuration` (`configurationKey`, `effort`,
+`effortSource` `model` or `provider_fallback`, `effortReason`, `evidence` and `tier`
+`qualified` or `provisional`). `configuration.evidence` applies the same evidence policy
+as the physical tier to the rows measured at exactly that configuration (`status`
+`qualified` or `insufficient`, `signals`, `measuredCapabilities`, `missingCapabilities`,
+`confidence`, `reason`): a signal measured at another effort, or with the effort
+unspecified, is never transferred. The seat `tier` is `recommended` only when both levels
+qualify; otherwise it is `provisional`, `routable` is `false` and `provisionalReason`
+says why (`level` `physical` with the existing code, or `level` `configuration` with
+`code` `configuration_evidence_insufficient`). Text output prints both levels per seat
+("physical ranking ...; configuration ... (effort ..., model list|provider fallback
+list): evidence ...; provisional: ..."). Today the free Artificial Analysis rows measure
+the effort-unspecified configuration and Terminal-Bench measures the effort it was run
+at, so a seat whose route effort no signal measured stays provisional; obtaining
+per-effort evidence needs inference and is deferred.
+
+`reviewIndependence` says whether independent review is satisfied: only with a Reviewer
+seated on a provider other than the Builder's (`reasonCode` `reviewer_unseated`,
+`builder_unseated` or `reviewer_on_builder_provider` otherwise); a Security Reviewer or
+Quality Lead never stands in for the Reviewer. Among the independent-review roles of
+equal contextual criticality (Reviewer, Security Reviewer and Quality Lead today), the
+shared formation seats the Reviewer first (owner decision L8, an ordering rule, not a
+weight); the other two keep their existing order, and the two-roles-per-model limit,
+provider independence and the F6 composition rules (`docs/intelligence.md`) still apply.
+So with one model per provider the Reviewer takes the independent model; when a role
+the cap leaves unseated is a required review role, that role is reported, never hidden.
+The composition search (used when the greedy pass leaves a seat incomplete under the
+cap) applies the same rule: among compositions of equal coverage that seat the same
+number of review roles of the Reviewer's criticality, the one that seats the Reviewer
+wins (it never trades coverage); its trace names the reason ("same coverage; among review
+roles of equal criticality the Reviewer is seated first").
+
+Alternatives (slice 13 minimum, T12). Each seated row adds `rankPosition` (its position
+in the shared selector's ranking of the role, or in the standard team list for a
+standard-list seat), `alternatives` and `blockedSubstitutions`, recomputed on every read
+from the current evidence (no assignment is stored). Every other candidate of the role
+ranking is substituted, alone, into the whole current composition and checked with the
+composer's own gates: the eligibility gates of the composition search (role floor,
+evidence guard, class restriction, quota) and its hard gate (at most two roles per
+physical model, counted by the cap identity, so an effort spelling such as `gpt-x-high`
+and a dated snapshot of an alias are the same physical model as `gpt-x`; Builder provider
+unity; every independent-review role on a provider other than every Builder's). Billing
+and generation are applied before ranking, and the standard list passes both gates at
+read time. An admitted candidate is an `alternatives` row: `provider`, `modelId`,
+`physicalKey`, `rankPosition`, `ranking` (`role_ranking` or `standard_list`), its own two
+levels (`physicalTier` from the evidence policy on the physical model, `configurationKey`
+and `configuration` for the effort the route would use, `tier` `recommended` only when
+both qualify, otherwise `provisional` with `provisionalReason`), `reason`, `evidence`,
+`softProviderTarget` when it would put a provider past the soft target of three
+technical roles (reported, never a gate; F6), `routable: false` and `authorized: false`.
+A provisional alternative is never presented as qualified. A rejected candidate is a
+`blockedSubstitutions` row with `cause` (`model_cap`, `builder_provider_unity`,
+`reviewer_independence`, `below_role_floor`, `evidence_gap`, `class_restriction` or
+`quota_exhausted`; the cap is checked before provider independence, as in the composer)
+and `detail` (for `model_cap`, the roles already holding that physical model). The
+`recommended` and `provisional` rows add `rankPosition`. Text prints a `rank ...;
+alternatives (compatible with the whole composition): ...` line and a `blocked
+substitutions: ...` line per seat.
+
+Master Orchestrator (G3, T13). `suggestedMasterOrchestrator` is the same section `team
+show` prints (see Team management): the active host comes from `--host`, `KAIRO_HOST` or
+the runtime markers (`CLAUDECODE`, the Codex session variables); unknown gives
+`host_unknown`, and two runtime markers at once leave it unknown here (the command does
+not fail; an unsupported explicit `--host` or `KAIRO_HOST` is refused). `byHost` always
+shows the recommendation for Claude Code and for Codex. The section is advisory: it never
+changes the session model and grants nothing.
+`capabilityEvidence.artificialAnalysis` reports the AA per-field coverage (`notProvided`
+lists a field no row carries, such as the free-tier coding index),
+`capabilityEvidence.lmarena` its `weight: null` and `capabilityEvidence.aliasEquivalence`
+the alias map used to attach Artificial Analysis rows (`source` `anthropic-docs` from the
+stored published pages, or `documented-claude-models` with `fallback: true` when no
+published pages are stored; `pairs` of `{alias, snapshot}`): an undated Claude alias and
+the dated snapshot it points to are the same physical model, so the snapshot's row also
+scores the alias, and that scored row names the `aliasEquivalence` it used.
+
+Generation gate (slice 10): ordinary selection excludes superseded configurations.
+The published lifecycle comes first (an Anthropic `deprecated` or `retired` state in
+the stored published pages, a Codex `upgrade` in the stored `model/list` rows), the
+catalog lineage second (a strictly newer generation of the same lineage on the same
+provider with access proof; an unverified or denied newer id never retires an older
+one). A superseded model is excluded from every role; `justified_legacy` only recommends an
+exception and `upgrade_pending_qualification` is no pass either, so a superseded model stays
+excluded unless the Owner chose it explicitly.
+`excluded` lists every candidate kept out (billing and access exclusions as before),
+and each generation exclusion carries `gate: "generation"`, `passed: false`, `reason:
+"generation_superseded"`, `detail`, `supersession` (`basis` `published_lifecycle` with
+`source`, `state` and `replacement`, plus `aliasOf` when an undated alias inherits the
+published lifecycle of the dated snapshot it points to, or `lineage` with `lineageKey`,
+`generation` and `successor`), the `roles` it is excluded from, the `justifiedFor` roles and the
+generation `statuses` per role. A role left without a seat by it names the excluded
+models in its `causes` (code `generation_superseded`). The same gate applies to the
+Master section of `team show` and `team default`.
+
+- `recommended`: seats backed by qualifying capability evidence (the evidence policy
+  below). Each carries `confidence` (`high`, `medium` or `low`), `evidence` (`tier`,
+  `confidence`, `independentGroups`, `reason`, per-capability `capabilities` and
+  `sources`, each `{source, verified, relevantToRole, independentGroup, capability,
+  origin, counted}`) and `routable`, which is `true` only when the model access is
+  fresh and allowed, the provider is operational (Claude Code or Codex CLI), the
+  provider quota is available by fresh evidence and the seat is recommended. It
+  never implies launchable or authorized, and no seat carries a launch permission.
+- `provisional`: seats the versioned standard list (price position, not capability
+  evidence), an unmeasured capability or insufficient evidence filled. Each names its
+  `source` (`standard_list`, `unmeasured_capability`, `below_role_floor` or
+  `insufficient_evidence`), the reason and, for the list, `standardListVersion`; a
+  seat the selector filled whose evidence does not qualify carries that `evidence`
+  verdict. A provisional seat is never `routable`.
+- `unavailable`: roles with no eligible candidate and a structured `reason`:
+  `quota_exhausted`, `access_denied`, `access_expired`, `access_unverified`,
+  `provider_not_operational` or `no_candidate`, with the `causes` per provider and
+  model. When model access is usable, the reason is the shared selector's own cause
+  for the role (`explainUnseatedRoles`), so three cases stay apart: no candidate is
+  available (`billing_blocked`, `generation_superseded`, `access_unverified`,
+  `role_class` or `context_minimum`: the gate that removed most of the role's
+  candidates), evidence is missing (`unmeasured` when no available candidate measures
+  any required capability, `evidence_insufficient` when some is measured but none forms
+  a comparable evaluation; both add `unmeasuredCapabilities`), or independence cannot be
+  satisfied (`reviewer_independence`: no provider other than the Builder's has a
+  qualifying candidate; adds `builderProviders`, and the `detail` names the other
+  providers' candidates below the floor or their access state). `model_cap` names a role
+  the two-roles cap left empty; `no_candidate` remains only when the selector gives no
+  other cause.
+- `access` and `quota`: per provider (and per model for access) the status,
+  `source`, `observedAt`, `ageSeconds`, `ttlMs`, `expiresAt` (`observedAt` plus the
+  TTL the validity rule really uses: 7 days by default for the Claude entitlement cache,
+  24 hours for the Codex model last-good list, 30 minutes for a persisted quota sample,
+  which also ends at its window reset; `ttlMs` is the effective value, a service-level Claude TTL override included) and `validity`, with the preflight validity
+  rules. Access carries `identityChecked`: `false` for cached entitlement and model
+  list evidence, which is printed as "identity not verified" and means the evidence
+  is within its TTL, never that the account identity was confirmed. Quota is
+  `available` only when fresh evidence establishes it; unknown, expired and
+  exhausted quota (including the account-level denial persisted by the last usage
+  read) is never available.
+- `launchability`: the native launch agent of each seat (`kairo-` plus the role
+  slug), evaluated with the same rule as `team check-agent` and the real agent
+  discovery (`~/.claude/agents`). An agent that is not registered is unlaunchable,
+  with the reason. Each row also carries `launch`, the effective verdict below.
+- `launch` (on every `recommended` and `provisional` seat, and on each `launchability`
+  row) and `launchSummary`: whether the seat can really be launched with the agents
+  installed now, without Git, analysis, `team roles sync` or `kairo setup`. Resolution:
+  an installed `kairo-<role>` agent launches as before (`source: "kairo-role"`);
+  otherwise the native mapping applies: Builder on Claude `team-builder` and Test Repro
+  Runner on Claude `team-test-runner` (`source: "native-mapping"`), and every Codex seat
+  (Builder, Reviewer) through the governed bridge `kairo-codex`
+  (`source: "governed-bridge"`). A hand-built Codex wrapper that fixes its own
+  `codex exec -m <model>` and effort is never a launch path: the bridge pins no model
+  or effort, runs what the route hands it and `kairo team exec` binds it again. A
+  mapping is launchable only when the agent file is installed and the launch policy
+  accepts the name; a Claude agent must also be model-faithful: it pins its frontmatter
+  `model`, where a family alias (`sonnet`, `opus`, `haiku`) pins that family only, not
+  the release the alias resolves to. Otherwise the seat is not launchable, with
+  `reasonCode`: `agent_not_installed`, `agent_launch_rejected`, `agent_model_mismatch`,
+  `agent_model_unpinned` (both models shown), `no_native_agent` (Reviewer on Claude and
+  Test Repro Runner on Codex have none; the RDD-only `review-*` and `jd-*` agents are
+  never mapped) or `no_seat`. The seat and the agent are never changed to fit each
+  other. Launchability never promotes a provisional seat; `launchSummary` counts
+  recommended and provisional seats apart, lists the seats that are not launchable and
+  prints advice as text only (`kairo setup`, `kairo team roles sync`: not run by this
+  command). Every seat carries `authorized: false`: operational authorization is a
+  separate step.
+- `authorization`: always `granted: false`, `source: "none"` and
+  `governedLaunchPermitted: false`. The preset grants no operational permission;
+  governed launches require a Git project with an approved team and admission.
+
+Evidence policy. A seat the selector filled is `recommended` only when every required
+capability of its role has qualifying evidence; the selector's own ranking is not
+changed. Qualifying means an independent, role-relevant, traceable benchmark (for
+example Terminal-Bench from the independent leaderboard, or an AA coding or agentic
+index). When OpenRouter is the only source of a capability, that capability needs at
+least two independent benchmark groups (declared confidence at most `medium`); one
+relayed metric per capability never suffices, and corroboration may come from another
+independent source. Kairo's own run evidence counts only with confirmed identity,
+traceability, reproducibility and adequate coverage (then `high`); by source name alone
+it counts for nothing, and the registry carries no such accreditation, so own evidence
+read from it is never counted today. Never sufficient alone: an official vendor snapshot
+(`verified: false`, vendor-reported), Design Arena as the only coding evidence, a price
+position or the standard list. Sources that replicate one benchmark count once (the same
+Terminal-Bench from a vendor table, the leaderboard and AA; AA's coding index and its
+OpenRouter relay), by `independentGroup`, the benchmark family of the shared
+`BENCHMARK_IDENTITIES` table. Confidence is the weakest capability: `low` for one
+unverified benchmark, `medium` for a verified independent leaderboard or an OpenRouter-only
+capability with two groups, `high` for accredited own evidence or two distinct benchmarks of
+one capability from a direct source. Insufficient corroboration keeps the seat
+`provisional`; nothing is promoted to improve a count.
+
+The header counts are kept apart: `capabilityEvidence.models` (unchanged: the number of
+rows of the AA snapshot) and its alias `snapshotRows` (a row count is not evidence),
+`usableSnapshotRows` (rows with a number, per `intelligence`, `coding` and `agentic`),
+`registry` (`evidenceRows` over `identities` after ingesting the cache-only sources) and
+`roles` (per role, how many candidates meet its evidence threshold). `source`,
+`fetchedAt` and `models` keep their previous meaning; every other key is additive.
+
+`--json` prints `{schema: "kairo.default-team-preset/v1", presetVersion,
+kairoVersion, standardTeamVersion, observedAt, capabilityEvidence, recommended,
+provisional, unavailable, access, quota, launchability, authorization, ...}`. `presetVersion` is
+built from `src/global/team/default-preset.manifest.json` (`kairoVersion` and
+`standardTeamVersion`); a test fails when the manifest differs from the package
+version or the standard list version, so a release updates it deliberately. Exit
+code `0`, or `1` when an evidence reader reported an error or the command failed.
+
+`team default` also reports the approval of the official team (below) against this
+composition: `approval` is `{state: "none", compositionFingerprint}`, `{state:
+"valid", version, approvedAt, approvalFingerprint, policyVersion, presetVersion,
+compositionFingerprint, compositionFingerprintAtApproval, compositionChanged,
+staleEvents: [], grants}`, the same with `state: "stale"` and the `staleEvents` that
+left the approved scope, or `{state: "invalid", reason}` for a record that cannot be
+trusted. The text output ends with one `approval:` line. The approval never changes
+`authorization`, which stays `granted: false`.
+
+### Official team approval
+
+```sh
+kairo team default approve [--json] [--host H]
+kairo team default approve --yes --fingerprint FP [--json] [--host H]
+```
+
+A versioned, account-scope approval of the official default team (G4). It approves a
+policy and an authorized adaptation scope, never a frozen snapshot of the composition,
+and it grants nothing operational: no launch, write or delivery permission and no
+project strategy. It needs no Git repository. It is never automatic.
+
+Without `--yes` it previews the approved scope and writes nothing. The scope has seven
+dimensions, plus the declared limits behind the authorized efforts:
+
+- `policy`: the composition policy version (`kairo.official-composition-policy/v1`), the
+  selector cap (`modelRoleCap`), the shared selector rules and, per role, its ranking tier
+  and metric weights.
+- `providers`: the providers of the authorized models.
+- `models`: the authorized physical models (`adapter::model`).
+- `roles`: the nine official roles with their responsibilities (cell, class, permission,
+  independent review and builder flags, capabilities, allowed actions, responsibility and
+  dependencies).
+- `efforts`: per role and authorized model, the effort levels it may run at (the
+  model's own declared list, else the provider fallback list).
+- `declared`: per authorized model, the limits its provider sources declare: `efforts`
+  (the declared list, empty when none is declared) and `contextWindow` (null when
+  undeclared). A published undated alias declares what its dated snapshot declares. A
+  change of a declared limit changes the Approval Fingerprint and makes an existing
+  approval stale (`declared_limits_changed`, below); an effort chosen within the
+  authorized levels needs no new approval. The text preview prints it as `declared limits:`.
+- `alternatives`: per role, the physical models it may be seated on: its seat, every
+  admitted alternative, and every substitution the composer blocks only because of the
+  rest of the composition or a temporary state (`model_cap`, `builder_provider_unity`,
+  `reviewer_independence`, `class_restriction`, `quota_exhausted`). A model below the
+  role's quality floor or with an evidence gap is not authorized for the role.
+- `constraints`: reviewer independence and Builder provider unity, billing
+  (subscriptions only), permissions (none granted) and limits (the shared selector's
+  `HARD_MODEL_ROLE_CAP` roles per physical model, today 2; an effort is not another
+  physical model). The cap is also recorded in `policy.modelRoleCap`, so a change of
+  the selector cap is a material composition-policy change and makes an approval stale.
+
+The preview prints the Approval Fingerprint (`sha256:...`, it identifies the policy, the
+roles, the constraints and the approved scope), the Composition Fingerprint (the seated
+configuration of every role, now) and the exact confirmation command. The Master section
+is not part of the scope: it recommends the host session and never seats a role.
+
+The confirmation is bound to the previewed fingerprint: `--yes` requires `--fingerprint
+FP`, the scope is recomputed and the record is written only when its fingerprint equals
+`FP`. `--yes` without `--fingerprint` is refused (`fingerprint_required`); a different
+fingerprint, including a scope that changed between the preview and the confirmation,
+is refused (`approval_fingerprint_mismatch`) and the preview must be shown again. An
+evidence reader error (`evidence_error`) or a team with no seated role
+(`nothing_to_approve`) is refused too. Every refusal writes nothing and exits `1`.
+
+The record is one file, `<harness home>/.harness/official-team-approval.json`
+(`kairo.official-team-approval/v1`), written atomically: `version` (1, then one more on
+each approval), `approvedAt`, `presetVersion`, `approvalFingerprint`,
+`compositionFingerprint` (at approval), `scope`, `policy`, `compositionHistory` and `grants`
+(all `false`). A record whose stored fingerprint does not identify its stored scope is
+`invalid`.
+
+The approval registers a **policy**, not a list of models. `policy`
+(`kairo.eligibility-policy/v1`) names the authorized providers, the roles, the constraints,
+what the policy admits (a model of an authorized provider whose own evidence qualifies it
+for the responsibility, at an effort within its own levels; superseded generations stay
+outside ordinary selection; the stored wording keeps its original text, and `justified_legacy`
+there only names the candidate for an exception that needs an explicit Owner authorization) and
+the four substitution rules.
+It is derived from the approved scope by the shared approval authority
+(`src/global/team/approval-authority.js`), the same module the project router uses, so both
+read one definition; a `policy` that disagrees with its own scope makes the record `invalid`
+(`policy_mismatch`). The Composition Fingerprint is **history**: `compositionHistory` keeps
+the fingerprint of every approved version (`version`, `approvedAt`, `compositionFingerprint`,
+the last 20), and a change of composition inside the policy never needs a new approval. A
+record written before these fields still loads: its policy is derived from its scope on
+read (`approval.policySource: "derived_from_scope"`, `"recorded"` otherwise) and its history
+is its own version, with the same state and the same route as before.
+
+On every read (`team default`, `team show`, `team use`, `team route`) the composition is
+recomputed and checked against the approved scope (owner decision D-OD1). These keep
+the approval `valid` and only change the Composition Fingerprint
+(`compositionChanged: true`): a temporary quota change, an effort change within the
+authorized list, a substitution by an authorized alternative of the role, and a
+benchmark update alone. These make it `stale`, each listed in `staleEvents`
+(`event`, `role`, `physicalKey`, `detail` as they apply): `composition_policy_changed`,
+`safety_constraint_changed`, `role_responsibility_changed` (a role added, removed or
+with other responsibilities), `new_provider` (a seat on a provider that is not
+approved), `model_outside_authorized_set` (a seat on a model that is not an authorized
+alternative of its role AND is outside the approved policy: a model that is, an approved
+provider seated with its own qualifying evidence for the role, `tier: recommended`, at an
+effort within its own levels, is a recorded **policy substitution** in
+`approval.policySubstitutions` (`role`, `physicalKey`, `rule: "policy_substitution"`,
+`detail`) and keeps the approval `valid`; an event outside the policy carries
+`substitutionRule: "reapproval_proposal"` and `policyGap`, `evidence_insufficient` or
+`effort_outside_declared_levels`), `effort_outside_authorized_limits` and
+`declared_limits_changed` (an authorized model, still offered, whose provider sources
+now declare another effort list or context window than at approval; the event carries
+`physicalKey`, `changes` with `efforts` and/or `contextWindow` as `{approved, current}`,
+and a `detail` such as `claude::claude-sonnet-8-3: declared efforts high, max changed to
+high`). A record approved before the `declared` dimension existed raises no
+`declared_limits_changed`. `team default` and `team show` (official team in effect) list
+the stale events in `approval.staleEvents` and name them on the `approval: stale (...)`
+line.
+
+### Team selection
+
+```sh
+kairo team use default [--global] [--cwd PATH] [--json]
+kairo team use project [--global] [--cwd PATH] [--json]
+```
+
+Chooses which team governs (G5, R6): the official default team or the project's own
+(specialized) team. Each command writes one selection record and nothing else: one
+global record (`--global`, no Git needed) and one per project
+(`<harness home>/.harness/team-selection/`, `kairo.team-selection/v1`). The project
+record wins over the global one; with neither, the project team governs exactly as
+before. `use project` returns to the specialized team: the project strategy is never
+rewritten and no analysis runs (`analysisRun: false`); `use project --global` sets the
+global selection back to the project teams.
+
+Selecting is not approving, and approval alone grants no execution. The selected official
+team routes its seat (`decision: "ROUTED"`, `officialTeam.launchable: true`,
+`officialTeam.execution.authorized: true`) only when its approval evaluates to `valid`,
+the task resolves to a linked Architect task, and admission is active in that project.
+Active means what it means for project routing: the project's admission contract is
+enabled and the caller declares `--admission-contract 1` (team exec declares it
+itself; a negotiated launch-directive offer counts as the declaration). For example: `kairo team route --role Builder --task-id TASK --admission-contract 1`.
+The route names the official seat's provider, model, native agent and effort; it never
+substitutes a projectTeam seat. Team exec applies its existing routed-seat check to
+this team too: a projectTeam model is not an accepted alternative while the official
+team is selected. This limited governed-first-run path does not replace release grants.
+
+Every other approval state remains `OFFICIAL_TEAM_BLOCKED`: `none`, `invalid`, `stale`
+and `unverifiable` retain `official_team_not_approved`, `official_team_approval_invalid`,
+`official_team_approval_stale` and `official_team_approval_unverifiable`, respectively.
+An unreadable selection fails closed with `team_selection_unreadable`. A valid approval
+without a linked task or active project admission remains blocked with
+`official_team_execution_not_authorized`. A seat without a native agent remains
+non-launchable with `no_native_agent`; missing seats, provider constraints and reviewer
+independence never fall back to another team. Blocked answers keep `provider`, `model`
+and `agentName` null and `officialTeam.execution.authorized: false`.
+
+The answer retains `teamSelection` (`team`, `scope`) and `officialTeam` (`approval`,
+the official `seat` and configuration, `launchable`, `execution`). An executed
+provisional seat retains its tier: its launch and outcome ledger rows carry
+`provisional: true`, `launchClass: "operational"`, `capabilityUsed: "unverified"`,
+whether `team exec` or `team record-launch` (the kairo-router hook's path) writes them.
+`team record-launch` derives the mark itself from the selected official team's seat for
+the role (same provider and model), never from a caller flag and whatever
+`--launch-class` the caller passes; when the official seat cannot be read at record
+time, a launch that would otherwise count as evidence is marked too. `team record-trace`
+derives the same mark with the same rule for every launch row (hook, exec, architect;
+never a denial) and writes `provisional: true` and `capabilityUsed: "unverified"` on the
+routing trace row itself, so the mark survives when the hook's `record-launch` call is
+lost (the hook writes the trace row first and does not wait for `record-launch`); fail
+closed likewise marks a non-operational row when the official seat cannot be read, and a
+later row of an execution an earlier row marked keeps the mark. They earn no
+verified credit: `team task-state` never counts a provisional execution (marked on its
+launch row or on any of its trace rows) as the task's
+review, lists it under `provisionalReviews`, and without another review reports
+`no_review` and `provisional_review`. The negotiated directive qualifies against the official
+team's models, never the project's cached pool. An unlinked launch never routes an
+official seat and keeps its existing continuity behavior without selection credit.
+`team routes` and `team show --host` still show blocked seats because they do not
+name a linked task. The service route of governed delegation (`routeProjectExecution`)
+stays blocked for the official team even for a linked task: it reads the selection and
+answers `OFFICIAL_TEAM_BLOCKED` without the linked-task and admission inputs. No command
+here grants write or delivery permissions.
+
+`team show` names the team in effect when a selection record exists: JSON
+`teamSelection` and, for the official team, `officialTeam` (`approval`, `seats`, each
+`launchable: false`, `execution`); the text starts with a `Team in effect:` line. With
+the official team in effect it works without a project strategy too: it then also
+prints the composed official team's Master section (JSON `suggestedMasterOrchestrator`,
+the same section `team default` renders, for the active host). Without a selection record
+its output is unchanged.
+
+### Common model catalog
+
+```bash
+kairo team catalog [--json] [--provider claude]
+kairo team catalog --refresh [--json] [--provider claude]
+kairo team catalog --ack [--json] [--provider claude]
+```
+
+`team route --refresh` also records one offline snapshot of the common model catalog
+(`~/.harness/catalog/claude/`: cache-only discovery from the static list, cached public
+listings and the entitlement store; no network, no probe). When discovery changes (a new
+model, an access change, a removal, a newer generation) it leaves a pending
+re-evaluation notice. The approved team and the routing inputs are never modified, a
+discovered model is never promoted, and a failed catalog refresh never fails or alters
+the routing refresh (the result then carries `catalogRefresh` with `state: "failed"` and a
+reason code). The documented source also takes the Anthropic published model pages
+(models overview and model deprecations, located through the `llms.txt` page index by their
+page identity: the link title "Models overview" / "Model deprecations", else the path shape
+`.../models/overview.md` / `.../model-deprecations.md` when exactly one URL has it; only the
+index's own origin, and a redirect is followed only to that origin) once
+an explicit published refresh has stored them in `~/.harness/catalog/claude/published-docs.json`;
+that refresh is the only step that fetches them and `team catalog --refresh` runs it, so
+`team route --refresh`, `team preflight --refresh` and `team catalog` without `--refresh`
+read the stored file only. Published ids become documented entries (listed, not launchable without access
+evidence); the snapshot keeps their context window, max output, effort levels (only when the
+overview has an effort-levels row; the live page of 2026-11-26 has only "Default effort", so
+no effort list is declared), default effort, lifecycle state (`active`, `legacy`,
+`deprecated`, `retired`), retirement date (a "Not sooner than ..." floor is not a date and
+reads `null`) and
+replacement as entry `capabilities` (figures as decimal strings). A static-list id that only
+the deprecations page names gets its lifecycle, never a new entry. A page whose tables lost
+the expected labels adds nothing (reason `published_layout_changed`) and the static list
+still serves. While a notice is pending, text output of `team route --refresh` adds one
+line (`Model catalog changed (claude): ...`) and the JSON gains `catalogReevaluation`
+(`pending`, `provider`, `changeCount`, `firstDetectedAt`, `updatedAt`, `added`, `removed`,
+`accessChanged`, `newerGenerationDetected`); without a notice the output is unchanged.
+
+`team catalog` without `--ack` is read-only. It prints, as separate groups: launchable
+models, models listed but not launchable (access not verified), candidates (current
+hints: discovered, not routable), legacy hints (older generations than the newest
+documented one: valid history, not routable) and uncertain hints (ambiguous or malformed
+listing slugs: records with a `reason`, never candidates). Each model line carries
+`existence`, `access`, `discoveryState` and `probePolicy` when set; a `probePolicy=owner_consent`
+line (Fable) adds "owner consent required before any probe" even when access is `allowed`.
+Then it prints the last recorded diff and whether a re-evaluation notice is pending.
+`--json` emits `provider`, `snapshot`, `models`, `candidates`, `hints`, `lastChange` and
+`pendingReevaluation`; `hints` is `{current, legacy, uncertain}` (hint entries with
+`hintClass`; `uncertain` holds `{source, slug, fetchedAt, reason}` records) and `candidates`
+stays the union of `current` and `legacy`. `hints` is additive: snapshots written before it
+still load and display (a malformed hint-only id such as `claude-sonnet-35` reads as an
+uncertain record with reason `malformed_id`). If a provider lists that exact ID, its
+lineage stays unknown rather than implying generation 35 or 3.5. Its ID and entitlement
+are unchanged. Only the `claude` provider exists. A hint
+never grants access, aptitude or launchability, and a hint-only id appears under
+`candidates`/`hints`, never in `team providers` or in routing.
+
+A model seen in a real host run (`existence: observed`) is a client observation, not
+access. It becomes `access: allowed` only with an explicit full model id, the same account
+fingerprint and subscription type as the account in use, consistent client-reported
+identity across init, assistant message and `modelUsage`, a run reference, a recent
+`observedAt` (7 days) and no `owner_consent` policy; a `denied` or `probe_timeout` entry always
+wins. Otherwise it stays `unverified` and the `--json` model entry carries an additive
+`observation` field (`{source: "client", attestation: "none", grant, reasons[]}`, reason
+codes such as `alias_requested`, `account_unbound`, `identity_unconfirmed`,
+`provenance_missing`, `stale`, `owner_consent`). Text output is unchanged. See
+`docs/catalog.md`, "Observations".
+
+`--json` also emits `providerModels` and `externalEvidence`, read from stored evidence
+only. `providerModels.claude` lists every documented or observed Claude model and
+`providerModels.codex` (`status`, `source`, `savedAt`, `models`; `status: "unavailable"` with
+a `reason` when no Codex model list is stored: run `team catalog --refresh` or `team preflight --refresh`) lists the
+Codex models of the stored account catalog (`model/list`). Each model carries `provider`,
+`id`, `displayName`, `sources` (the evidence sources that list it, for example
+`anthropic-docs`, `documented`, `codex app-server model/list`), `efforts` (the model's own
+list, `null` when no source declares one), `effortSource` (`model`, or `provider_fallback`
+when the static list low, medium, high applies), `defaultEffort`, `contextWindow`,
+`lifecycle` (`state`, `retirementDate`, `replacement`; for Codex the replacement is the
+`upgrade` successor) and `configurations` (one key `adapter::model::effort` per listed
+effort, or the single `adapter::model` key when none is listed). `externalEvidence` holds
+`artificialAnalysis` (`status`, `fetchedAt`, `provenance`, `matched`, `unmatched`) and
+`lmarena` (`status`, `fetchedAt`, `attribution`, `provenance`, `weight: null`, `matched`,
+`unmatched`): each published name (the Artificial Analysis slug as published, the LMArena
+model name) is resolved against the Claude and Codex catalogs by the per-source alias
+table; a matched name names its `configurationKey`, an unmatched one stays listed with its
+`reason` (`unmatched_name`, `ambiguous_name`, `unrecognized_variant`, `empty_name`). No
+match is guessed and LMArena carries no numeric weight. Text output adds a "Model details"
+group (one line per model) and an "External evidence" line with the matched and unmatched
+counts and the unmatched names.
+
+`team catalog --refresh` is the explicit refresh of the published sources and the only
+network of this command: it fetches the Anthropic published pages and LMArena
+(`lmarena-ai/leaderboard-dataset`, CC BY 4.0) and reads Artificial Analysis free through
+its refreshing reader (its key, 6-hour freshness and 1-hour failure pause apply; each
+source keeps its own cache). It also refreshes the Codex account model list: it starts
+`codex app-server` and sends only the JSON-RPC `initialize` and `model/list` requests
+(following `nextCursor`), and stores the list in the same last-good store `team preflight
+--refresh` writes; a failed read keeps the last good list (at most a day old), reported as
+`cached`. Then it records the catalog snapshot through the same catalog step `team route
+--refresh` uses, and prints the report. `--json` adds `publishedRefresh` (`anthropicDocs`
+with `status`, `fetchedAt`, `entries`, `reason`; `artificialAnalysis` and `lmarena` with
+`status`, `fetchedAt`, a count and `error`; `codexModels` with `status` (`measured`,
+`cached`, `unknown`), `source`, `models` (a count), `cachedAt` and `error`; `catalog` with the
+catalog step's `state`); text output adds a `Codex model/list:` line. A source that fails is
+reported with its status and the others still run. It needs no project, never spawns
+`claude`, never runs `codex exec`, never reads usage, rate limits or auth (those stay in
+`team preflight --refresh`, which is unchanged), never probes entitlement or aptitude, and
+never edits a team, strategy or approval. `--refresh` and `--ack` cannot be combined (exit
+1).
+
+The readers keep the published fields as the sources name them in their live shape of
+2026-11-26. Artificial Analysis free: the domain indices come from
+`evaluations.artificial_analysis_<domain>_index` (earlier placements are still read),
+`intelligence_index_version` from the payload top level (a row-level value wins), the time
+to first answer token from `median_time_to_first_answer_token_seconds`, and a
+`model_creator` without `slug` keeps `creator: null` and its published name in
+`creatorName` (no creator is derived). LMArena: the `agent_capability` config publishes
+`index_score`, `index_score_lower`, `index_score_upper` and `session_count`; `webdev` and
+`text` publish `rating`, `rating_lower`, `rating_upper` and `vote_count`. Both are read into
+the same row fields, each row names the columns it came from (`scoreField`, `countField`),
+and `provenance.coverage` counts them per signal; LMArena still carries no numeric weight.
+
+`team catalog --ack` acknowledges the pending re-evaluation notice by its digest: it
+appends one ack line to the change log (`changes.jsonl`, append-only) and removes the
+notice, so `team route --refresh` stops printing the line. It prints what was
+acknowledged (number of changes, first detection, short digest; `--json` emits
+`provider`, `acknowledged`, `digest`, `changeCount`, `firstDetectedAt`, `at`). It keeps
+every change record and snapshot, never probes, fetches or refreshes, and never touches
+approved teams, the strategy or approvals. With nothing pending it prints
+`No pending re-evaluation notice to acknowledge (claude).` and exits 0 (running it twice
+is safe). If a newer change replaced the notice while it ran, it refuses with exit 1 and
+leaves the notice. A catalog change after the ack raises a new notice. Design notes live
+in the repository's `docs/catalog.md`.
+
+### Per-task admission (inactive by default)
+
+```bash
+kairo team route --role Reviewer --task-id TASK_ID --admission-contract 1 --cwd /path/to/project --json
+kairo team task open --title "Fix the login flow" --cwd /path/to/project --json
+kairo team task-state --task-id TASK_ID --cwd /path/to/project --json
+kairo team admission enable --yes --cwd /path/to/project
+kairo team admission status --cwd /path/to/project --json
+kairo team admission activate --hook-protocol kairo.launch-directive/v1 --cwd /path/to/project --json
+kairo team admission disable --cwd /path/to/project
+HARNESS_HOME=/path/to/isolated-home kairo team admission activate-isolated --hook-protocol kairo.launch-directive/v1 --yes --cwd /path/to/project --json
+```
+
+`team admission activate-isolated` (03A, A1 environment) activates admission **and the launch authority** for the project, only for an
+isolated Kairo home. Its scope check runs first and refuses, writing nothing, when `HARNESS_HOME` is unset or relative, is not an existing
+directory, is or resolves to the real account home (from the user database, not `$HOME`), is or lies inside the real `~/.harness` or has a
+`.harness` that resolves to it, lies inside the real home or contains it, is owned by another user, or is group or world writable; a caller
+home that is not the scope's home is refused too. It is not a bypass and never activates the real home or another configuration. It then
+reuses the existing mechanisms: the same enable record as `enable` (preview without `--yes`; `--yes` needs an interactive terminal), the
+coordinated activation gate (`--hook-protocol kairo.launch-directive/v1` is required) with `kairo.launch-authority/v1` listed beside the
+directive protocol (the entry the launch gate reads), the reviewer snapshot refresh, and the isolated-home marker
+(`.harness/isolated-home.json`, see `docs/bootstrap-isolation.md`). It exits 1 unless the gate's own readers then see admission effective
+and the launch authority active. `admission disable` is the rollback; a later plain `admission activate` records the directive protocol only.
+
+Admission is **inactive** unless two independent conditions hold: the project's
+`admission-contract.json` (beside the launch ledger under the harness home,
+resolved from the project root, never from a prompt, an Agent input or an
+environment variable) is enabled, and the caller passes `--admission-contract 1`.
+The flag only declares that the caller can honor admission; the file alone or the
+flag alone leaves routing exactly as before. The file has three states that are
+never merged: absent (inactive, earlier behavior), valid with `enabled` not true
+(inactive), and corrupt, unreadable or of an unknown schema or contract (inactive
+with an explicit error and no acceptance credit through that route; `team route`
+prints the error on stderr so stdout stays byte-identical). `team admission
+enable` previews without `--yes` and records `coreCommit`, `pluginVersion` and
+`activatedAt`; applying needs `--yes` and an interactive terminal on both stdin
+and stdout, and otherwise refuses with a message to run it in your own terminal,
+writing nothing. That check prevents accidents and is not a barrier against
+processes under the same user. `team admission disable` is the rollback and needs
+no terminal. The kairo-router hook denies both `enable` and `disable` from the
+main session, including through `node` or `sh -c`; it can also be invoked indirectly
+by a process the hook does not inspect, so the file records an operational
+declaration of the project's intent and not proof of who wrote it.
+
+`team admission activate [--hook-protocol V]` is the coordinated activation of the
+core-hook launch protocol. The enabled file alone is only configuration: the core
+writes an `activation` record into the same contract file (additive, the version 1
+fields are untouched and the plain `status` never shows it) only when every
+relevant consumer reports `kairo.launch-directive/v1`: `team exec` and the service
+route report what this core supports, and the hook's report is `--hook-protocol`.
+Without it, with an unsupported value, or when the contract is not enabled, nothing
+becomes effective, any earlier record is removed, the pending consumers are named
+and the exit code is 1. `team admission disable` writes a file without the record,
+so the protocol returns to the legacy behavior and the ledger and routing trace
+history stays. Until the record exists every path stays legacy; the hook's
+`launchProtocol` option, off by default, only matters once it exists.
+
+Active admission also changes which teams can be approved and routed (see
+*Team independence and the contract* below): the file alone, read by approval,
+retires the approval refusals of a split-provider Builder team and of a Reviewer on
+a Builder provider; the router stops pinning Builders to one provider only where
+the file is enabled and the caller can honor admission. Approving a team under the
+file is never evidence that admission was applied to a launch.
+
+When active, for a role with `independentReview` and a linked Architect task,
+`team route` excludes every provider that wrote for the task (declared
+authorship from the launch ledger and routing trace; a writing anomaly related to
+the task by an execution link or a claimed task id also excludes its provider)
+on top of today's filters. The response lists `excludedProviders`; with no
+candidate left the decision is `WAIT_FOR_INDEPENDENT_REVIEW`. Builder launches
+are never denied. `team exec` applies the same predicate before spawn when
+`--role` names such a role and the task is linked; `team exec` is core, so the
+project file alone decides there. Routing-trace rows record `admissionContract`
+as `active`, `inactive` or `invalid` from core's own read: the stamp can only
+withhold credit and is never evidence of provider or authorship, and it is not
+evidence that a hook enforced or even saw the launch: on a `team exec` row it only
+records core's own pre-spawn check.
+
+With the contract active, every role (with or without a task) also gets
+`admissionContract: "active"` and `exhaustedProviders`: the providers with a
+current Router exhaustion marker, read by core from the launch ledger with its
+expiry applied. Stale quota data, pacing, a missing answer and prompt text are
+never exhaustion. When the only reason no candidate remains is those markers, or
+the route would pick a marked provider, the decision is
+`WAIT_FOR_AVAILABLE_PROVIDER` and no provider is named; an exhausted provider is
+never launched automatically. Inactive routes carry none of these keys.
+
+The kairo-router hook (0.9.1) denies a launch only on evidence: an active-contract
+answer that names a linked Reviewer with no route, an answer that names an agent or
+role with no authorized route (`P17`), a `WAIT_FOR_AVAILABLE_PROVIDER`
+answer, or an unchanged launch that would reach a provider listed in
+`exhaustedProviders`. When the route read fails, times out or is invalid, it
+denies with `ADMISSION_UNAVAILABLE` only if it holds a fresh (two minute) memory of
+an active-contract answer for the same Reviewer agent and task; otherwise the
+launch proceeds unchanged and earns no credit. Routing-trace rows record
+`enforcement`: `prevented` for a denial applied to the launch, `not_prevented`
+when a Router decision (or its absence) did not stop a launch the host ran, so a
+Router decision is never reported as a block the host did not apply. A row also
+records `exhaustedProviderRisk` (provider and expiry only) when core's own read
+finds a current marker for the provider of a hook or exec launch, whatever the
+contract state.
+
+Launch governance for unrouted agents: with an effective admission contract and a launch linked to a
+task, a launch whose agent or role has no authorized route in the approved team is denied with row `P17` and
+reason `NO_AUTHORIZED_ROUTE`. The same holds while the official default team is selected (`kairo team use
+default`) but its approval is not valid or its seat is not launchable: its route answers
+`OFFICIAL_TEAM_BLOCKED`, which is a no-route reason. A valid official seat for a linked task under active
+project admission may route instead, without replacing release grants; a linked non-review launch that asks for a model
+outside the selected official team's pool is still denied with `P17` (as `kairo team exec` refuses it), never kept as
+continuity (`P7`). With the project team selected, or with no selection, such a launch keeps `P7` as before. The denial also holds while the project has no
+approved team at all (`no_approved_team`). The gentle-ai review and judgment actors (`review-*`, `jd-*`) without a
+linked task keep their continuity row (`P4`). The denial text names the agent and
+`kairo team show`; nothing is launched and no credit is given. On the service route the same denial returns `WAIT_FOR_PROJECT_TEAM`, because waiting for a
+provider does not resolve it. Without an active contract the launch goes on unchanged with no governance
+credit, and the session shows one notice per agent name.
+
+A linked review through a seat assigned with `kairo team assign` to a model with no capability evaluation (and
+an acknowledgement for that exact role, provider and model) reaches row `P12u` when the caller declares it can
+apply it (`rows: ["P12u"]` in the launch facts, which the 0.9.1 hook does): the launch is redirected to the seat's
+model and recorded in the operational class, with no governance credit, `override: true` and
+`capabilityUsed: "unverified"` in its ledger and trace rows (fixed when the launch is admitted, so a later reassignment of the seat
+changes neither), and the task's verification stays pending. A caller that does not
+declare the row, such as an older plugin, gets the existing `P9` denial with the qualification reason
+`capability_unverified`. `kairo team exec`, the run launch gate and the service route declare it, so a review wrapped for
+another provider also runs; `team exec` records it in the operational class with `override: true` and
+`capabilityUsed: "unverified"`.
+
+A gentle-ai actor name launched through the hook keeps its unchanged pass-through
+and writes one trace row with `nameClaim: unauthenticated` and governance
+`observable` (provider from the name's vendor, no execution id, no ledger row). A
+linked launch under such a name counts as a writer and can only deny; it is never
+a Reviewer for admission or task state and earns no credit.
+
+`team task open --title TEXT` registers a task in the Architect store (state
+`draft`, no plan) with the same id generation as a planning request. It adds no
+state, creates nothing automatically, and registering a task never grants
+retroactive authorship. `team task-state --task-id ID` is read-only and
+returns only `WAIT_FOR_TASK_IDENTITY`, `WAIT_FOR_INDEPENDENT_REVIEW` or
+`REVIEWED_PENDING_PROVENANCE`, with fixed reason codes; the last also requires
+the review launch to have run with admission active, a completed outcome and a
+pass verdict bound by `--execution-id`. No path returns an accepted state.
 
 The role lookup reads only local approved strategy, routing inputs, run
 history, local account usage samples, and the project launch ledger. It never recovers runs, probes providers, calls the network, or writes
@@ -409,24 +1598,465 @@ same explanation in plain output. A wait returns `WAIT_FOR_PROJECT_TEAM`, no
 provider/model/agent, and launches nothing. Route again after the reset; a future
 reset is not a capacity reservation.
 
-Costs are per-provider medians from at least three isolated, same-role runs or
-launches bracketed by samples without a quota reset or overlapping recorded work.
-Otherwise `withoutHistory: true` marks conservative defaults: light roles 10%,
-standard 30%, demanding or unknown 40% of a five-hour window. Weekly cost uses
-the measured weekly-per-five-hour conversion; when unknown, it conservatively
-uses equal percentage points. Known current windows must cover the cost. Missing or expired quota observations
+The per-task cost is an estimate from observed before/after consumption deltas:
+the median of at least three isolated runs or launches bracketed by samples
+without a quota reset or overlapping recorded work, searched in proximity order:
+the same model and role tier (`model-tier`), then the same model family and tier
+(`family-tier`, the shared lineage parser's family), then the provider and tier
+(`provider-tier`). Every estimate carries `provenance` (`kind: estimate`, `level`,
+`samples`) and rejection reasons name it, for example `cannot cover 30% task cost
+(estimate: provider-tier, 3 samples)`; it is never reported as observed
+consumption. Without history at any level the amount is unknown
+(`fiveHourPercent: null`, `level: none`; there is no default percentage) and the
+task is admitted by trusted availability only: every window known with quota
+left after the known reservations, at most one open unknown-amount launch per
+provider (a second one waits with that reason). Weekly cost uses an observed
+weekly-per-five-hour ratio; without one the weekly window is checked for
+availability only, never charged the five-hour points. Known current windows must
+cover the cost. Launch grants record the same estimate (`costBasis: estimate`,
+`estimate.level`, `estimate.samples`) or an unknown amount (`amount: unknown`,
+`costBasis: unknown-amount`), capped at one open per provider. Missing or expired quota observations
 never block an otherwise qualified model: unknown quota retains the chosen
 in-band assignment, without inventing a refill or capacity measurement.
+
+The route reads each provider's usage samples once, through one quota view that
+keeps five values apart: available, unknown, reserved (live launch-grant holds,
+never read or created by a route query), observed consumption and the per-task
+estimate. Availability comes only from trusted observations (the
+`latestObservedWindows` rule: `observed` rows from a registered source, still
+valid); legacy, unregistered, estimated, attributed and stale rows are unknown,
+never available and never exhausted. When the cached capacity has no usable
+windows for a provider, or a trusted observation is newer than the cache, the
+trusted windows take its place; a trusted denial or 0% makes the provider
+exhausted until that window resets. An unknown view leaves the cached capacity
+unchanged. The history rows keep feeding the cost estimate and pacing as before.
+The conversation service route (governed delegation, `routeProjectExecution`) reads
+the same view: its live snapshot counts as read at routing time, so a trusted
+observation replaces a provider's live capacity only where that snapshot has no
+usable windows.
 
 Before waiting, routing tries every qualified, entitled, executable alternative
 across configured Claude/Codex providers within the role's capability band.
 Builder-provider unity and independent-review constraints still apply. A narrowed
 cost cohort cannot hide another qualified alternative. `rejections` records each
-refused alternative as `{provider, model, reason, detail?}`; `reason` is `exhausted`,
-`unqualified`, `outside band`, or `not entitled`. The same refusals appear in `why`,
+refused alternative as `{provider, model, reason, reasonCode?, detail?}`; `reason` is `exhausted`,
+`unqualified`, `outside band`, or `not entitled`. `reasonCode` (additive) names the verifiable cause
+behind the label, because four different causes share `unqualified`: `outside_band`, `not_entitled`,
+`quota_exhausted`, `quota_not_admitted`, `provider_unity_veto`, `independence_veto`,
+`independence_excluded`, `capability_unverified`, `not_in_qualified_set`, `not_automatic`,
+`entitlement_unverified`, `entitlement_temporary` and `provider_ineligible`. The same refusals appear in `why`,
 including on WAIT. Entitlement rejection can switch to an entitled alternative;
 it never authorizes the rejected model. WAIT means no compatible candidate can
 currently run; a known feasible reset is reported when available.
+
+Every `unqualified` refusal carries its own `detail` (`outside band` names its cause in the label); a provider's eligibility
+note (for example a quota message) never stands in for it. `provider_unity_veto` names the Builder
+provider, `independence_veto` the Builder providers the reviewer must avoid, `independence_excluded`
+the provider that wrote for the task, and `not_in_qualified_set`
+the role's own qualification result: owned-evidence competition (the models holding a validated,
+identity-confirmed pass of the role's probe), no public evidence, no measurement for the role's
+required capabilities, provisional evidence next to comparable candidates, or a role fit below the
+demand floor. Evidence counts per responsibility: only the role's own probe is read, and a pass whose
+served identity is unconfirmed (or a historical pass without identity) is named in the detail as
+pending, never as a qualification.
+
+**One generation policy on every routing path.** A superseded model (published lifecycle first,
+catalog lineage second) is outside ordinary selection for every role; `justified_legacy` (a
+demonstrated material advantage over every successor) only recommends an exception and needs an
+explicit Owner authorization. A lineage
+supersession holds only while a newer generation of the same family is accessible now (automatic and
+not denied, temporary limits included). The project route rejects such a model with
+`reason: superseded`, `reasonCode: generation_superseded` and the successor in `detail`; the
+distribution pool (`qualifiedRolePool`) leaves it out and lists it in `generationExcluded`; the
+provisional bootstrap team reports it in `excluded` (gate `generation`); the Bootstrap Analyst
+catalog keeps it as a manual choice but never stars or tags it (`generation.superseded: true`). An
+approved seat that is superseded is never selected. When an eligible successor or alternative (any
+approved provider) qualifies for the role with evidence of its own (the router's shared scorer
+qualified it in this route: `quality.basis: router_scored_qualified`; an approved model's aptitude is
+never inherited, a caller pool alone is no evidence, and an unconfirmed identity never qualifies),
+it serves the task as a compatible substitution: `ROUTED`, `assignmentSource: generation-succession`,
+`decisionClass: task_dynamic_selection` and a substitution record with `cause: generation_succession`,
+`reasonCode: generation_superseded`, `enablingPolicy.id: generation-succession`; no reapproval is
+needed (`substitutionRule: policy_substitution`). Without one the route is `WAIT_FOR_PROJECT_TEAM`
+with `blockedReason: generation_superseded`. When a current-generation candidate is eligible but has
+no evidence of its own, the route proposes it: `substitutionRule: reapproval_proposal`,
+`reapprovalRequired: true` and a `recommendation` that is not applied, with `why` saying `No eligible
+model qualifies for <role> with evidence of its own: <model> has none for <role>; an approved model's
+aptitude is never inherited.` When no current-generation candidate is eligible, the responsibility is
+blocked with its cause and reapproval is not requested, because no concrete change would resolve it
+(`substitutionRule: responsibility_blocked`, `reapprovalRequired: false`; `why` lists why every
+current candidate is ineligible). `justified_legacy` is a classification that recommends a historical
+exception on a technical, an economic or a mixed basis; it is never an authorization to use a replaced
+generation, so the model is excluded like any other superseded one and its exclusion record reports the
+classification (`statuses`, `classified`, `justifiedFor`). An absent, empty or incomplete classification
+recommends nothing. The only authorizations are the explicit Owner choices that already exist: the user's
+manual pick, an explicitly assigned (`override`) seat and an acknowledged locked seat. They are not
+ordinary selection and keep their model; the route lists such a kept row in `generationKept` (`provider`,
+`modelId`, `authorization` (`manual_pick`, `override_seat` or `locked_seat`), `status`, `basis`,
+`successor`, `supersession`) and each admission candidate that is one carries
+`generation: {status, basis, successor, authorization}`, so no kept superseded candidate appears
+unexplained. The lineage and generation of a model come from its id (any family word, never a list of
+families), so the newer generation of a family nobody has named yet retires its predecessor the same way.
+
+**The approved model is kept while it stays admissible.** Admission always assesses the
+approved model of the role, even when the supplied pool does not list it, and keeps it
+(`assignmentSource` stays the approved one and `why` says "per the approved project team")
+while it passes the entitlement, qualification and quota gates. Before admission runs the
+router has already applied the tier band, the independent-review rule and the builder-provider
+rule to the role's model, so at admission time only three kinds of loss can still make the
+approved seat inadmissible, and they are handled as follows:
+
+- **Lasting loss** (`not_entitled`, i.e. the entitlement is denied, `not_in_qualified_set`,
+  `not_automatic`): the four substitution rules of the shared approval authority apply (they replace the
+  former F5 block, which never substituted). An admitted alternative that qualifies for the role with its
+  own evidence inside the approved policy (an approved provider, the router's scorer qualified it) is
+  substituted automatically and recorded: `ROUTED`, `assignmentSource: policy-substitution`,
+  `substitutionRule: policy_substitution`, `decisionClass: task_dynamic_selection` and a substitution
+  record with `cause: policy_substitution`, `reasonCode` the loss code and
+  `enablingPolicy.id: policy-substitution`; no reapproval is requested and the approved team is not
+  changed. When the only admitted alternative is outside the policy (no evidence of its own) the route is
+  `WAIT_FOR_PROJECT_TEAM` with `substitutionRule: reapproval_proposal`, `policyGap`,
+  `reapprovalRequired: true`, `approvedModel`, `blockedReason` (the reason code) and
+  `recommendation: {provider, model, assignmentSource: "recommendation", applied: false}`, a material
+  change proposal. The recommendation is deliberately not `suggestedAlternative`: the cockpit
+  executes that field after one confirmation, which would be the substitution. Reapprove the team
+  (or assign the role) to change the model.
+- **Lost qualification** (stage 03A): the router's scorer re-evaluates the approved seat instead of
+  trusting it. A seat the approval recorded as qualified (its decision evidence, not provisional) that
+  the scorer's evidence now covers without qualifying it for the role has lost its qualification: the same
+  rules apply with `blockedReason: qualification_lost` (a policy substitution with
+  `reasonCode: qualification_lost`; or `responsibility_blocked` with `reapprovalRequired: false` when no
+  eligible alternative qualifies; or a reapproval proposal). Every route whose seat the scorer does not
+  qualify reports the verdict in `seatQualification` (`state`, `code`, `detail`, `qualifiedAtApproval`),
+  never silently; a seat the evidence does not cover, one approved without recorded qualifying evidence and
+  an explicitly assigned seat route as before.
+- **Unverified entitlement** (`entitlement_unverified`: a stale, never-probed or missing entry, which is
+  unknown rather than lost): also `WAIT_FOR_PROJECT_TEAM` with the recommendation and nothing
+  substituted, but without `reapprovalRequired`; `substitutionRule: refresh_evidence` and
+  `refreshEvidence: {command, maxAttempts}` name the existing re-probe and its bound; `why` ends with
+  the remedy, `Run kairo team verify-access --refresh to re-probe.` The seat is never routable without
+  entitlement proof.
+- **Temporary cause** (the provider's quota cannot fund the task now, quota exhausted, provider
+  unavailable, or an entitlement blocked only by a temporary limit such as a 429 with `retryAfterMs`,
+  `entitlement_temporary`): keeps the designed per-task admission reroute, but the route says
+  `<model> replaces the approved <model> for this task` and never describes a replacement as "per
+  the approved project team".
+
+**Three decision classes.** A route that has an approved seat and resolves to a model, or that is a lasting-loss
+block, says which kind of decision it is in the additive `decisionClass` field, and the three are never merged. Other
+blocked routes (`no_independent_reviewer`, `independent_reviewer_unavailable_now` and any block with
+`reapprovalRequired: false`) carry no `decisionClass`, and neither does a route whose replacement cause cannot be
+named (`src/global/team/route-substitution.js`, `withRouteSubstitution`):
+
+1. `approved_composition`: the route uses the model the approved team names. A phase or manual route that lands on that same model is this class too.
+2. `task_dynamic_selection`: Kairo replaced the model for this task alone, inside a policy that was approved
+   beforehand. No human authorization is requested for an ordinary task, and the approved team is not changed.
+3. `structural_change_requires_reapproval`: the approved model was lost for good and only a reapproval proposal exists (the lasting-loss block above). A responsibility blocked with no eligible alternative (`substitutionRule: responsibility_blocked`) asks no reapproval and carries no `decisionClass`.
+   Nothing is substituted until the team is reapproved.
+
+A per-task replacement never changes the approved team silently: the stored team, the strategy and the model
+list stay as they are, and the next task starts again from the approved model. A need that falls outside the
+enabling policies below is an exception and asks for approval; it is never invented.
+
+**The approved team fixes scope, not models (Stage 02 S4).** The approval covers the team's roles,
+responsibilities, permissions and policies. Replacing the model of an approved seat with an eligible model
+inside that policy (same role, scope, permissions and policies) is a compatible substitution: automatic,
+recorded with its reason, and never a per-model approval. A material change keeps its approval requirement:
+a candidate on a provider outside the approved team (`structure.teamProviders`, recorded when the team was
+formed) is refused with `reason: material change`, `reasonCode: material_change` and `detail` `<provider> is not
+a provider of the approved team (<providers>); adding a provider is a material change that requires approval.`;
+a strategy without that record keeps today's providers. When quota, availability or execution capability make
+the approved configuration non-viable, every role takes the best eligible alternative across the approved
+providers through the existing mechanisms (rotation, quota re-route, availability fallback, admission); the
+vetoes V1 to V6 still apply and admission is not activated by this.
+
+**Decision stability when capacity returns (`ASSIGNMENT_HYSTERESIS`).** Every alternative is evaluated again;
+nothing forces a return to the previous provider. Without capacity rotation, a role keeps its current
+assignment (its most recent accepted launch in the last 7 days, the run-history window of distribution) while
+that assignment stays valid under every gate of the route and sits in the same price band as the re-evaluated
+pick: peers inside a price band are equivalent, so no numeric margin is used. The only sufficient reasons to
+move are `assignment_not_viable` and `different_price_band`. A kept assignment is `assignmentSource: hysteresis`
+with a substitution record `cause: assignment_hysteresis`, `reasonCode: assignment_kept`,
+`enablingPolicy.id: assignment-hysteresis` and an evidence row `{kind: "hysteresis", policy: "same_price_band",
+current, reevaluated, band, lastAssignedAt}`; `why` says `<role> keeps its current assignment <model> (<band>
+price band, last assigned <time>)`. Per-task capacity rotation keeps its own approved policy and is not damped.
+
+**Review independence levels.** For a review role the authors of the work are the providers recorded as task
+authors, or, without them, the team's Builder seats. `preferred`: another provider. `alternative`: the same
+provider as an author but a different model, accepted only where the approved policy allows it (V6 already
+refuses it for a two-provider team without an active contract) and the task risk does not require another
+provider. `insufficient`: a model that wrote the work; never accepted (`reasonCode: self_review`, detail `<model>
+wrote this work; a model never reviews its own work (independence insufficient).`). A task risk of `security`,
+`authorization` or `concurrency` (`readTeamRoute` input `reviewRisks`; there is no CLI flag yet) refuses the
+alternative level (`reasonCode: independence_required`). With no valid reviewer the route stays pending:
+`WAIT_FOR_PROJECT_TEAM`, `blockedReason: no_independent_reviewer`, and `why` starts `<role> has no eligible,
+qualified reviewer at the independence level this task requires: <reason>`. A routed review role carries
+`reviewIndependence: {level, authors, risks}`. Independent context is a property of the launch (every delegated
+reviewer starts in its own context).
+
+**Which mechanism may replace the approved model, and under which policy.** Each replacement carries one
+additive `substitution` object (`schema: "kairo.route-substitution/v1"`; absent when the approved model is used):
+`{approvedModel{provider, modelId}, selectedModel{provider, modelId}, cause, class: "task_dynamic",
+enablingPolicy{id, summary}, scope{kind: "this_task", persisted: false, retryAfterMs?}, quality{basis, met}, reasonCode, evidence[]}`.
+The approved model, the selected model, the cause, the enabling policy and the temporal scope are therefore always
+recorded together. `substitution.approvedModel` is the authoritative record of the approved model. The route's `why` sentence
+(`<model> replaces the approved <model> for this task (<assignmentSource>)`) names it only for the rotation, tier-band,
+independent-review and admission replacements; a `phase` route (`delegates to <model> per the current quota phase`), a
+`manual` route (`keeps your manual pick`) and the live quota re-route and availability sentences (`re-routed from <model> to
+<model>`, `<model> is not currently entitled ... uses ...`) name the model that was current at that step, which after an
+earlier replacement is not necessarily the approved one; only the re-route notice of a rotation that left a pressured
+approved provider names the approved model itself.
+
+One route carries one record: the approved seat, the final model and the LAST cause. When two mechanisms moved the model
+(for example the approved model, then an independence move, then a quota reroute) the record names the approved seat and the
+final model with the last cause, and `also_applied` lists the causes the router tracks for an independence move; the
+intermediate models are not recorded (limitation: there is no `intermediate_hops` evidence row, because the router does not
+keep the chain of models it passed through).
+
+`quality` says what the router itself established about the replacement, never more. `basis` is
+`router_scored_qualified` (the router's own scorer qualified the replacement: `met: true`),
+`caller_pool_qualified` (the model came from a caller-supplied pool, fallback list or manual pick and the router
+trusts it without scoring it: `met: null`, unknown to the router and asserted by the caller) or `not_checked`
+(`met: null`). `met` is `true` only under the first basis. Role compatibility (`outside band`) is a tier-class gate,
+not a quality floor, so it never turns `met` true by itself. There is no `quality_floor` evidence row.
+`reasonCode` is a fixed vocabulary (the rejection codes above plus `capacity_rotation`, `outside_pool_band`,
+`approved_unavailable`, `quota_pressure`, `task_admission`, `quota_phase` and `manual_pick`); trace rows persist an
+unknown value as `unrecognized`.
+
+| `cause` | `enablingPolicy.id` | What may happen |
+| --- | --- | --- |
+| `independent_review` | `independent-review-contract` | A Reviewer that would share a provider with a Builder (the team-wide veto, contract inactive) or sits on a provider that wrote for the task (the per-task exclusion) moves to an eligible candidate. The candidate must pass every gate `rejections` reports (qualification, entitlement, automatic access, provider eligibility, band); only a wait for quota or a temporary entitlement limit may remain. The route is labelled `assignmentSource: "independent-review"`, also for a task-exclusion replacement. `evidence` lists the Builder providers, the excluded (task-author) providers and the mode, and a `review_contract` row (see *Task-level independence* below). When an independence rule removed the approved model, `independent_review` stays the cause even if a band yield, a capacity rotation or admission then picked among the independent candidates (the route keeps that mechanism's `assignmentSource`); the mechanism is recorded in an `also_applied` evidence row. |
+| `tier_band` | `tier-band-efficiency` | An approved model that is outside the role's compatibility band (for example a frontier model on a labor role, or one whose capability is unverified) or outside the supplied pool yields to the best eligible peer inside it, with or without admission; when admission itself moves the model the cause is `admission`, `quota_reroute` or `availability_fallback` instead (by the approved model's rejection code), and a yield that an independence rule caused is `independent_review`. A member that is not entitled or not executable never replaces it; the approved model then stays. `evidence` carries the price band of both models (`price_band`); `quality` states whether the router scored the replacement. |
+| `distribution_rotation` | `capacity-rotation` | Per-task rotation among admitted, eligible, qualified peers, by remaining quota and reset pace. An ineligible, unentitled, exhausted or pressured candidate is never a rotation target. `evidence` lists the rotation candidates and the observed quota windows of both providers. A rotation that lands on the approved model records nothing. |
+| `availability_fallback` | `availability-fallback` | The approved model is temporarily unavailable or not entitled now; a qualified, entitled, executable alternative serves this task. `scope.retryAfterMs` is set when a temporary limit reported one. |
+| `quota_reroute` | `quota-reroute` | Quota pressure or exhaustion on the approved provider: the live reroute, the designed admission reroute for a temporary cause, and a rotation that left a pressured approved provider. `evidence` carries the observed quota windows. |
+| `admission` | `task-admission` | Task admission chose another admitted candidate for a cause that is neither quota nor availability. |
+| `quota_phase` | `quota-phase-plan` | The approved strategy's current quota phase plans a model other than the approved one and it is admitted, entitled and executable (`assignmentSource: "phase"`). `evidence` carries the phase window (`phase_plan`) and the observed quota windows. A phase that plans the approved model itself is `approved_composition` with no record. |
+| `manual_pick` | `manual-pick` | A manual host pick pins the role to a model other than the approved one for this task (`assignmentSource: "manual"`); admission can still move it for quota. `evidence` names the pick (`manual_pick`). A pick equal to the approved model is `approved_composition` with no record. |
+
+**Task-level independence.** The independent-review guarantee is per task, not per team: the Reviewer must be independent
+of the providers that actually wrote the artifact under review, not necessarily of the Builder assigned to the team. A
+replacement for `independent_review` carries the fields below in the `review_contract` evidence row and, identically,
+in an additive `independence` block on the substitution record (persisted on trace rows after strict validation). Three
+layers are kept apart and never merged into one boolean: **authorship independence** (`taskIndependent`, `independenceBasis`,
+`independenceStatus`), **team independence** (`teamIndependent`) and **certification** (`certification`). Only the third says the
+review may be declared independent and approved.
+
+| Field | Meaning |
+| --- | --- |
+| `taskIndependent` | `true`: the effective task authors are recorded and none shares the Reviewer's provider. `false`: the Reviewer's provider is among them. `null`: the authors are unknown or only partly identified (never `true` without evidence). |
+| `teamIndependent` | `true`: the Reviewer's provider differs from every Builder provider of the team. `false`: it shares a provider with a team Builder. `null`: no Builder provider is known. |
+| `independenceBasis` | The evidence used: `task_authors_recorded`, `task_authors_incomplete` (a writer's provider was not identified), `task_authors_unknown` (no recorded author), `reviewer_not_qualified` (see below) or `no_independence_input`. |
+| `independenceStatus` | `verified` (authors recorded, no overlap, the Reviewer is not known to be unqualified), `unverified` (authors unknown or incomplete, or the Reviewer is not established as qualified) or `violated` (the Reviewer's provider is among the authors; the router never selects such a Reviewer, so this appears only on a record built directly). `verified` is authorship only. |
+| `certification` | `{certified, certificationBasis}`. `certified` is `true` only when `independenceStatus` is `verified` AND the Reviewer's aptitude (`qualification.aptitude`) is `QUALIFIED` AND its identity (`qualification.identity`) is `confirmed`. Otherwise `certified` is `false` and `certificationBasis` names the first missing layer, in this order: `authorship_not_verified`, `aptitude_pending`, `aptitude_not_qualified`, `aptitude_unevaluated` (no aptitude record), `identity_failed`, `identity_unevaluated`, `qualification_not_established`; `authorship_aptitude_identity_verified` is the basis of a certified review. |
+
+The two axes are never one boolean. A Reviewer that shares a provider with the team Builder but with no effective author of
+the task is allowed when it passes every gate, and is recorded as `teamIndependent: false`, `taskIndependent: true`,
+`independenceStatus: verified`. A Reviewer that shares a provider with any effective author of the task is never selected for
+the mandatory independent review: the router uses another eligible, qualified candidate or blocks with
+`no_independent_reviewer` and its remedy. Several authors exclude all of their providers (the exclusion list is the set of
+providers that wrote for the task). Unknown authors never certify an independent review: the route may still resolve, but the
+record says `independenceStatus: "unverified"`, `taskIndependent: null`, and the route carries no `independence` label.
+`independenceStatus: "verified"` is a statement about authorship only, so a verified review is not yet a certified one. The route never certifies the Reviewer's identity (the served
+model is confirmed at launch: `qualification.identity` is `unevaluated`, or `failed` when a supplied identity gate failed) and never
+treats an absent aptitude record as a pass: an explicit `PENDING` or `NOT_QUALIFIED` aptitude state, a failed identity gate or a model
+the router neither scored nor received from the caller make the status `unverified` with basis `reviewer_not_qualified`. A
+candidate without capability evidence (`capability_unverified`, `not_in_qualified_set`) is rejected and never selected; a
+caller-supplied pool member is trusted for routing and reported as such in `qualification.basis` and `quality`.
+
+**Production routes show `certified: false` today.** The route reads an aptitude record only for the approved seat (a
+replacement never carries one) because aptitude persistence is not wired to the production pools, and the identity gate is
+unevaluated at route time (the served model is confirmed per launch). So every route built by the router reports
+`qualification.aptitude: "none"` and `qualification.identity: "unevaluated"`, `certification: {certified: false,
+certificationBasis: "aptitude_unevaluated"}` (or `authorship_not_verified` when the authors are not verified) and the legacy `independent: false`,
+even when authorship is `verified`. `certified: true` appears only on a record whose eligibility view carries a `QUALIFIED`
+aptitude and a confirmed identity gate. No consumer may treat `independenceStatus: "verified"` alone as an approved review.
+Authors are real provider ids only: null, empty and non-string entries of the exclusion list are not authors (a list of
+only such entries is "no recorded author", never `verified`), and the unidentified-writer count is a finite number or a
+numeric string (anything else counts as none, exactly as the callers pass it).
+
+A route that keeps the approved Reviewer (no replacement) is `approved_composition` and carries no `independence` block:
+that is neither a claim nor a denial of independence, and a consumer must not read the absence of the block as independence.
+
+What is not guaranteed: the authors are the providers recorded as having written for the task (the linked task's launch and
+trace rows, read by the authorship reader). A write the ledger did not record is not an author, so `verified` is only as
+complete as that record; writers whose provider is unknown downgrade the status to `unverified` rather than pass it. A
+project that wants a stricter rule applies it through the same exclusion input: listing the Builder providers next to the
+task authors excludes them as well (and then `teamIndependent` is `true` too), and a stricter policy can never lower the task
+minimum, because the exclusions are only ever added to it. There is no separate policy field: the contract-inactive team-wide
+Builder-provider veto is the existing strict mode, and with an exclusion list it applies together with the per-task
+exclusion (neither weakens the other). With several eligible, qualified, task-independent candidates the router keeps its
+existing soft preference for a provider outside the Builder providers (`teamIndependent: true`) when the contract is
+active; it is a composition preference, never a global veto, and it does not override the cost or aptitude ordering.
+Both the core service route and `team route` pass the authorship reader's count of writers whose provider could not be
+identified to the router, so the two paths give the same answer: with unidentified writers the record is `unverified`
+(`independenceBasis: "task_authors_incomplete"`, `taskIndependent: null`) while the recorded authors are still excluded.
+
+The legacy `review_contract` fields stay for current consumers with a documented, narrower meaning: `independent` is
+`true` exactly when `certification.certified` is `true` (verified authorship, `QUALIFIED` aptitude and confirmed identity), so
+it is `false` on every route built today and never claims more than the record proves. It is not authorship-only (read
+`independenceStatus` for that) and it does **not** imply team independence (read `teamIndependent`). No consumer in this
+repository reads it outside tests (the host plugin's plan display reads only an `independence` field of a plan row and the `Not provider-independent:` text of `why`, never `review_contract`). `independentOfTaskAuthors` equals `taskIndependent` and
+`outsideBuilderProviders` equals `teamIndependent` (both `null` when unknown). `eligible: true` states only that the
+selected model passed the router's candidate gates; qualification detail is in the additive `qualification` object
+`{basis, aptitude, identity}`. The route-level `independence: "independent"` label is unchanged and legacy: it is set only
+by the contract-inactive Builder-provider veto and states team independence (the selected provider is outside every Builder
+provider); it is never set under the active contract and is not a task-level claim, so read the substitution's
+`independence` block for the task-level guarantee.
+
+Every substitution records the approved model, the selected model, the cause, the enabling policy and the temporal
+scope. A per-task substitution never modifies the approved team silently. When no candidate satisfies the contract
+the route is a blocking state with an explicit reason and remedy, never an invented exception.
+
+**Labelling difference from the previous behavior on the inactive-contract path.** With the contract inactive, a task or provider-exclusion
+replacement of a Reviewer now carries `assignmentSource: "independent-review"` (it was labelled `tier-band` before), and a Reviewer
+route that finds no eligible, qualified candidate outside the excluded providers gains `blockedReason: "no_independent_reviewer"`
+with its `remedy`. The decision, provider and model are unchanged; only the label and the explanatory fields differ. Also,
+`blockedAssignment.model` now carries the full catalog fields of the model (not only its identity).
+
+**No eligible reviewer blocks the flow.** When the independent-review rule finds no candidate outside the Builder
+provider that is eligible and qualified (not entitled, unverified access, provider unavailable, unqualified, or only
+Builder-provider models exist), the route is `WAIT_FOR_PROJECT_TEAM` with `blockedReason: "no_independent_reviewer"`,
+`reapprovalRequired: false` (it is not a team change), `approvedModel` and an explicit `remedy`: "no qualified
+reviewer outside the Builder provider is eligible: verify access or qualify a reviewer on another provider; the
+review-requiring flow is blocked." The same text ends `why`. No exception is invented and nothing is substituted.
+A manual-access Reviewer follows the same rule: when the only candidate outside the Builder provider has manual
+access (not executable by Kairo), the flow blocks with `no_independent_reviewer` instead of returning
+`MANUAL_HANDOFF` to a model that does not qualify.
+
+**An outside reviewer that exists but cannot run now** is a different state. When a qualified candidate outside the
+Builder provider (and outside every provider that wrote for the task) exists and is held back only by exhausted
+quota or a temporary entitlement limit, the route stays the legacy `WAIT_FOR_PROJECT_TEAM` (same decision, same
+`why`) and adds `blockedReason: "independent_reviewer_unavailable_now"`, `reapprovalRequired: false`, a `remedy`
+("wait until the quota window or limit resets, or qualify a reviewer on another provider; ..."), `retryAfterMs`
+when a temporary limit reported one and `retryAt` (absolute ISO time of the earliest known quota reset) when a reset
+is known. A reviewer that is absent keeps `no_independent_reviewer`.
+
+**Two roles per model inside one task (hard limit).** The limit of two roles per model is checked when the team is
+formed and again whenever a task routes or records a launch. A route with `--task-id` reads the roles that task
+already holds from its own launch ledger rows (`src/global/team/model-cap-occupancy.js`, `readTaskOccupancy`) and never
+selects a model that already holds two OTHER roles of that task, on any path: approved seat, tier band, capacity
+rotation, availability fallback, quota reroute, admission, phase, independent-review replacement. What counts:
+
+- A role counts once per model, however many times it launched or retried in the task, and role aliases of one
+  responsibility (`Backend Builder`, `Frontend Builder`, `Refactorer` ... all read as `Builder`) are one role. The role
+  being routed never counts against its own slot.
+- The identity is the F7 cap identity (a dated and an undated twin of one model are one model, see `docs/intelligence.md`).
+- A launch holds its slot until its execution has an outcome row (`completed`, `failed`, `exhausted`, `stopped`). A launch
+  that never reported an outcome stops counting after the timeout that was in force for it plus the 5 s kill grace:
+  `kairo team exec` records that timeout on the launch row as `timeoutMs` (the `--timeout` flag, else `KAIRO_EXEC_TIMEOUT_MS`,
+  else the 3,600,000 ms default; `0` means none configured). `timeoutMs: 0`, or a timeout longer than the safety ceiling, holds
+  the slot for at most 24 hours (`ACTIVE_LAUNCH_CEILING_MS`, an upper bound on any launch that never reports). A row without
+  `timeoutMs` (a hook-launched agent, or a row written before the field existed) keeps the default window of 3,605 seconds.
+  On-demand specialists therefore count only while active.
+- Occupancy is per task (`taskId`, linked tasks only). Another task, or a route with no `--task-id`, sees none, and
+  without occupancy the route is byte-identical to the route without this rule.
+
+When the approved model is full for a new role and an eligible model has room, the route uses it and records a
+`model_cap` substitution (`cause: "model_cap"`, `reasonCode: "model_cap"`, `decisionClass: "task_dynamic_selection"`,
+`scope: {kind: "this_task", persisted: false}`); a rejected full model appears in `rejections` with `reasonCode: "model_cap"`,
+and the route carries `modelCap: {limit, skipped}`. When no eligible model has room, or a manual pick would breach the limit,
+the route is `WAIT_FOR_PROJECT_TEAM` with `blockedReason: "model_cap_reached"`, `reapprovalRequired: false`,
+`modelCap: {limit, holders, blocked}` and the remedy "every eligible model already holds two roles in this task: finish or
+release a role (a launch with an outcome frees its slot), or wait; no model may hold a third role." Nothing is
+substituted and no exception is invented.
+
+**Concurrency.** The route cannot reserve a slot (two routes of one task can read the same occupancy and both see one free slot).
+The reservation is the launch record itself: `appendLaunchRecord` counts the task's active roles on the very ledger text it
+appends to, under the existing ledger lock (an atomic `mkdir` lock with stale-lock breaking), so of two simultaneous launches
+only one can take the last slot. The other is refused with the error code `model_cap_reached` and writes no row; the caller
+re-routes on the fresh occupancy. The remaining window: only launches recorded through `appendLaunchRecord` hold a slot (a
+launch that is never recorded holds none), and a launch that never reports an outcome releases its slot only after the
+window above.
+
+**Where the cap is hard and where it is not yet.**
+
+- Hard (the launch is refused or re-routed before any provider runs): `kairo team route` and the conversation service with a
+  task id (routing); `kairo team exec` with recording (the record guard under the ledger lock); `kairo team exec --no-record`
+  with `--role` and a linked task (a read-only check of the same occupancy before the spawn: it refuses a launch the ledger
+  already shows to be a third role, but it is not atomic with the router's own record); `kairo team record-launch` (refuses and
+  writes no row).
+- NOT yet hard: the host hook path. The Claude Code hook records a launch fire-and-forget (`kairo team record-launch`, a
+  failure only raises a toast and never stops the Agent launch), and the launch directive for a non-review role stays
+  `keep` (row P15) even when the requested model is full: the hook honours only the closed matrix of rows and reason codes it
+  mirrors from the core, and none of them means "model cap". A native agent launched unchanged on a full model therefore
+  runs; its record is refused by the guard, so it holds no slot (a refused launch is not counted as an occupant), and every
+  later route, exec and record still sees only the roles that were recorded.
+- Deferred host item (needs a plugin change, not made here): `integrations/claude-code/kairo-router/hooks/launch-protocol.ts`
+  must learn a new matrix row and reason code `MODEL_CAP_REACHED` (lines 31-51, mirrored by the core `MATRIX` and its parity
+  test) with a `denyWords` entry (line 309) carrying the remedy, and the core directive must then return that row (deny, or
+  redirect to an eligible model with room) when the requested model is full for the task; and
+  `integrations/claude-code/kairo-router/hooks/register.ts` `recordLaunch` (lines 1064-1081, call sites near 1324, 1327 and
+  1415) must treat a `record-launch` exit 1 with `model_cap_reached` as a denial of the Agent launch instead of a silent toast.
+
+What is counted, precisely: only launches of a linked task (`taskIdStatus: "linked"`) with a known team role count as an
+occupant. A launch with no task id, an unlinked or unknown task id, or no role (`role: "task"`) is not counted, so it escapes
+the cap (it is still refused when it names a model that is already full for a linked task it belongs to). Identity is the F7
+twin rule only: an alias such as `sonnet` and a full id such as `claude-sonnet-5-5` are not merged, so a launch by alias and a
+launch by full id count as two models.
+
+The launch directive of the hook path (`--launch-protocol`) scores the role with the launch's task id (read-only occupancy, no
+admission side effect), so its `qualification.candidates` never name a model that already holds two other roles of the task; its
+action is not changed (see above). A launch the record refuses through `kairo team exec` or `kairo team record-launch` is a
+refused launch, not a persistence failure: `kairo team exec` prints
+`Launch refused: <model> already holds 2 roles (...) in this task; the limit is 2 roles per model. <remedy>` on stderr, exits 1
+(not 74), writes no ledger row and never runs the provider command; `kairo team record-launch` prints the same message and
+exits 1 with no `kairo.persistence-failure/v1` marker.
+
+**Aggregate quota for a linked task.** When current provider windows are available, project routing compares the next role's
+estimated cost plus the other active roles' estimates against that provider's 5h and weekly windows. Each other role counts
+once per provider, regardless of model or retry. If the windows cannot fund the total, routing may choose a qualified
+alternative on another provider; otherwise admission waits. A candidate with active roles cannot pass this check on unknown
+or stale windows. These are conservative estimates, not observed per-model usage or atomic quota reservations. They neither
+change the approved team nor turn the host's occupancy-only model-cap check into quota admission.
+
+An independent-review replacement whose entitlement is `unverified` (no probe or a stale one) is not launchable: it follows
+the same 'must pass every gate' rule as every other replacement, so a route that returned such a replacement before this
+contract now ends in `WAIT_FOR_PROJECT_TEAM` with `blockedReason: "no_independent_reviewer"`. That is a launchability change,
+not a team change; re-probe with `kairo team verify-access --refresh` or qualify a reviewer on another provider.
+
+If building the substitution record throws, the route is unchanged, `substitution` and `decisionClass` are absent
+and `substitutionUnavailable: {code: "substitution_record_failed"}` is set (like `eligibilityUnavailable`).
+
+The effective launch view reads a route's `substitution` when the launcher records it (`routeSubstitution` on a trace
+payload, rebuilt from explicit fields and kept on the row): the launch record then reports
+`requested.reassignment` with `provenance: "route_declared"`, `from` the approved model and `reasonCode` the cause,
+only when the launch ran the model the route selected. The persisted record is validated: `reasonCode` and
+`enablingPolicy.id` are fixed vocabularies (`unrecognized` otherwise), `provider` must be a plain provider id,
+`modelId` a plain model id (letters, digits, `._:/-`, at most 128 characters) free of credential-like text, free text
+and evidence are never kept, and a record whose approved and selected models are the same is dropped whole.
+Today the one core caller that passes the record is the conversation service (`executePlan`, a launch routed by
+`team route` logic): it passes `route.substitution` as `routeSubstitution`. `team exec` takes its provider and model
+from the caller and builds no route record of its own, and the host plugin's hook does not pass `routeSubstitution`
+(that wiring belongs to the plugin, outside the core); until it does, hook-recorded launches carry no
+`route_declared` reassignment.
+
+This applies to a checkout that contains it; installed `kairo` copies do not carry it until it is merged and
+installed. The global Builder-on-Claude veto and the Default Team are unchanged. Roles without an approved seat
+keep the previous route.
+
+**Eligibility views.** A routed result, and a reapproval block, carry an additive `eligibility`
+object (`schema: "kairo.eligibility/v1"`) for the model the route names (the approved model on a
+block) with three independent answers: `capabilityEligible {state: eligible|ineligible|unknown,
+reasons[], evidence[]}` (role-class gate plus the evidence coverage the approved seat recorded; a
+required signal nobody measured for the model makes it `unknown`, never `eligible` by omission),
+`aptitudeQualified {state: QUALIFIED|NOT_QUALIFIED|PENDING|none, evidenceRef, reason}` (read only from
+the evidence record recorded on the seat; the persistent aptitude store is not read, and `none` is
+not a failure) and `executionEligible {eligible, status, complete, reasons[], gates, unevaluated[]}` with the gates
+`access`, `identity`, `containment`, `providerContract`, `band`, `quota`, `billing` and `generation`
+(`billing` and `generation` were added by Official Team Readiness T10, additive to the schema;
+`identity` and `containment` are confirmed per launch, so the route reports them as `ok: null` /
+unevaluated, never as passed; the route folds billing into its `access` gate and does not evaluate
+`generation` separately, so it reports both unevaluated). `eligible` is three-valued: `false` (`status: "ineligible"`) when an evaluated gate
+fails, `null` (`status: "incomplete"`) when no evaluated gate fails but some gate is unevaluated, and
+`true` (`status: "eligible"`) only when every gate was evaluated and passed; `complete` says whether
+every gate was evaluated. A route always evaluates four of the eight gates, so it reports `null` (never
+a bare pass) unless it fails. If building the view throws, the route is unchanged, `eligibility` is
+absent and `eligibilityUnavailable: {code: "eligibility_view_failed"}` is set. Reason codes:
+`outside_band`, `capability_ineligible`, `capability_unknown`, `no_aptitude_evidence`,
+`provider_unity_veto`, `not_entitled`, `entitlement_unverified`, `entitlement_temporary`,
+`quota_exhausted`. No existing field
+changes. An unknown capability can justify an evaluation; it does not grant productive eligibility.
 
 Normal route reads reuse persisted quota for up to 30 minutes, including across
 fresh CLI processes, without spawning provider usage probes. Explicit refresh
@@ -493,13 +2123,108 @@ the same project role catalog as `team route --agent`. Success exits 0; unknown
 agents exit non-zero with a clear message and write nothing.
 
 Records contain `at` (ISO time), `role`, `agent`, `adapterId`, `modelId`, and
-`source: "launch"`. The per-project JSONL file lives beside routing inputs at
+`source: "launch"`. In the ledger, `modelId` means the model that was requested **after**
+quota and availability policy (for a Claude host launch, the alias the host received).
+It is not the selector's recommendation and not the model that ran. The recommendation
+lives in the routing trace (`selectedModel`, see "Effective launch record" below), and
+the ledger can carry it separately as the optional `recommendedModelId`.
+
+Optional effective-launch declarations (additive; a value outside the fixed vocabulary is
+dropped, and a launch without them keeps its exact old row shape):
+`--selection-mode kairo_selector|host_bootstrap_alias|explicit` adds `selectionMode`,
+`--recommended-model ID` adds `recommendedModelId` (at most 120 characters) and
+`--reassignment-code pacing_downgrade|provider_handover_exhausted|provider_handover_error|explicit_model_overrode`
+adds `reassignmentCode`. They are declarations by the launcher, never proof; only
+`record-launch` takes them, and an outcome row never carries them.
+
+Model identity is opt-in and additive. `--track-identity` adds `requestedModelId`
+and `identityStatus`; `--dispatched-alias ALIAS` adds `dispatchedModelAlias`, the
+alias the host's Agent tool received (`sonnet`, `opus`, `haiku`, `fable`). An alias
+never proves a version, so a launch row is always `identityStatus: "unverified"`
+(`matched`, `mismatch` and `unverified` are the only values). Rows written without
+these flags, including every row written before they existed, are unchanged and
+read as legacy rows. `record-launch` rejects `--observed-model` (a launch has not run
+yet): non-zero exit, a clear error, and no row written; only `record-outcome` takes it. Per-model role telemetry reads identity for one case only (a
+proven mismatch); selection, distribution, deficit and running pairing keep reading
+`modelId`. The per-project JSONL file lives beside routing inputs at
 `~/.harness/sessions/<project-key>/launch-ledger.jsonl` (under `HARNESS_HOME`
 when set). Appends use one append-mode write per JSON line. Recording prunes
 entries older than eight days under an exclusive writer lock. A busy lock
 times out rather than overwriting another writer; a
 `launch-ledger.jsonl.lock` directory older than 30 seconds can only belong to a
 crashed writer, so it is removed and the append retried.
+
+Launch grants and their quota reservations live in ONE account-scope instance of the
+same ledger module, `~/.harness/sessions/_account/authority-ledger.jsonl`, because a
+reservation belongs to the provider account and not to a project. It reuses the same
+lock and fsync append through `withLedgerTransaction`, and each grant row carries its
+reservation, so issuing a grant and reserving its budget is one atomic row. Rows are
+sealed with an HMAC key at `~/.harness/authority.key` (mode 0600), which blocks forged
+or edited rows but not hostile code running as the same user. A lost key or an
+unverifiable row stops every mutation (`key_lost`, `ledger_unauthenticated`) until
+`recoverAuthority` archives the old files and freezes issuing for the longest run plus
+a grant lifetime.
+
+#### Launch authority on the launch path
+
+The authority governs a launch the launch gate admitted (a negotiated directive that
+proceeds) only when the project's effective admission activation also lists the
+protocol `kairo.launch-authority/v1`. No command writes that entry yet (`kairo team
+admission enable` lists only the launch directive protocol), so the authority is
+connected but not activated in real operation; every launch then runs exactly as
+before and its exec outcome records `authority: {state: "not_required", reason}` with
+`reason` one of `authority_not_activated`, `not_governed` (legacy launch) or
+`degraded_continuity`. With it active:
+
+- `kairo team exec` (the governed external adapter, also behind the Claude Code
+  `kairo-PROVIDER` bridges) issues and consumes ONE grant at the launch boundary, after
+  every other refusal (billing, effort, seat, session, per-task model cap) and before
+  the launch row and the spawn. The grant binds role (`task` for a launch without a
+  role), agent, provider, model, effort, task id (`unlinked` when none), scope
+  `launch`, permissions (the `--sandbox` value or `provider-default`), workspace and
+  the admitted directive id. Immediately before the spawn the grant must still be
+  consumed. When the child exits the grant is settled with the real outcome
+  (`completed`, `failed` for an error, timeout or cancellation, `exhausted`); a capacity
+  switch settles the first attempt as failed and the replacement gets its own grant.
+  The exec outcome records `authority: {state: "granted", grantId}`. `--no-record` does
+  not skip the grant.
+- A refusal by the authority prints `Launch refused (launch authority: CODE): ...
+  Nothing was launched.` and exits 1 with no launch row and no grant row: an issue
+  refusal (for example `quota_unknown`, `admit_rejected`, `unknown_amount_open`) writes
+  nothing, and a consume refusal revokes the grant it just issued.
+- Crash recovery: before issuing, a launch reconciles expired grants and consumed
+  grants past their run allowance. A consumed grant with no launch row carrying its
+  execution id in its project ledger is released (`no-launch`); one whose launch row
+  exists keeps its reservation until it is settled or its windows reset.
+- Native Claude Code Agent launches carry a grant through the `kairo-router` hook. The
+  hook passes the launch's execution id to `kairo team check-agent --execution-id ID`;
+  with the authority active the verdict is `{"allowed":true,"authority":{"state":
+  "required","executionId":ID}}` (nothing is issued yet). Once the route fixed the agent,
+  provider and model that will run, and after every other deny check, the hook runs
+  `kairo team grant-agent`, which issues and consumes the grant under that execution id
+  (permissions `claude-code-native`), and `kairo team settle-agent` settles it when the
+  launch stops: the foreground result, or `SubagentStop` for a background launch. A
+  handover replacement takes its own grant. A launch without a role, without a known
+  model, or whose pair the core does not admit as is, is refused; an execution id that
+  already carries a grant is refused before anything is written, so a grant is consumed
+  exactly once. A `kairo-PROVIDER` bridge needs no native grant (its `kairo team exec`
+  takes its own), the unrouted gentle-ai pass-through is denied, and a `grant-agent`
+  that does not answer usably denies the launch. A `check-agent` call without
+  `--execution-id` still answers `code: launch_authority_unavailable` for a native launch.
+- Other native agent launches cannot carry a grant to its settlement, so they are
+  refused with the reason: the Codex guard hook and `kairo team guard` decline Codex
+  `spawn_agent` (the Codex launch hook and per-launch model are unverified, so the
+  requested model is not knowable at launch; a spawn without a role is declined too)
+  and OpenCode `task`, and name `kairo team exec`.
+- The run-manager path (`startRun`: `kairo run`, the service, probes) issues and
+  consumes the run's grant after admission and before the run record and the spawn,
+  under the run id as its execution id (`run_a_b` as `run-a-b`), and settles it when the
+  run completes or fails. A detached run, and a run whose process crashed, is settled
+  by the next run recovery (`recoverRuns`) once its record is terminal; the run record
+  counts as the launch row, so a late reconcile never releases a run that may still be
+  running. Admission itself (`admitRunLaunch`) issues and reserves nothing.
+- Route queries, `--launch-protocol` decision previews, recommendations and `kairo team
+  preflight` never issue, consume or reserve anything.
 
 Both cached routing and service routing combine these launches with run-store
 work for the selected role, without deduplication. Routing applies its existing
@@ -523,10 +2248,44 @@ an existing verdict. Unknown agents, invalid results, and agents without a
 pending outcome exit non-zero without changing the ledger. `--json` returns
 the appended verdict, or an error object with `decision: "ERROR"` and `message`.
 
+Identity-tracked outcomes (see `team record-outcome`) are credited by what ran:
+`matched` credits the requested model as before, `mismatch` credits
+`observedModelId` and never the requested version (none when nothing was
+observed), and `unverified` keeps the requested model credit exactly like a legacy
+row, so it can credit a version that was not proven. Credit moves only on proof.
+The verdict message and `--pending` table name the identity, for example
+`requested claude-haiku-4-5-20251001, observed claude-haiku-5-5` or
+`claude-haiku-4-5-20251001, identity unverified`; the table gains an `Identity`
+column only when a pending row carries identity.
+
 `--pending` is read-only and lists unresolved outcomes with agent, model, and
 finished time (`at`). With `--json`, it returns an array of outcome records,
 including `agent`, `modelId`, and `at`; an empty list is `[]`. Do not combine
-`--pending` with `--agent`, `--result`, or `--retry`. Both forms accept `--cwd PATH`.
+`--pending` with `--agent`, `--result`, `--retry`, or `--execution-id`. Both forms accept `--cwd PATH`.
+
+`kairo team exec` records the Codex thread id (`thread.started.thread_id`) and
+the Codex CLI version on the `exec` column of the outcome row as `exec.sessionRef`
+(`threadId`, `threadIdState` `captured|conflict|invalid`, `providerCliVersion`,
+`providerCliVersionSource` `probe`). It is captured from the child's output for
+every Codex execution, also when the run ends in a timeout, a signal or a
+nonzero exit, and is absent when the child printed no `thread.started`. A
+non-UUID id is recorded as `invalid` without its raw value, and two differing ids
+as `conflict`. The link is traceability only: it never confirms the model that
+served the call, and the CLI version is the Codex version from `codex --version`,
+not the Kairo version. It is private: `team verdict --pending` and every default
+reader and output omit it. Only `kairo team verdict --pending --show-session`
+shows it (a `Session` column, or `exec.sessionRef` with `--json`).
+`team exec` never prints the thread id: for a Codex child, lines carrying it (`thread.started`, or a `thread_id` key) are dropped from the raw stdout fallback and from relayed stderr.
+
+`--execution-id ID` (optional) selects the pending outcome whose own row carries
+that execution id, instead of the latest pending outcome of the agent. An unknown
+id, or one with no pending outcome for that agent, is an error and writes
+nothing. The verdict row then also stores `executionId`, `taskId` and an
+`admission` block (`state`, `decision`, `reason`, `excludedProviders`)
+recomputed at verdict time by the same predicate `team route` uses. A verdict is
+never refused and `result` never changes. Attribution keys are untouched. A
+verdict without `--execution-id` behaves as before and earns no task credit: an
+agent name alone is never a correlation key.
 
 Verdicts append references to existing outcomes without rewriting their lines.
 Telemetry applies each verdict once to its original outcome, not as a second
@@ -545,6 +2304,17 @@ kairo team record-outcome --agent team-builder-codex --adapter codex --model gpt
 `completed`, `failed`, or `exhausted`; `--reason TEXT`, `--cwd PATH`,
 `--result pass|fail`, and `--retry` are optional. The agent must exist in the project role catalog. Invalid input exits
 non-zero without appending an outcome.
+
+`--track-identity`, `--dispatched-alias ALIAS` and `--observed-model ID[,ID]` record
+model identity (see `team record-launch`). `--observed-model` takes the models
+seen running, comma separated; the identity core compares them with `--model`:
+`matched` when all agree (a plain alias such as `haiku` matches any model of its
+family), `mismatch` when any differs (`observedModelId` is the most frequent one that
+differs from `--model`, so credit and label name a model proven to have run other
+than the requested one; the divergence is a provider, family or version change), and `unverified` when
+nothing was observed or the request names no concrete model (`agent-own`). The
+row keeps `modelId` (requested) and `observedModelId` apart. Without these
+options the row is the legacy row.
 
 Use `--result pass` only when task checks are green and its review is accepted;
 otherwise record `--result fail`. Completion alone is not a quality verdict.
@@ -606,20 +2376,179 @@ separate from `kairo team plan`, which shows quota phases.
 printf '%s\n' 'Implement the task described here.' | kairo team exec --provider codex --model MODEL --role odd-worker
 ```
 
-`kairo team exec --provider P --model M [--effort LEVEL] [--cwd PATH] [--role R]` reads the
+`kairo team exec --provider P --model M [--effort LEVEL] [--cwd PATH] [--role R] [--no-record] [--verify-provider] [--task-id ID] [--sandbox read-only|workspace-write] [--no-git-check] [--output-file PATH] [--search]` reads the
 whole task from stdin. Kairo calls the provider execution adapter's `buildLaunch`
 with that model, then starts a child with an argv array, never a shell. Backticks,
 dollar signs and angle brackets in the task are passed unchanged. Stdout and
 stderr stream unchanged; Kairo exits with the child's exit code. No retry or
 model substitution occurs. A signal exit uses `128 + signal number`.
 
+With a known active host (the runtime marker or `KAIRO_HOST`), a provider the route
+refuses for that host is refused here too, on the provider about to be spawned and
+before any ledger row or spawn: `Launch refused (host_provider_unavailable): REASON
+Nothing was launched.` (from Codex CLI, for example, OpenCode Go, Cursor and Gemini).
+An unknown host keeps host-neutral launching. A governed launch carries a launch grant
+when the launch authority is active; see "Launch authority on the launch path". The
+exec outcome and the exec trace row record the launch facts: `host`, `transport`, the
+`authorizedModel`, `dispatchedModel` and client-reported `reportedModels`, and
+`authority`, each only when known and valid.
+
+Codex adapter options (first cut). Each one is explicit, accepted once, built into the Codex argv only by
+the adapter from validated fields, and refused with exit code 1 before any spawn, ledger row or trace when
+invalid. None is ever ignored, downgraded or carried to another provider. They prepare the adapter only:
+they add no launch grant, admission or routing rule, and a role launch still needs its routed seat.
+
+- `--sandbox read-only|workspace-write` (codex only, closed set). `read-only` launches Codex through the
+  adapter's read-only path (`--sandbox read-only --ignore-user-config`, never `--approve-for-me`), also for a
+  roleless or writable role launch. `workspace-write` and an absent `--sandbox` keep the existing launch
+  (`--approve-for-me`, which selects the workspace-write sandbox, plus `--ignore-user-config` for a role
+  launch; Reviewer and Security Reviewer stay read-only); making a sandbox mandatory per role belongs to a
+  later grant gate.
+- `--cwd PATH` must exist and be a directory. Its real path (symlinks resolved) is used for the Git-root
+  resolution, the spawn, the ledger and the trace. A missing path, a file or a dangling link refuses.
+- `--no-git-check` lets a directory outside any Git repository run, using its real path as the project
+  root. It relaxes only that requirement; inside a repository nothing changes. The launch ledger, routing
+  trace and session directory are keyed by that path (`<harness home>/sessions/<key>/`), so running in a
+  non-project folder creates a session entry for it.
+- `--output-file PATH` (codex only) passes Codex's native `-o PATH`. The path must be absolute, without a
+  NUL byte or a `..` segment; its parent must be an existing directory whose real path lies inside a system
+  temporary root; an existing target must be a regular file owned by you and not a symbolic link. Kairo
+  never creates the file, so the mode is whatever Codex uses when it writes it.
+- `--search` (codex only, off by default) passes the top-level Codex `--search` flag before `exec`. It
+  cannot be combined with `--verify-provider`.
+- `TMPDIR`, `TMP` and `TEMP` (codex only): when set, each must be an absolute path to an existing directory
+  owned by you whose real path is inside the real `os.tmpdir()`, `/tmp`, `/private/tmp`, `/var/folders` or
+  `/private/var/folders` (a root-owned sticky `/tmp` itself is accepted), and must not be the home
+  directory, the work directory or inside it. An unset variable is fine; a valid one passes unchanged. The
+  Codex adapter checks the same rule for every caller of its launch.
+- A task text that starts with a dash is placed after `--`, so it can never become a flag; other tasks keep
+  the existing argv. A capacity switch or a launch directive redirect to a different provider is refused
+  while one of the codex-only options above is set (another Codex model keeps them all); the original
+  failure stands.
+
+Claude governed role launches add `--safe-mode` to `--model M -p --output-format stream-json --verbose`
+(after `--model M`, before `-p`). It disables customizations including CLAUDE.md, skills, installed plugins,
+hooks, MCP servers, custom commands and agents, output styles and workflows. Admin-managed policy settings
+and managed-plugin hooks still apply; authentication, model selection, built-in tools and plugins, and
+permissions continue normally. HOME and CLAUDE_CONFIG_DIR are unchanged; `--bare` is not used. Roleless
+launch argv, the read-only `--restricted` path and the strict-write path are unchanged. The core billing
+gate still runs before spawn, independently of child hooks. Claude 2.1.332 local help documents these
+flags, but their combined operation with print/stream-json and transcript persistence under safe mode
+still need an authorized real check; no such model call was made for this change.
+
+Codex governed role launches add `--ignore-user-config`. Writable role launches
+keep `codex exec --json --approve-for-me` and get a per-invocation untrusted project
+override because the user trust decision is not loaded. Reviewer and Security Reviewer
+instead use `codex exec --json --sandbox read-only --ignore-user-config` without
+`--approve-for-me`. Neither path uses `--ephemeral` or `--ignore-rules`: session
+rollouts remain enabled for the exact consumption join, and user exec rules are not disabled.
+Roleless argv is unchanged. Kairo checks model executability and billing before spawn,
+independently of child hooks. Reviewer role matching is case-insensitive. With
+`--verify-provider`, the evidence allowlist accepts these governed argv shapes.
+The config check reports `check-unavailable` because the app-server cannot inspect
+the isolated config. Launch and rollout linking are unaffected.
+
+Role launches need a route: without a negotiated launch protocol (no effective admission contract), a launch
+with `--role R` (or a `kairo-role:` line in the task) runs only when `kairo team route --role R` answers `ROUTED`
+and `--provider P --model M` is that routed target or the role's approved seat. Otherwise it exits `1` before
+any ledger write or spawn with `Launch refused (role "R" has no ROUTED route: <code>): ...` (for example
+`no_approved_team`, `unknown_role`, or a non-`ROUTED` decision such as `STALE`) or `Launch refused (role "R" is
+routed to P1/M1, approved seat P2/M2, not P/M): ...`, and names `kairo team route --role "R"` as the remedy. A
+capacity switch is not checked again: its model comes from a `ROUTED` answer. A launch without a role is
+unchanged. With an effective contract the launch directive decides instead (see Launch governance for unrouted agents).
+
+Subscription-only credentials: pay-per-token and billing-route variables (for example
+`OPENAI_API_KEY`, `CODEX_API_KEY`, `ANTHROPIC_API_KEY`, base URLs, Bedrock and Vertex switches)
+are removed from the child environment, so a paid fallback is impossible. Before the ledger
+write and the spawn, `team exec` checks the Codex session without blocking a valid login that
+lives in the OS keychain: an `auth.json` in API-key mode or without subscription tokens refuses
+(`codex_auth_api_key_mode`, `codex_subscription_session_missing`); an `auth.json` with
+subscription tokens passes; with no `auth.json` Kairo asks the provider itself (`codex login status`,
+scrubbed environment, 5 second limit, killed on timeout). `Logged in using ChatGPT` passes;
+`Logged in using an API key` or an explicit `Not logged in` refuses with the same two codes and
+a secret-free message, leaving no ledger row; a missing binary, a failure, a timeout or
+unrecognized text is unknown and the launch proceeds with the session recorded as `unverified`
+in the outcome facts. Claude is not pre-checked at launch (`claude auth status` would add a
+provider process to every launch and the adapter preflight does not receive the child
+environment); the Claude child simply runs with its billing variables removed.
+
+Timeout and cancellation: the child runs in its own process group with a wall-clock
+limit of **one hour by default** (a routed coding task can legitimately run for
+tens of minutes; an unbounded run keeps a hung CLI and its ledger row forever).
+`--timeout SECONDS` or `KAIRO_EXEC_TIMEOUT_MS` (milliseconds, `0` disables) changes
+it; the flag wins over the variable, and an invalid value refuses the launch with
+nothing started. On timeout, or on SIGINT, SIGTERM or SIGHUP sent to `kairo team exec`,
+Kairo sends SIGTERM to the whole group, escalates to SIGKILL after a grace period
+(`KAIRO_EXEC_KILL_GRACE_MS`, default 5000), sweeps the group once more so no
+descendant is orphaned, then records the outcome. A timeout or cancellation is
+final and never switches provider. Exit codes decided by Kairo: `124` timeout,
+`130` SIGINT, `143` SIGTERM, `129` SIGHUP, `74` persistence failure after a zero
+exit; a provider failure keeps the child's own exit code, and a spawn failure is `1`.
+
+Outcome record: each outcome row keeps its legacy `status` (`completed`, `failed`,
+`exhausted`) and adds an `exec` object with the explicit state (`completed`, `failed`,
+`timed_out`, `cancelled`), a reason code (`timeout`, `cancelled`, `provider_error`,
+`launch_error`), provider, requested model, the confirmed model (always an explicit
+`null` unless the provider output proves it; never guessed), exit code, signal, whether
+SIGKILL was needed and the duration. A run is `completed` only when the process exited
+0 and the row is durably written (fsync). If the write fails (after one retry), Kairo
+prints a `kairo.persistence-failure/v1` line on stderr, keeps the intended row as
+`launch-ledger.recovery/<execution id>.<state>.json` next to the ledger (no stdout,
+environment or tokens) and exits `74` instead of `0`; a failed provider run keeps its own
+exit code. A torn ledger line is ignored and never reads as an outcome.
+
+`kairo team verdict --pending` lists, after the legacy columns, the State
+(`completed`, `failed`, `timed_out`, `cancelled` or `unknown` for a record whose state
+cannot be determined), the Reason and the Execution id of each outcome awaiting a
+verdict; `--json` adds `state`, `executionId` and `verdict: "pending"`. Pending is never
+success, nothing is expired or deleted, and records written before these fields
+existed list unchanged with `unknown` only when their status is unreadable.
+
 Optional `--effort LEVEL` passes the selected effort unchanged: Codex receives
 `-c model_reasoning_effort="LEVEL"`, Claude receives `--effort LEVEL`, and
 OpenCode receives `provider/model#LEVEL` (its model variant syntax). An existing
 OpenCode `#variant` plus `--effort` is rejected rather than overwritten. Other
-providers reject explicit effort until their launch contract supports it. Omitting
-the flag preserves the previous provider argv; Kairo does not invent an effort.
+providers reject explicit effort until their launch contract supports it. For Codex
+and Claude the effort (explicit, or set by a routing redirect) must be one the model
+lists: the stored Codex `model/list` row (`supportedReasoningEfforts`) or the Anthropic
+published pages stored by `team catalog --refresh`; a model no source declares a list
+for falls back to the static list `low`, `medium`, `high`. Any other effort is refused
+before anything is spawned, exit `1`, with
+`Launch refused (effort_unsupported): <effort> is not a supported effort of <model> (supported: <levels>; source: model|provider_fallback). Nothing was launched.`
+Omitting the flag preserves the previous provider argv; Kairo does not invent an effort.
+When effort is explicit or supplied by a redirect, new launch rows retain it as optional `effort` metadata. An omitted effort stays absent; no provider default is inferred and old rows are not migrated.
+The `effort` field is the requested effort: the `--effort` value passed by whoever launched (or the effort a routing redirect or capacity handover set in its place). It is not the observed effort the provider ran at; Kairo does not read that back. A row has no `effort` field when nobody passed the flag and no redirect supplied one. Nothing reads the field from the ledger: routing, review credit and `team consumption collect` ignore it.
 The cached route currently exposes no effort field (T4/S16 remains pending).
+
+Optional `--verify-provider` (Codex only; any other provider exits non-zero with
+`Explicit --verify-provider is only supported for codex.`) records provider
+evidence for that execution in `routing-trace.jsonl` as an optional
+`providerEvidence` field. Without the flag, argv, environment, stdout, stderr,
+exit code, ledger rows and trace rows are unchanged. With it, Kairo launches the
+resolved absolute `codex` path on an exact environment allowlist (`PATH`, `HOME`,
+`USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TMPDIR`, `TERM`, plus
+`CODEX_HOME`); no proxy, certificate, base-URL, originator override, exec-server
+or API-key variable is passed. Before the launch, one deterministic preflight per
+call checks the pinned version (`codex-cli 0.166.0`), the code signature
+(one `/usr/bin/codesign --verify --strict -R="anchor apple generic and certificate leaf[subject.OU] = \"2DC432GLL2\""` on the exact resolved path that is launched: a non-zero result is `untrusted`, an unavailable or timed-out tool is `none-detected`), system proxies, the
+launch argv (a `--` separator is inserted before the task on verified launches only, so stdin text cannot parse as an option; the real parser acceptance of `--` is unproven until an authorized real run), other Codex processes (one `ps -axww -o pid= -o comm=` read, run before Kairo's own short-lived `app-server` is spawned so that one is never counted; no argument text is read or interpreted, and the check rests on process identification only). A row is a foreign Codex process when its `comm` basename is exactly `codex` or `(codex)` and its pid is not Kairo's own pid, which is excluded. A foreign Codex process, whatever its arguments (an `exec`, an `app-server`, an interactive session or the desktop app), is `none-detected` with the reason `other-codex-process`, never `untrusted`. Names such as `codex-helper` or `codex.md` and other executables have no effect. `ps` failing, timing out or listing zero rows is `check-unavailable` or `check-timeout` (`none-detected`) and is never read as the absence of processes. For accepted argv that loads the user config, Kairo reads the effective configuration from one short-lived
+`app-server` (10 second bound, always killed): provider, base URL, profile,
+`model_providers`, layers and requirements. After the child exits, the evidence is
+linked only through the single `thread.started` thread id in the child stdout to
+exactly one regular rollout file under `CODEX_HOME/sessions` (never a symlink or FIFO, at most 64 MiB, one overall 5 second read deadline), to the execution id. The rollout itself must parse completely, hold exactly one `session_meta` matching the run, and one `turn_context` whose `turn_id` equals that of its single `task_complete` event; more than one `thread.started` event is `untrusted`. A rollout
+found by date or proximity is never credited; exit code 0 and `turn.completed` are
+also required. `--verify-provider` currently records provenance only. Provider credit is disabled: the status `controlled` is not produced and `providerVerified` is always `false`. A run where every check passes is `none-detected` with the reason `provider-credit-disabled`, and `rolloutLinked: true` records that the exact `thread_id` to rollout link succeeded with no rollout reasons (`false` otherwise). States: `none-detected` (incomplete evidence without a
+demonstrated contradiction, or credit disabled; never promoted) and `untrusted` (disallowed,
+inconsistent or untrusted configuration; wins over `none-detected`). Reasons use a
+fixed vocabulary; the row stores no prompt, environment value or path.
+`servedModelId` is always `null` and `modelVerified` is always `false`: the
+exact served model is not proven. The evidence is observability only: it changes
+no selection, admission, quota distribution or verdict, nothing reads it back, a
+failed preflight still launches (except that Kairo exits non-zero with one stderr line, spawning nothing and writing no launch record, when the trusted environment cannot be built or the `codex` executable cannot be resolved), and an evidence error never changes the exit
+code or stdout. Only a result produced by the in-process classifier can appear as `providerEvidence`: any other value, including a JSON payload sent through `kairo team record-trace`, is dropped from the row. Known limitations: the provenance check protects the Kairo API, while `routing-trace.jsonl` itself is a local unsigned file that anyone with file access can edit, so any future consumer must not treat a row as a certification; an npm wrapper that starts the standalone `codex` as a child process (orphan with a wrapper) is not specially handled; there is a TOCTOU window between `config/read`
+and exec;
+the version pin means any other Codex version gets `none-detected`; allowlist
+tool compatibility is unproven until an authorized real run; an uninterruptible in-flight filesystem call may outlive the 5 second evidence deadline (traversal stops and the rollout handle is closed at once, but Node cannot cancel a call the OS will not interrupt); and the other-process check is conservative by design and may deny credit in legitimate cases. Exclusivity is a limited operational guarantee, not proof that no other process can affect transport. The absence of other observable Codex processes is a conservative admission condition, not a transport attestation. Out of scope: local adversaries able to manipulate the operating system, rename executables to evade detection, or modify processes during inspection. TOCTOU between preflight and execution is accepted. Exclusivity is a temporary verification mechanism: it prevents parallel verified Codex runs, and any other Codex process, including an open interactive session or the desktop app, denies credit while it runs. R3 must evaluate binding each launch to its process and transport without global exclusivity. Open finding: a nonblank `ps` row that cannot be parsed is dropped when other rows parse, which reads as clear. It is not fixed because credit is disabled, and it must be resolved before credit could return.
 
 Supported execution providers are Claude, Codex, Cursor (`cursor-agent`),
 OpenCode (including `opencode-go`/`opencode-zen` IDs), Pi and Gemini. Gemini's
@@ -629,6 +2558,22 @@ exit non-zero with a one-line error. Executability uses the fresh project
 routing-input cache, automatic access and cached entitlement; it does not probe
 credentials or model access. Refresh inputs separately with
 `kairo team route --refresh`. The installed CLI must still be available at launch.
+A project governed only by the selected official team has no routing-input cache
+(refresh needs an approved project team), so a role launch with the official team
+selected that fails those checks is decided after its task is resolved: it is
+executable only when `--role`'s route answers `ROUTED` from the official team for
+that linked task (valid approval, active admission) and `--provider` and `--model`
+are that role's official seat. The official composition seats a model only on
+fresh access and billing evidence. An unlinked launch, another model, another
+role's seat or a launch without `--role` is still refused with the same one-line
+error, nothing spawned and no ledger row. A model billing does not admit (an
+unknown Claude id included) is never deferred: it is refused at once, before stdin
+is read or any route is checked. A deferred refusal keeps the same precedence as
+an immediate one: "not executable" comes before an invalid `--timeout` or
+`KAIRO_EXEC_TIMEOUT_MS` and before a conflicting `kairo-role` line. With
+`--task-id` the deferred check runs before stdin is read; with only a
+`Kairo-Task-Id:` marker in the task, stdin is read first, then the check runs,
+then the timeout is resolved.
 
 Each invocation records a launch and its completed, failed or exhausted outcome
 in the existing project launch ledger. `--role` supplies the role ID; without it,
@@ -672,26 +2617,126 @@ Configure it in the project `.harness/kairo.json`:
 ### Claude Code hooks
 
 These commands back the `kairo-router` hooks; they are plain, read-mostly and
-safe to run by hand. The plugin fails open: a missing `kairo`, a timeout, a
-non-zero exit or unreadable output never blocks a launch, a plan or a prompt.
+safe to run by hand. The plugin fails open for plans and prompts: a missing
+`kairo`, a timeout, a non-zero exit or unreadable output never blocks a plan or
+a prompt. Agent launches are the exception: without a usable `check-agent`
+verdict a governed Agent launch is denied (see below).
 
 ```bash
-kairo team check-agent --agent NAME [--cwd PATH] [--json]
+kairo team check-agent --agent NAME [--model MODEL] [--session-id ID --transcript-path PATH --tool-use-id ID] [--execution-id ID] [--cwd PATH] [--json]
+kairo team grant-agent --agent NAME --adapter PROVIDER --model MODEL --execution-id ID [--task-id ID] [--cwd PATH] [--json]
+kairo team settle-agent --execution-id ID --status completed|failed|exhausted [--reason TEXT] [--json]
 kairo team dispatch [--cwd PATH] [--json] < plan.md
 kairo team prompt-context [--cwd PATH] < '{"prompt":"...","cwd":"..."}'
 ```
 
 `check-agent` answers whether a subagent launch is allowed. Allowed: agents and
 role ids of the project role catalog (Kairo, gentle-ai and user roles, including
-the agents `kairo team roles init` registers), `kairo-*` provider wrappers,
+the agents `kairo team roles init` registers), known provider wrappers generated
+by roles sync,
 plugin agents written `namespace:name`, and Claude Code's `claude-code-guide`
 and `statusline-setup`. Anything else, including the default general-purpose
 agent, is denied with a reason that lists the Kairo agents per role, because
 generic agents inherit the orchestrator's model and skip routing. `--json`
 prints `{"allowed":true}` or `{"allowed":false,"reason":"..."}`; the exit code is
-always 0. The plugin denies the launch (including `[no-redirect]` launches) only
-on `allowed: false`. Set the plugin option `enforceAgents` to `false` to turn
+always 0. The plugin denies the launch only
+on `allowed: false`. `--execution-id` names the launch about to start; it changes
+the answer only while the project's launch authority is active (see "Launch
+authority on the launch path"): a native launch is then allowed with
+`"authority":{"state":"required","executionId":ID}`. `grant-agent` takes that
+launch's grant (`{"allowed":true,"authority":{"state":"granted","grantId":...,
+"executionId":ID}}`, `{"allowed":true,"authority":{"state":"not_required","reason":
+"provider_bridge"|"authority_not_activated"}}`, or `{"allowed":false,"code":
+"launch_authority_refused","reason":"..."}` with nothing issued or reserved), and
+`settle-agent` settles it (`{"settled":true}`, also for a repeated settle, which
+writes nothing; `{"settled":false,"reason":"no_grant"}` when no grant was consumed
+under the id). Both always exit 0. Set the plugin option `enforceAgents` to `false` to turn
 enforcement off. gentle-ai review and judge actors are never checked.
+
+`check-agent` also applies the billing policy to the model the launch would
+run, resolved with Claude Code's own precedence: `--model` (the Agent call's
+explicit model), else the `model:` of the agent definition (project
+`.claude/agents` before the user's, by file name or frontmatter `name`), else
+`CLAUDE_CODE_SUBAGENT_MODEL`, else the parent conversation model. `inherit` as
+the explicit or definition model means the parent model. With
+`CLAUDE_CODE_SUBAGENT_MODEL_FORCE` set, the explicit model is ignored by Claude
+Code (it is still checked, and a blocked one is still denied) and the
+definition model applies only when `CLAUDE_CODE_SUBAGENT_MODEL` is not set.
+Each model passes the alias remaps above; a codex-backed definition's
+`codex exec -m MODEL` is validated against the Codex account catalog.
+
+The parent conversation model is read from the exact parent message of the
+Agent call, never from the settings `model` or `ANTHROPIC_MODEL` (a `/model`
+switch changes the session, not those values): `--session-id` (the Claude
+session id), `--transcript-path` (its session transcript, which must be a
+regular file inside the Claude projects directory, `CLAUDE_CONFIG_DIR` or
+`~/.claude`, then `projects`, after resolving links) and `--tool-use-id` (the
+Agent call's tool_use id). The last 8 MiB of the transcript are read; the
+assistant record whose content holds a `tool_use` block with exactly that id
+is the parent, whichever message is the latest. Its `message.model` is the
+served model and its `requestedModel` the requested one; when they differ (a
+temporary fallback) both are checked. An inherited launch is blocked when any
+of the three flags is missing (`inherited_parent_unspecified`), the transcript
+is missing or unreadable (`parent_transcript_unreadable`), lies outside the
+projects directory or is not a regular file
+(`parent_transcript_outside_projects`), has records of an unknown shape, for
+example after a Claude Code update (`parent_transcript_format_unknown`), ends
+in a torn line without the parent (`parent_transcript_partial`), has no parent
+record (`parent_message_absent`), holds a parent of another session
+(`parent_session_mismatch`) or contradictory parent records
+(`parent_transcript_contradictory`), and when the parent model is blocked or
+unknown. A blocked or unresolvable model answers
+`{"allowed":false,"code":"billing_blocked","reason":"Kairo billing denied this launch: ... (requested: R; resolved: V; served: S[; parent message ID, transcript version N])","billing":{...},"model":{"requested","resolved","served","effective","source"[,"parent"]}}`:
+`requested` is what the launch asked for (none when it names no model),
+`resolved` the model Claude Code's precedence settles on, and `served` the
+model that served the parent message (not known before launch otherwise);
+`parent` records the parent message id, its session and the transcript
+`version`. An allowed launch still prints `{"allowed":true}`. Claude Code's
+PostModelSwitch hook is not used as evidence: Kairo has no store of model
+switches keyed by the Claude session id, so the transcript is the only source
+and every doubt blocks.
+A name that is denied keeps its own reason and carries any billing block under
+`billing`. The plugin runs this check for every Agent launch, including
+gentle-ai actors (`review-*`, `jd-*`), Claude Code's helper agents
+(`claude-code-guide`, `statusline-setup`), a launch without `subagent_type` and
+launches made with `enforceAgents` set to `false`. It passes the explicit model
+with `--model`, the session id, its transcript path and the Agent call's
+tool_use id (from the event, else the engine session), and denies on a billing
+block. It never retries without a flag and never swaps the model for
+another one. A gentle-ai actor keeps its pass-through otherwise: no rewrite, no
+route read, no ledger row, and its name is never denied. With `enforceAgents`
+off, a name denial is not applied but a billing block is. A helper agent with
+no explicit or definition model runs its own built-in model and is not
+blocked. A `model:` field whose value sits on the next line or in a block
+scalar (`|`, `>`) is read; an empty field, YAML null, a flow collection or a
+value that is not one model id is `unknown` and blocked, never treated as
+inherited.
+
+When `check-agent` gives no usable verdict, every governed Agent launch is
+denied, with or without a model, gentle-ai actors and helper agents included:
+a timeout (no answer within 2 seconds), `kairo` that cannot be started (not on
+PATH, exit 127), a non-zero exit, an older core that rejects an option the
+plugin passes (for example `Unknown option "--session-id"`), output that is not
+a JSON object with a boolean `allowed`, or a transport error. The deny message
+is an availability block, worded apart from a billing block: it starts with
+`Kairo is unavailable, so this Agent launch was blocked (not a billing
+decision): kairo team check-agent ...`, names the cause and ends with the fix,
+for example `Fix: make sure the kairo CLI is installed and on PATH for Claude
+Code (kairo --version), then retry.` or `Fix: update the Kairo core to the
+version that ships this plugin (kairo upgrade), then retry.`. A billing block
+keeps its own text, `Kairo billing denied this launch: ...`, with the
+requested, resolved and served models. The session's own model and `/model`
+are never decided; only Agent tool launches are.
+
+A synthetic or alias `kairo-*` role name is not a native agent registration.
+Unless it is a catalog-registered agent, a known provider wrapper, a plugin
+agent, or present in the user's or project's `.claude/agents`, `check-agent`
+returns `allowed: false`. The reason names the role, states that no native
+agent is registered for it, and points to an existing role agent or
+`kairo team roles sync`. No agent files are generated by this check. The router
+table checks the native target with the same command and shows `unlaunchable`
+with that reason instead of `routed` when denied. Routing a Deliverer role does
+not authorize push or publish; existing delivery permissions still apply.
 
 `dispatch` runs after a plan is approved (ExitPlanMode). It reads the approved
 plan from stdin, saves it as `last-plan.md` in the project's Kairo state folder
@@ -713,6 +2758,308 @@ at most five blast-radius symbols whose file still exists and is not under
 1500 characters. It prints nothing when no symbol is relevant or `codegraph` is
 missing. Set the plugin option `showCodeGraph` to `false` to turn it off.
 
+### Claude write containment (srt)
+
+A strict delegated write run of Claude (`requireVerifiedWriteContainment`: Builder,
+Debugger (fix), Test Runner probes and every kernel spawn) is admitted only when
+the whole Claude Code process can run under Anthropic's sandbox runtime. The
+launch is `<node> <srt script> --settings <file> -- <claude> --restricted --strict-mcp-config
+--tools <role tools> [--allowedTools Bash] --permission-mode acceptEdits
+--permission-prompts none -- <task>`, where `<claude>` is the pinned absolute path;
+it is never `--bare` (that skips the keychain, so a subscription login stops
+working), never `--permission-mode auto` and never a force/yolo bypass. The `--`
+before the task keeps a task text that starts with `--` from being read as a flag;
+its live behavior with claude is verified only by the future authorized canary, and
+a failure would be visible (the run errors), never unsafe. The child environment is
+still the `buildProviderEnv` allowlist (no API key, no ambient token); `srt` is
+started by the same launch boundary.
+
+- Requirements: macOS, `srt` (`@anthropic-ai/sandbox-runtime`) and `claude`, both
+  installed outside every path the sandbox may write, Claude Code 2.1.259 or later,
+  an existing `~/.claude`. `claude` comes from an absolute `PATH` entry (relative
+  and empty entries are ignored). `srt` comes first from the Kairo-owned pinned
+  install `<kairo home>/.harness/tools/sandbox-runtime/<version>/` (an isolated
+  `npm install --prefix ... --ignore-scripts`; the code pins `{version, integrity}`
+  and checks it against `install-manifest.json`, the lockfile, the installed
+  package and `srt --version`; an install that does not match is refused with no
+  PATH fallback) and, only when that directory does not exist, from an absolute
+  `PATH` entry. Anything missing is refused as `isolation_unavailable` and nothing
+  is spawned unsandboxed. Kairo's runtime code never installs `srt`; the pinned
+  install is a separate, owner-authorized step (see
+  `docs/delegated-execution-containment.md`, "Pinned `srt` install").
+- Pinned binaries: `srt` (its script) and `claude` are resolved once, by realpath, bound
+  in the launch digest, and the launch runs exactly those paths (no new `PATH` lookup,
+  and the canary's `claude --version` uses the pinned path too).
+- Trusted executable paths: `node`, `srt` and `claude` each must pass one rule set at the
+  canary and again at launch: every component from `/` to the file (and every symlink on the
+  way) is owned by the current user or root, not world-writable (a sticky `1777` ancestor
+  such as `/tmp` is refused too), not group-writable except root's own group on a root-owned
+  component (macOS `staff` and `admin` include other local users), and the file is a regular,
+  executable, non-setuid, non-setgid file. A failure is `isolation_unavailable` naming the
+  component, mode, owner and group. The result is the in-memory additive record field
+  `pathTrust` (schema stays 2). Credentials, the global install and the sandbox policy are
+  untouched (`docs/delegated-execution-containment.md`, "Trusted executable paths").
+- Absolute `node`: `srt` is a node script and is never run through its
+  `#!/usr/bin/env node` shebang. The launch runs the running executable
+  (`process.execPath`, realpath; no `PATH` lookup, nothing downloaded) on the pinned `srt`
+  script, for the canary and the real launch. It must be an executable outside every
+  writable grant with a trusted path (the rule set above); its `--version` stdout must be exactly one line `vX.Y.Z`
+  (one trailing newline allowed) at `v22.12.0` or later (the `engines.node` of the pinned
+  `srt`); and when it is the default `process.execPath`, `process.release.name` must be
+  `node` and `--version` must equal `process.version` (a Bun or Electron host is refused).
+  Its sha256 is computed from the bytes at the canary and again at every launch (no stat-keyed
+  cache); the launch is refused on a mismatch. The hash-then-exec-by-path window is a residual
+  shared with the `srt` and `claude` pins (no fd-based exec on macOS). Realpath, version and
+  sha256 are in the receipt record (`nodePath`, `nodeVersion`, `nodeSha256`) and in the launch
+  digest; a node replaced after the canary is refused at launch. Any failure is
+  `isolation_unavailable` (see `docs/delegated-execution-containment.md`, "Pinned absolute
+  `node`").
+- Workspace root guard: a root that is, contains or lies inside `/`, `/private`,
+  `/private/tmp`, `/tmp`, `/var`, `/Volumes`, `/Users`, the home directory, an
+  ancestor of any grant or `~/.claude` is refused.
+- Strict gate order: a strict request combined with `read-only` or any bypass
+  (`force`, `yolo`, `all`, `dangerously-*`) is refused before any preflight, so no
+  canary, auth status or read-only canary runs for it.
+- Fresh per launch: a no-model canary runs `<node> <srt script> --settings <file> -- <node> -e <probe>`
+  and requires the in-workspace write to succeed and the home, TMPDIR, parent
+  directory and `~/.claude/settings*.json` writes to be denied, with no leaked
+  file and an echo control. A write counts as denied only with `EPERM` or `EROFS`
+  (deliberately fail-closed: `EACCES`, `ENOENT` and any other code fail the canary;
+  if live srt reports another denial code the live canary will show it and the rule
+  is revisited with the owner). When TMPDIR or the parent directory lies under
+  `/private/tmp` (a documented grant) it is recorded as `granted`, not probed. A
+  canary file left by a crashed canary (older than 10 minutes) is swept from the
+  workspace at the next canary start. The evidence is a single-use,
+  workspace-bound, in-memory receipt bound to the launch argv (everything except the
+  task text) and good for 60 s at launch; it is never persisted and a JSON copy
+  cannot admit.
+- The per-run settings file is written with mode 0600 outside the workspace and
+  removed after the run, or at once if the spawn fails. Writes are allowed only for
+  the canonical workspace, `~/.claude`, `~/.claude.json` and `/private/tmp`; config
+  and hook files (for example `~/.claude/settings*.json`, `hooks`, `agents`,
+  `commands`, `skills`) are denied; the network allows only `api.anthropic.com`,
+  `claude.ai` and `platform.claude.com`. Builder gets Read, Grep, Glob, Edit and
+  Write; Debugger and Test Runner also get Bash, which is safe only because `srt`
+  confines it. The role comes from the run (`startRun` role); kernel spawns pass the
+  WorkRequest role, and a launch without a role gets the Builder set (no Bash).
+- Weaker than Codex: `~/.claude`, `~/.claude.json` and `/private/tmp` stay
+  writable because Claude Code needs them (unlisted `~/.claude/*` paths and
+  `~/.claude.json` can persist into later sessions), reads are unrestricted and the
+  network allowlist is not probed.
+- Not proven by this canary (it needs a model call, a separate authorized step):
+  a full session under the profile, the keychain/OAuth refresh under Seatbelt and
+  `--restricted` in practice.
+
+## Provider environment policy
+
+`src/global/runtime/provider-env.js` is the single place that decides which
+environment variables a provider CLI starts with. It never changes `process.env`
+or your credentials; it builds a new object per launch. Four concerns stay
+separate: building the allowed environment (`buildProviderEnv`), validating the
+authentication policy (`assertProviderEnv`), running the process
+(`createProviderSpawn` / `spawnProvider`, the launch boundary) and recording the
+result safely (`describeProviderEnv`: variable names only, never values).
+
+### What is enforced
+
+- The policy is applied at the exact point where each process is created, not only
+  by its callers: `team exec` (`superviseChild`), the run supervisor, review agents
+  (`runBoundedProcess`), quick-ask, aptitude probes, usage, quota and model
+  discovery probes, sandboxes, provider connections, `kairo continue`, the setup
+  router install and every execution adapter. A caller or adapter that hands over a
+  raw environment still goes through the allowlist and the assertion.
+- Strict allowlist per provider (`claude`, `codex`, `opencode`, `pi`, `cursor`,
+  `gemini`, `generic`) and kind (`exec`, `review`, `usage`, `models`,
+  `auth-status`, `login-status`, `sandbox`, `probe`, `version`): `PATH`, `HOME`,
+  `USER`, `LOGNAME`, `SHELL`, locale (`LANG`, `LC_*`), `TERM`, `TMPDIR`, proxy,
+  certificate (`SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS`) and `XDG_*`
+  variables plus the provider's own config home (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`,
+  `PI_CODING_AGENT_DIR`). macOS Keychain and official login sessions keep working.
+- Strip, not refuse: a billing or API-credential variable that is merely present in
+  your shell is removed from the child and the launch continues on the
+  subscription login. There is no silent fallback to a pay-per-token API. A launch
+  is refused (names only, nothing spawned, no value ever printed) when the policy
+  cannot be met: a billing variable named in `extraEnv` or `keep`, an unknown
+  provider or kind, an adapter without a known provider id, or a Codex auth store in
+  API-key mode.
+- Everything outside the allowlist is dropped for `exec` launches, including
+  `SSH_AUTH_SOCK`, `GH_TOKEN`, `NPM_TOKEN` and similar. A launch that needs one
+  passes it explicitly with `keep` (`createProviderSpawn({ keep: [...] })`), and
+  `extraEnv` adds values after the allowlist; neither can carry a billing variable.
+  Interactive provider logins keep only the display and session variables they need
+  (`BROWSER`, `DISPLAY`, `WAYLAND_DISPLAY`, `XAUTHORITY`, `XDG_RUNTIME_DIR`,
+  `DBUS_SESSION_BUS_ADDRESS`) through that same `keep` list.
+- Denylist mode ("everything except billing variables and known secrets") exists
+  only for `generic` and needs a written reason. It is used for the user's own
+  interactive host session (`kairo continue`), `claude plugin` management during
+  setup and user-chosen benchmark commands. It strips every billing variable and
+  every secret-bearing name (see "Trust boundaries of generic commands"); a caller
+  that needs one names it in `keep`, with a reason in the code.
+- Billing credentials need consent. The provider-owned API-key variables of `pi`,
+  `gemini`, `cursor` and `opencode` are never passed because they exist in the
+  environment: a key found in `process.env` is not consent. They pass only with an
+  explicit authorization object `{ provider, kind, authorizedBy, reason }` given by
+  the caller, scoped to exactly that provider and kind (an authorization for `pi` /
+  `exec` admits neither `gemini` nor `pi` / `review`). For `opencode` the
+  authorization must also name the `tier`, `"go"` or `"zen"`. `keep` and `extraEnv`
+  cannot carry them around the check. No call site passes an authorization today, so
+  these providers run without their API keys (opencode runs on its own login store).
+- Source-host and registry tokens (`GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN`,
+  `GITHUB_ENTERPRISE_TOKEN`, `NPM_TOKEN`, `NODE_AUTH_TOKEN`) never reach a provider
+  process, whatever `keep`, `extraEnv` or the caller environment say: `keep` naming
+  one is refused and `assertProviderEnv` refuses one in the launch environment. The
+  only door is `setupSecret: { name, operation, reason }`, for an explicit, bounded
+  private-setup operation. It is accepted only for provider `generic`, kind `probe`,
+  in denylist mode, for the operation `private-marketplace-clone` and only for
+  `GH_TOKEN` (the allow table `SETUP_SECRET_OPERATIONS` in `provider-env.js`);
+  anything else throws and nothing is launched. The safe record names only the
+  variable and the operation. Today no call site passes one: the setup router
+  install (`team/setup-bootstrap.js`) has no private-token flow and keeps `GH_TOKEN`
+  stripped. The single place to enable it is its `createProviderSpawnSync` call.
+
+### Authentication contract per provider
+
+| Provider | Authentication | Variables that survive besides the baseline |
+| --- | --- | --- |
+| `claude` | subscription login only | `CLAUDE_CONFIG_DIR`; `CLAUDE_CODE_OAUTH_TOKEN` (the subscription token of `claude setup-token`, a secret) for `exec`, `auth-status`, `usage` and `probe` only. No `ANTHROPIC_*`, `CLAUDE_CODE_USE_*` or cloud-routing variable. |
+| `codex` | ChatGPT subscription login only | `CODEX_HOME`. No `OPENAI_*`, `AZURE_OPENAI_*`, `CODEX_API_*` or access-token variable. |
+| `cursor` | its own login session (config home through `HOME` / `XDG_*`, macOS Keychain). `CURSOR_API_KEY` / `CURSOR_API_ENDPOINT` are disabled by default for automatic launches while their billing mode is unverified | the two variables only with an authorization for exactly `cursor` and the kind (`exec`, `models`, `usage`, `auth-status`, `probe`). `login-status`, `version` and `sandbox` never carry them. |
+| `opencode` | its own login store (`auth.json` under `HOME` / `XDG_DATA_HOME`, never blocked). `OPENCODE_API_KEY` is disabled by default: one variable keys both the OpenCode Go plan and OpenCode Zen (pay as you go) and the key cannot tell which tier serves a request | the key only with an authorization for exactly `opencode`, the kind (`exec`, `models`, `usage`, `auth-status`, `probe`) and a `tier` (`go` or `zen`, never inferred). A `zen` key reports modality `api-key-authorized` (metered); a `go` key reports `none-verified` because nothing proves a given key is a Go key, so unattended metered consumption stays blocked. The record adds `tier`, `tierVerified: false` and `consumption` (`metered` or `unverified`). |
+| `pi` | provider API keys, pay-per-token by nature (flagged `payPerTokenByNature`). No subscription or OAuth login path is verified in this repository | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `GOOGLE_API_KEY`, `GEMINI_API_KEY` only with an authorization for exactly `pi` and `exec` or `review`; `PI_CODING_AGENT_DIR` always. |
+| `gemini` | provider API keys, pay-per-token by nature. No subscription or OAuth login path is verified in this repository | `GEMINI_API_KEY`, `GOOGLE_API_KEY` only with an authorization for exactly `gemini` and `exec`; only `HOME` / `XDG_*` otherwise. |
+| `generic` | none | denylist mode only, with a written reason; every billing variable is removed. |
+
+`CLAUDE_CODE_OAUTH_TOKEN` is subscription authentication, not billing, but it is
+a secret: it is kept only for the Claude kinds that talk to the subscription
+(`exec`, `auth-status`, `usage`, `probe`; not `version`, `models`, `login-status` or
+`sandbox`), and dropped for every other provider, every generic command and every
+log. A `keep` entry naming it is refused for any provider except `claude` and the
+generic host session of `kairo continue` (host `claude` only). The per-kind choice is
+inferred from the call sites; no real Claude run proved it.
+
+Each launch record (`describeProviderEnv`) carries an authentication `modality`
+next to the variable names: `subscription` (the only credential route left is the
+provider's login; it does not say the session is valid), `api-key-authorized` (an
+authorized billing key is present; the record adds `authorization` with provider,
+kind, `authorizedBy` and the variable names, never the reason or a value) or
+`none-verified` (no verified subscription route: `pi`, `gemini`, `opencode`,
+`generic`, and an authorized opencode `go` key). Unverified never counts as verified. A future explicit setting plugs in
+at a call site by passing the authorization object to `createProviderSpawn`,
+`spawnProvider`, `buildProviderEnv` or `assertProviderEnv`; no user-facing setting
+exists yet.
+
+### Trust boundaries of generic commands
+
+Provider `generic` (denylist mode) runs commands whose environment cannot be
+enumerated. Each caller, what it can run and what it receives (default: every
+billing variable and every secret-bearing name is stripped: the known names such as
+`CLAUDE_CODE_OAUTH_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN`, `NPM_TOKEN`, `AWS_*`,
+`AZURE_*`, `GOOGLE_APPLICATION_CREDENTIALS`, `SSH_AUTH_SOCK`, `SSH_AGENT_PID`, and any
+name ending in `TOKEN`, `SECRET`, `PASSWORD`, `API_KEY`, `PRIVATE_KEY`, `ACCESS_KEY`
+or `CREDENTIALS`):
+
+| Caller | Commands it can run | Secrets kept (explicit `keep`) and why |
+| --- | --- | --- |
+| `kairo continue` (`session/continue.js`) | the user's own host session: `claude`, `codex` | `SSH_AUTH_SOCK`, `SSH_AGENT_PID` (the session runs git over ssh for the user); `CLAUDE_CODE_OAUTH_TOKEN` only when the host is `claude`. `GH_TOKEN` and `GITHUB_TOKEN` are not kept. |
+| setup router install (`team/setup-bootstrap.js`) | `claude plugin marketplace add`, `claude plugin install` | `SSH_AUTH_SOCK`, `SSH_AGENT_PID` (the plugin repository is cloned over git/ssh). Never the token: plugin management is not a model run. `GH_TOKEN` stays stripped; a private marketplace would need an explicit `setupSecret` for `private-marketplace-clone` here and none exists today. |
+| KairoBench (`intelligence/kairobench-runner.js`) | verification commands chosen by a benchmark task | none: a task-chosen command is untrusted input. |
+| `cli-probe.js` (not a provider binary) | `sysctl`, `git`, `graphify`, `hermes`, `gentle-ai`, `which` | none: probes only read versions and status. |
+
+Behavior change to know: a generic command no longer inherits `GH_TOKEN`,
+`GITHUB_TOKEN`, `NPM_TOKEN`, `AWS_*`, the ssh agent or the Claude subscription token
+unless the table above keeps it. `keep` can no longer name `GH_TOKEN`, `GITHUB_TOKEN`,
+`NPM_TOKEN` and the other source-host or registry tokens: a private plugin marketplace
+that authenticates through `GH_TOKEN` needs an explicit `setupSecret` (see "What is
+enforced"), not a `keep` entry.
+
+### Router plugin test (`npm run test:router-plugin`)
+
+The script runs `scripts/run-router-plugin-test.mjs`, which launches
+`claude plugin test integrations/claude-code/kairo-router` through
+`createProviderSpawn` (provider `claude`, kind `version`, the least privileged
+kind). The child no longer receives the caller's whole environment: only the
+baseline variables and `CLAUDE_CONFIG_DIR`, with no API key, no token and no
+subscription token. The exit code and the output of `claude plugin test` pass
+through unchanged; `--print-env` also prints the safe record (names only) to
+stderr. `test/provider-env-router-plugin.test.js` checks it with a fake `claude`.
+On 2026-11-26, one real run in an isolated scratch home with the version-kind
+environment needed no login and no network, and passed only allowlisted variable
+names. On `feat/governed-first-run`, that run found that `register.ts` does not load
+under the mod compiler (`$.session` used as a value). After the fix (the session id
+and transcript are read as `$.session.id()` and `$.session.info()` at the call site),
+a second run on 2026-11-26 loaded the plugin: 613 tests, 609 pass, 4 fail. None of
+the four failures involves the session read; each is named with its cause in
+`odd/tasks/governed-first-run.md`, L10.
+
+### Pi minion template (portable policy)
+
+`global-template/components/orchestrator/extensions/pi/kairo-minion.js` launches the
+`pi` minion child. Kairo copies only that file to `~/.harness` (the component lists
+it alone in `assetFiles`), so it cannot import `src/`. Its policy is a block
+generated from `provider-env.js` (`portableProviderEnvPolicy("pi", "exec")`) between
+the `BEGIN GENERATED provider-env portable policy` and `END GENERATED ...` markers:
+the allowed names (baseline plus `PI_CODING_AGENT_DIR`), the billing names and
+families, and the secret names and families. `spawnMinionProcess` builds the child
+environment through it and asserts it right before the process is created. A
+billing or secret name that survives (for example through a tampered builder) throws
+a names-only error and nothing is spawned; that error is not retried. The child
+receives the allowlisted variables plus `KAIRO_MINION_BRIEF` (set explicitly); it
+does not receive `KAIRO_ORCH_*`, because the child only runs the path and budget
+guards. The template passes no authorization object, so Pi's pay-per-token keys are
+never admitted. `CLAUDE_CODE_OAUTH_TOKEN`, `GH_TOKEN`, `NPM_TOKEN`, `AWS_*`, other
+providers' keys and any unknown inherited variable never reach the child.
+
+Refresh the generated block after changing `provider-env.js`:
+
+```bash
+node scripts/gen-pi-portable-env.mjs          # rewrite the block
+node scripts/gen-pi-portable-env.mjs --check  # exit 1 when it drifted
+```
+
+`test/provider-env-adoption-template.test.js` regenerates the block and fails when
+the committed one differs, and checks that the template imports only `node:`
+builtins. The inventory marks the entry `adoption: "portable-generated"` and
+requires the markers, no `src/` import and no drift.
+
+Limits of control when Pi is launched manually, outside Kairo:
+
+- Protection starts at the minion spawn boundary only. Kairo does not own the
+  manually launched parent Pi process, so it cannot filter that process's
+  environment, and it cannot control what the parent forwards to its own tools.
+- Pi's own config files and any key the user stores in Pi's settings are outside
+  Kairo's control: the child reads them from `PI_CODING_AGENT_DIR` or `HOME`.
+- When Kairo starts the parent Pi, the parent environment is already filtered by the
+  Pi adapter; the template filters again at the minion spawn. When Pi starts the
+  template by hand, the raw environment is filtered at that spawn.
+
+### Limits and guarantees
+
+- The policy does not verify a login: an `unverified` session (for example a Codex
+  login that lives only in the OS keychain) is never treated as `verified`, the
+  trace keeps that state, and it never approves a gate that needs confirmed access.
+- Windows: the baseline does not include `SystemRoot`, `USERPROFILE` or `APPDATA`.
+  The policy was written and tested for macOS and Linux; a Windows launch that
+  needs them must pass them with `keep` until the baseline is extended.
+- `spawnDetachedSupervisor` hands the full process environment to Kairo's own
+  worker process, which is not a provider; the worker's provider launch is rebuilt
+  through the policy at the spawn.
+- Evidence is fixture-based: fake binaries dump the environment they receive. No
+  real provider was run, and the macOS Keychain path was validated only with a fake
+  status command.
+- `provider-env-manifest.js` lists every file that starts a child process, in
+  `src/`, `integrations/`, `scripts/`, `bin/`, `packages/`, `global-template/` and
+  `repo-template/` (shell scripts included). Each entry has a category:
+  provider-real, internal, external-tool or indirect-unknown (the last records how
+  far the environment reaches). The inventory test fails when a spawn site is
+  missing or has no category, when a provider-real entry is neither adopted, an
+  exception with its contract, nor pending with an owner (no pending entry is allowed
+  now), when an indirect-unknown entry has no
+  `envReach`, and when an adopted entry does not import `provider-env.js` itself
+  (or name the adopted boundary file that does, or carry the generated portable
+  block of a shipped template). Its scanner also detects execa,
+  shelljs, `promisify(exec)`, `process.binding`, `Bun.$`, shell template tags and
+  shell wrappers that invoke provider binaries.
+
 ## Claude Code launch router plugin
 
 From this repository, install explicitly:
@@ -730,13 +3077,32 @@ Only the Claude Code host is covered here; the routing core remains host-agnosti
 At each Agent launch, `kairo-router` reads the route in the session's working
 directory with a two-second process timeout. A ROUTED result selects the
 user-mapped provider-specific `subagent_type`, or `kairo-PROVIDER` when no mapping
-exists. Built-in wrappers receive `kairo-model: ROUTED_MODEL` as the first prompt
-line. Only Claude routes set the Claude subagent's `model`; non-Claude model IDs
+exists. Built-in wrappers receive the governed identity of the launch as metadata
+lines before the task: `kairo-model: ROUTED_MODEL` first, then `kairo-provider:`, the
+route's `kairo-effort:` (only a valid effort token, only when the route names one),
+`kairo-role:` (task-marked redirects) and `Kairo-Execution-Id:`. The execution id only
+links the ledger rows of the launch: it is a label, never an authorization, so
+removing, altering, duplicating or forging it changes nothing. The effort is bound to
+the decision that authorizes the attempt: for a role launch (`--role` or the
+`kairo-role:` line) the live route, and for a negotiated launch the admitted
+directive. `kairo team exec` runs the attempt at the effort that decision names for
+its exact provider and model (supplied when the launch names none, checked against
+the efforts the model declares) and refuses a different one with `effort_not_routed`
+before anything is spawned. The binding is re-derived on every attempt from that
+attempt's own decision: a replacement or provider change runs at the effort of its
+own route (none when it names none) and never inherits the failed attempt's. A
+direct `kairo team exec` with no role and no directive keeps its explicit `--effort`;
+a role launch that wants another effort than its route runs without `--role`. Only
+Claude routes set the Claude subagent's `model`; non-Claude model IDs
 are never placed in that field. Built-in wrapper launches and outcomes are
 accounted against the original catalog agent, preserving role distribution and
 the existing one-time quota handover.
-A bracketed marker containing `no-redirect` (for example `[no-redirect]`) skips
-routing entirely. STALE inputs, unknown agents, timeouts, and errors leave the
+No prompt or Agent text skips routing, including a bracketed `no-redirect`;
+only the exact gentle-ai actor names are excluded. After a provider is
+exhausted, a re-delegation is routed again. Selection excludes the exhausted
+provider, but this is not a guarantee: when no alternative exists
+(WAIT_FOR_PROJECT_TEAM) or selection fails, the launch stays unchanged and may
+reach that provider. STALE inputs, unknown agents, timeouts, and errors leave the
 launch unchanged, with at most one warning toast per session. The only denial is
 agent enforcement (see Claude Code hooks above); routing itself never denies.
 After a successful rewrite or confirmed original agent, the plugin starts
@@ -776,6 +3142,17 @@ model as `provider/model`), `cursor` (`.cursor/agents/<id>.md`) and `gemini`
 (`.gemini/agents/<id>.md`). `kimi` (no model field) and `pi` (owned by gentle-pi)
 report `unsupported`. Without `--host`, only detected hosts are used; `all`
 covers every host. Nothing is written without `--yes`.
+
+Each generated agent is named from its role id in lowercase kebab case with no prefix, for example `explorer`
+for the Explorer role. With `--yes`, sync also registers the name of every file it wrote, and of every unchanged
+file that carries its own Kairo marker, as an `agents` entry of the role in `.kairo/roles.json` (the entries
+`roles init` writes; existing entries are kept and a second run changes nothing). Only then does `kairo team
+route --agent NAME` resolve that name, and launch governance, task authorship and the reviewer snapshot treat it
+as that role. A same-named file sync did not generate (no marker, or a marker for another role) is kept as is,
+is reported as `skip-foreign` with a `foreign file` reason, and is not registered, so the name stays unknown. If
+another role already claims the name, sync reports `name-conflict` for the role, names the current owner, and
+writes no file for it. If `.kairo/roles.json` is invalid, sync does not rewrite it and reports why the names
+could not be registered. `roles retire --yes` removes the registrations of the files it removes.
 
 The gentle-ai actors `review-risk`, `review-resilience`, `review-readability`,
 `review-reliability`, `review-refuter`, `jd-judge-a`, `jd-judge-b` and
@@ -940,6 +3317,19 @@ kairo intelligence models
 kairo intelligence context --json
 kairo intelligence route --task "explain architecture"
 kairo intelligence ask --prompt "Summarize project risks" --json
+kairo intelligence aptitude-plan [--json] [--roles A,B] [--providers a,b] [--absolute-timeout-ms N] [--max-output-bytes N] [--authorization request|request-stage-2 [--snapshot DIGEST]]   # dry run, never invokes a model; adaptive qualification planner: reuses own evidence (QUALIFIED/NOT_QUALIFIED/PENDING_QUALIFICATION), prints criteria, fingerprint and limits; planning is not authorization; --providers is an experiment scope for this one plan (never persisted, never names a model, no stage 2 planned); --absolute-timeout-ms and --max-output-bytes (strict positive integers) bind the owner-approved grant limits into the plan: they set limits.absoluteTimeoutMs/maxOutputBytes values, enter the plan fingerprint and the --authorization request binding (grantLimits), and aptitude-run (which takes the same flags, so the fresh plan is recomputed identically, like --providers) refuses before any call a grant whose absoluteTimeoutMs, maxOutputBytes or maxCalls differs from them or is missing; without the flags the values stay null, the fingerprint is unchanged and grants keep their previous checks; the byte bound covers the captured transcript, or for Builder and Test Runner the captured provider events, and is not a cap on what the provider generates; the default plan skips roles whose catalog is `available` (Researcher: plan it with --roles Researcher; Change Verifier has no role-specific probe and --roles reports nothing to plan); request-stage-2 continues from the stage-1 snapshot (--snapshot, from the stage-1 run report) and refuses after a material change
+# aptitude evidence identity: every new row stores requestedModelId, servedModelId (null unless the provider CLI itself confirmed it; never copied from the requested id), identitySource, identityConfidence, provider, adapterVersion, probeId and probeVersion; historical rows are never backfilled; a pass whose served model is unconfirmed or differs from the requested one is PENDING_QUALIFICATION (identity_unconfirmed / identity_mismatch), never QUALIFIED; a new row also records `identityCondition` (the adapter's declared served-identity `source` and `version`, plus the probe contract digest in force) so a later plan can tell whether another probe could bring new identity information
+# aptitude attempt-aware planning (T46): the plan keeps capability uncertainty, identity uncertainty, acquired evidence and expected new information apart (`information` per candidate). A pass with an unconfirmed served model keeps its state but is pending identity reconciliation (`identityReconciliation`): the same probe is not planned again for that model (excluded `identity_reconciliation_pending`, scoring terms untouched, no penalty and no model-name rule) while the adapter's declared capability (`servedIdentity` in the provider policy: `source` and `version`), the adapter version and the probe contract digest equal those recorded on the row; a changed declaration, adapter version or contract re-opens it. An adapter whose policy declares no source (`source: null`) can never confirm a pass, so no model of it can reach QUALIFIED: the plan reports a derived, never persisted blocker `{ scope: "adapter", adapterId, code: "identity_mechanism_unavailable", affectedCandidates, resolution }`, excludes its open candidates (`adapter_identity_blocked`), does not promote other candidates of it to use the budget, leaves other adapters and historical QUALIFIED rows untouched, folds the declarations and blockers into the fingerprint, prints the blocker and the request to resolve it before planning more probes, and makes `--authorization request` and `aptitude-run` refuse when nothing else is planned
+kairo intelligence aptitude-plan --offline [--json] [--roles A,B] [--providers a,b]   # plans from the routing inputs already persisted for the repository (a copied routing-input-cache.json, read through the same cache reader as team route, older copies accepted and reported as stale): no network, no provider call, no refresh, no write; adds `offline` (source, cachePath, generatedAt, ageMs, cacheState, refreshed false, network "none", providerCalls "none"; an observation, never current availability) and `coverage` (providers claude and codex with their cached candidates, eligibility, served-identity source and blocker; the nine official seats; the on-demand roles Execution Coordinator, Frontier Authority, Delivery Coordinator, Researcher and Change Verifier; the advisory Master per host, aptitude not measured; per role the risk class from its permission and cell and the evidence it requires by risk, `evidencePolicy.final: false` until the evidence policy is decided); refused with --authorization and on aptitude-run; neither block enters the fingerprint; exit 1 with no write when no usable cache exists
+kairo intelligence aptitude-run --authorization '<JSON>' [--roles A,B] [--read-only-roles] [--providers a,b] [--absolute-timeout-ms N] [--max-output-bytes N]   # checks every grant (identity and billing through the strict subscription bridge) before any discovery, recomputes the plan (exact binding and call cap), refuses a plan whose blocker leaves zero calls, runs each planned call through the production invoke bridge (a real provider call on the subscription) and persists the evidence; stage 2 needs the stage-1 snapshot binding
+kairo aa-key status [--json]               # Artificial Analysis key: source and whether set; never the key
+printf '%s\n' "$KEY" | kairo aa-key set   # add or replace; reads stdin or a hidden prompt, never an argument
+kairo aa-key check [--json]                # the only command that calls the network; explains each failure
+kairo aa-key remove                        # delete the stored key file
+kairo openrouter-key status [--json]        # key presence and cache-only snapshot health; never the key
+printf '%s\n' "$KEY" | kairo openrouter-key set # stdin or hidden prompt; never an argument
+kairo openrouter-key check [--json]         # one GET /api/v1/benchmarks?max_results=1
+kairo openrouter-key remove                 # safely delete the stored benchmark key
 # Cloud (OpenRouter/free) only after explicit consent + confirm:
 # OPENROUTER_API_KEY=... kairo intelligence ask --prompt "..." --cloud-consent --yes
 kairo update   # update the Kairo CLI from npm (--yes applies)
@@ -954,6 +3344,7 @@ kairo components adopt sdd-core [--agents <list>] [--dry-run|--yes]
 kairo components diff sdd-core [--agents <list>] [--json]
 kairo components verify sdd-core [--json]
 kairo components rollback sdd-core --receipt <id> [--dry-run|--yes]
+kairo components retire sdd-core (--dry-run|--yes) [--json]   # stop managing sdd-core in an existing install
 kairo backups
 kairo history
 kairo history --command sync --action repaired
@@ -965,6 +3356,29 @@ kairo rollback --to <snapshot> [--apply]
 kairo uninstall
 kairo install --scope=workspace   # opt-in / legacy
 ```
+
+`components retire` takes only `--dry-run`, `--yes` and `--json` (plus `--cwd`). Any other option (for example `--agents`, `--adapters`, `--components`, `--receipt`) is refused with an error naming it, and nothing is changed. With `--dry-run` and `--yes` together, `--dry-run` wins.
+
+`kairo aa-key check` and the model reader use only the documented free endpoint,
+`https://artificialanalysis.ai/api/v2/language/models/free`. The free limit is 100 requests per 24 hours. A local
+snapshot younger than 6 hours is reused without a request. After a failed request no new request is made for
+1 hour, and the cached snapshot (or `unknown` when there is none) is returned with the same error text. The free
+endpoint carries no per-benchmark scores, so those fields stay empty.
+
+`kairo openrouter-key` manages a personal benchmark-only credential at
+`~/.harness/secrets/openrouter.key`; `OPENROUTER_BENCHMARKS_API_KEY` takes precedence.
+The stored key is never used for inference. Check and refresh requests go only to
+`https://openrouter.ai/api/v1/benchmarks`, with Bearer authorization and no redirects.
+Limits: 30 requests per minute per key and 500 per day per account, shared with other
+consumers and explicit checks. Refreshes reuse a 24-hour snapshot and pause for 1 hour
+after failure. If persistence fails, fetched rows remain available and the process retains
+the freshness or failure pause, reporting `snapshot_write_failed`.
+Status never refreshes or writes: text includes snapshot state (`fresh`, `stale`, or
+`absent`), age, row count, and last failure class. JSON adds `snapshot.state`,
+`snapshot.ageMs` (nullable), `snapshot.rowCount`, and `snapshot.lastError` (nullable).
+Preview and read-only team actions read cache only, without requests or writes.
+Source: OpenRouter Benchmarks, openrouter.ai/rankings. Each row retains its upstream
+`source`. See [OpenRouter benchmark safeguards and storage](openrouter-benchmarks.md).
 
 MCP details: [docs/mcp.md](mcp.md).
 
@@ -996,16 +3410,18 @@ model (effort) · Context N% · Claude 5h N% · week N% · Codex 5h N% · week N
 - The running segment appears only while delegated work runs (the data of `kairo team running`). It shows at most two items, then `+N more`.
 - Codex quota caches are fresh for two minutes. Older data still shows its last known percentages with their age, for example `Codex 5h 65% (4m ago)` or `(3h ago)`, and triggers a background refresh that replaces it with real data on a later render. A window whose reset time already passed shows `reset` instead of its old percentage, for example `Codex 5h reset · week 72% (1h ago)`, and also triggers the refresh. `Codex quota unavailable (missing or stale)` appears only when no Codex data has ever been cached.
 - The command never probes a provider or refreshes caches, finishes well under 300 ms, and omits other facts it cannot read. Malformed input prints `Kairo` and exits 0.
+- After printing, it records the Claude `rate_limits` windows (only those with a future `resets_at`) in the usage samples with source `claude-statusline`, the original observation time, a validity limit of 30 minutes or the reset, and an unknown account. It skips an unchanged percent under 60 seconds old, never throws, and gives up after a short bounded wait, so the line is unchanged when the store is unwritable.
 - Set it in Claude Code settings: `"statusLine": {"type": "command", "command": "kairo statusline"}`.
 
 ## Continue in a fresh session
 
-`kairo continue [--feature NAME] [--host claude|codex|gentle-shell] [--print] [--cwd PATH]` restarts work from the latest checkpoint. It never closes or kills the current session.
+`kairo continue [--feature NAME] [--host claude|codex|gentle-shell] [--model MODEL] [--print] [--cwd PATH]` restarts work from the latest checkpoint. It never closes or kills the current session.
 
 - Feature document: the `odd/tasks/*.md` whose header `Branch:` matches the current git branch, else the most recently modified document with an unfinished task. `--feature NAME` overrides. No document exits 1 with one line.
 - Next task: the first unfinished line under `## Tasks` (`- [ ] ...` or a `- T...` line without done, complete or closed).
 - Checkpoint: a small Markdown file under `~/.harness/sessions/<project key>/checkpoints/<feature>.md` (feature document, next task, branch, last commit, uncommitted file count, timestamp), plus a best-effort `engram save` under topic `odd/<feature>/checkpoint`. An Engram failure or missing binary is only a warning. Uncommitted files print one warning and the command continues.
-- Launch: `claude` or `codex` starts with the resume prompt as its single positional argument, stdio inherited, in the project root, and `kairo continue` exits with the child's code. The default host is the active host, else `claude`. For `gentle-shell` (and `pi`, `opencode`) the positional prompt is unverified, so the prompt is printed with an instruction line instead.
+- Model: before the launch the session model is resolved and validated by the billing policy, then passed explicitly as `--model MODEL`. `--model MODEL` names it explicitly (for example `kairo continue --model claude-sonnet-5-5`); without it, Claude uses `ANTHROPIC_MODEL`, else the Claude settings `model` (project local, project, user), through the alias remaps of the billing policy, and Codex uses the Codex config `model`, else the account catalog default, listed in the account catalog. An unresolvable or blocked model (for example `--model fable` or an unrecognized id) prints `kairo continue: launch refused: ...`, starts nothing and exits 1; pass an included model with `--model` and run it again. Another model is never chosen in its place. `--model` without a value is refused before anything runs.
+- Launch: `claude` or `codex` starts with `--model MODEL` and the resume prompt as its positional argument, stdio inherited, in the project root, and `kairo continue` exits with the child's code. The default host is the active host, else `claude`. For `gentle-shell` (and `pi`, `opencode`) the positional prompt is unverified, so the prompt is printed with an instruction line instead.
 - `--print` prints the resume prompt and launches nothing; so does a non-TTY stdout.
 
 ## Install scopes
@@ -1080,10 +3496,75 @@ exit 1. They never launch a UI.
 
 ### `kairo` / `kairo setup`
 
-Bare `kairo` prints the retirement notice above. `kairo setup` runs the Clack wizard in a
-terminal (`--simple` selects it explicitly). It detects agents, shows a plan, and lets you choose agents/components before
-applying. Use `--dry-run` to preview without writing, or `--yes` / flags to skip prompts.
-Use `kairo install` for explicit non-interactive configure in CI and scripts.
+Bare `kairo` prints the retirement notice above. Plain `kairo setup` (no `--yes`,
+`--confirm`, `--dry-run`, `--json`, `--adapters` or `--components`) behaves by where it runs:
+
+- **On a terminal** it is a guided four-step flow: Detect (each host's executable,
+  configuration and authentication as separate facts, plus the provider list), Configure
+  (the integrations to set up, defaulting to the hosts whose executable was found; a host with
+  only a configuration directory is listed as such and never preselected, and the
+  optional Artificial Analysis key), Review and apply (the same plan as `--dry-run`, then one
+  confirmation), and Verify (the doctor result, the capabilities available now and one next
+  command). Cancelling or interrupting before the confirmation applies and stores nothing,
+  including the key. See [Getting started](getting-started.md).
+- **Off a terminal** it is a read-only preview that asks nothing and changes nothing: the
+  same Detect facts, analysts (only inside a Git repository), approved-team state, ordered steps and the next command.
+
+What setup runs on your machine depends on the path.
+
+- **Detect** (the guided Detect step, and the detection pass of the off-terminal preview and of `--dry-run`) runs, for
+  each provider whose executable was found on PATH, the version command and the sign-in status command, concurrently,
+  with the provider status timeout of 10 seconds per command (worst case about 20 seconds). For a signed-in Codex it
+  also runs `codex app-server` to read the model catalog. The off-terminal preview and `--dry-run` read provider state
+  more than once per run (the detect facts and the provider inventory), so each of these commands, including
+  `codex app-server`, can run more than once in a single setup run.
+- **Team analyst discovery** runs in the off-terminal preview and in `--dry-run` only inside a Git repository. It collects
+  provider state and runs more commands: when the executable is installed it runs the Claude CLI usage command in print
+  mode (`claude -p /usage`, 15 second timeout), `claude auth status`, `codex app-server` (2.5 second timeout),
+  `cursor-agent models`, `opencode models` and `opencode stats`, and it invokes the Pi CLI (`pi --help`, 5 second
+  timeout). It also makes network requests: the Hugging Face leaderboard dataset API, and the OpenCode Go usage API when a
+  credential is available. It reads Artificial Analysis data from the local cache only and makes no request to that
+  service; only `team analyze --yes`, `team approve --yes` and `team rebuild --yes` refresh it, under the 6 hour reuse and
+  the pause after a failed request.
+- **Local Ollama check**: every run of setup that reaches the managed configuration step (`--dry-run`, and the apply of
+  `--yes` or of the guided flow), as well as `kairo status`, `kairo doctor`, `kairo sync` and `kairo upgrade`, makes a
+  request to `http://127.0.0.1:11434/api/tags` (2 second timeout) to list local models; it can be made more than once in
+  a single run. The off-terminal preview
+  without `--dry-run` does not make it. With the default address the request stays on the machine; if the
+  `OLLAMA_HOST` environment variable points to another host, the request goes to that host.
+
+A host executable may create its own files in your home when it is invoked; Kairo does not control that. Kairo does not
+run the paid model-access check (`kairo team verify-access --refresh`) during setup.
+When no analyst can run, setup says why (model access not verified, or no usable provider) and, for unverified
+access, names `kairo team verify-access --refresh` with its potential consumption as the next step. That step makes
+one model call for every model in the Claude catalog plus a sign-in check, including models that already have a
+result, so the stated number is the catalog size, not the number of unverified models. Models with no evaluation data count as unverified like the others; `kairo team analysts` reports no usable provider only when no provider is installed, signed in and eligible. Setup never
+calls a model and never runs that step itself. The off-terminal preview and `--dry-run` take the cause from the
+analyst discovery above. The guided flow takes it from the detection facts and the cached access display. The confirmed
+`--yes` run without an analyst takes it from local state only: it runs no host command, makes no analyst discovery,
+no leaderboard or Artificial Analysis request and no model call, and reads the executables found on PATH and the cached
+access display. Use
+`--dry-run` to preview without writing Kairo's files, or `--yes` / flags to skip prompts.
+Use `--dry-run` to preview without writing, or `--yes` / flags to skip prompts.
+In the `[Y/n]` confirmations of `setup`, `sync` and `upgrade`, only `y` or `yes` (any letter case) or an empty
+line applies; `n`, `no`, any other text, the end of input and an interrupt cancel and write nothing.
+The Review step, the off-terminal preview and `--dry-run` all print the list of files and directories
+the apply would touch: **will create**, **will modify** (only Kairo's managed part), **will replace**
+(whole file, with its backup), **kept**, plus the files that are rewritten on every run and the
+steps whose files cannot be listed in advance. Long lists are summarized per directory; add
+`--verbose` (`kairo setup --dry-run --verbose`) to print every file. `--json` adds a `changes`
+object to the preview report. The confirmation names the number of files that will be replaced.
+A symbolic link under `~/.harness/components` is listed under **will not be written (conflict)**: setup
+never writes at, through or over it, even with `--yes`. Nothing is written before the confirmation.
+A component link conflict is found before the first write of the run, so nothing at all is written (not
+even the components without a link, and no history line). A step that fails after writes began (for
+example the SDD skills step) fails the whole setup on every path: non-zero exit code, a diagnostic
+naming the operation, no success message, history action `failed` and no installation recorded in
+`~/.harness/state.json`. With `--json` the failure report adds
+`ok: false`, `status: "failed"`, `failed` (operation and reason) and `exitCode: 1` next to the existing
+fields; the output also lists what was applied and not applied, the backups taken and the recovery. See [Kairo with an existing setup](existing-setups.md).
+The Clack wizard remains in `runHarnessSetup` for programmatic use; the command line never
+reaches it. Use `kairo install` for explicit non-interactive configure in CI and scripts.
 Setup writes Kairo-owned `~/.harness` state and managed adapter sections — not
 Gentle methodology files ([companion boundary](gentle-companion.md)).
 
@@ -1156,6 +3637,42 @@ kairo sync --dry-run --json
   ([companion boundary](gentle-companion.md)).
 - `--json` uses the same stable envelope as `status`, plus sync fields
   (`action`, `wrote`, planned/applied repairs when present).
+- With `sdd-core` selected, `--dry-run` lists the pending SDD operations: the counts per action (create, update,
+  conflict kept, unchanged) and, per file that is not unchanged, its home-relative path and action (`--json`: `sdd`
+  with `summary`, `files` and `conflicts`). It also names the records the applied run writes (`--json`:
+  `records`): `~/.harness/state.json`, `~/.harness/history.jsonl`, the SDD receipt and its backups, and the
+  harness backups. `--yes` reports the same shape for what it did (created, updated, kept by conflict) and
+  names the receipt it wrote. Exit codes are unchanged.
+- An existing SDD file that cannot be installed or updated because of a conflict (a file you created or edited)
+  is kept byte for byte and reported by `install`, `setup`, `sync` and `upgrade`: the warning names each
+  file, says it was kept unmodified, and names the two commands to inspect or resolve it,
+  `kairo components verify sdd-core` and `kairo components configure sdd-core --overwrite-conflicts` (which
+  replaces them after a backup). `kairo diff` lists the pending SDD operations as planned changes too.
+- A component file, a directory on its way or the components directory that is a symbolic link makes the
+  sync **fail**: the preflight finds it before the first write, so nothing is written (no component, no
+  configuration, no backup, no state), the exit code is non-zero, no success line is printed, the output names
+  the component, the link path and the manual resolution, the history records `action: failed` with the
+  operation `component files`, and `--json` adds `ok: false`, `status: "failed"`, `failed` and the backups of
+  the run under `backupsOfRun` (the envelope field `backups` stays the numeric count of snapshots). `--yes`
+  accepts permitted changes only: it never overwrites or follows a link. In an interactive run no
+  confirmation is asked when a link conflict exists, and the preflight summary printed before the apply states
+  the conflict instead of saying that nothing is planned. The residual race between the last check and the
+  rename is documented in [existing-setups.md](existing-setups.md); there is no absolute protection against
+  concurrent changes by the same user.
+- `kairo upgrade --yes` behaves the same way for a linked component (failed result, non-zero exit,
+  no `Applied upgrade` line, history `failed`); `--json` prints the failure report with `ok: false`,
+  `status: "failed"` and `failed`.
+- `kairo upgrade` prints the `npx` command that runs `setup` for the version to converge on. It uses `@latest`
+  when the registry latest is the same as or newer than the running version, and the exact running version
+  (`@<version>`) when the registry latest is older, or when it is unknown and the running version is a
+  prerelease. Setup also installs the Claude Code kit (agents and command), which upgrade and sync do not install.
+- A write that throws after the apply started (for example `EACCES` on a managed configuration file) in `setup`,
+  `upgrade --yes` or `sync --yes` is reported like any other failed step: exit code 1, the failed step with the
+  original error code and path, what was applied and what was not, the backups taken with their paths, and the
+  recovery commands. The run is recorded as `failed`, nothing is rolled back, and running the command again after
+  the cause is fixed converges. For the adapter that failed, and for the managed state file, each target file is listed as written (the file holds the
+  planned content), not written, or possibly partial when its content cannot be verified. If the history entry itself
+  cannot be written, the report is still printed, followed by one line saying so.
 - `kairo update` remains as a technical alias.
 
 ### `kairo history`
@@ -1241,6 +3758,11 @@ kairo install             # apply
 kairo install --agents cursor,claude
 ```
 
+Components: without `--components` or `--no-default-components`, `install` and `setup` keep the components of an
+existing install exactly as saved in `~/.harness/state.json` (nothing added, nothing removed, `sdd-core` stays retired
+if it was retired) and the output names them. The catalog defaults apply only on a new install; an explicit selection
+is honored as given.
+
 What it does:
 
 - Detects local agents: `cursor`, `codex`, `opencode`, `claude`. If none are
@@ -1280,11 +3802,188 @@ kairo doctor --json
 `--json` uses the same stable control-plane envelope as `status`, including the
 detailed `checks` array.
 
+Component paths are inspected without following links. A component file, a directory on its way or the
+components directory that is a symbolic link is never reported healthy: the check status is `CONFLICT`
+(the link stands where Kairo would write, pointing inside `~/.harness` or to nothing) or `UNSAFE_TARGET`
+(the link points outside `~/.harness`), the component is listed under the same label in `componentHealth`,
+`ok` is false and the exit code is non-zero (`kairo status` reports `overall: failed`). The message names
+the link path and the manual resolution (remove or replace the link by hand), never the content of the
+target. When a directory above the component files is the link, every component below it carries the label.
+The link checks are read-only, read no file content and make no network call.
+
+The report ends with a static context diagnosis: the instruction files a host
+could load (with byte sizes), duplicated blocks across them, MCP server names
+and scope, and recommendations. It is a static estimate from files on disk, not
+real processed tokens or loaded tools, and it never changes the exit code. With
+`--json` it is the single key `contextDiagnosis`. See
+[context-diagnosis.md](context-diagnosis.md).
+
 ### `kairo uninstall` (agent-global)
 
 Removes managed sections from agent configs (with a fresh backup first),
 deletes `~/.harness/state.json` and `~/.harness/core/`. Backups are preserved.
 
+
+### Effective launch record and `kairo team launches`
+
+Selecting a model before a launch and the assignment a launch really received are
+different facts, and Kairo records them separately in the `kairo.effective-launch/v1`
+record. It has four identities that are never merged:
+
+- `recommended`: the model the selector recommended before the launch (`provider`,
+  `modelId`, `reasonCode`, `evidenceRefs`). It is a plan, never the executed model.
+- `requested`: the model asked for after quota and availability policy (`provider`,
+  `modelId`, `alias`, `resolvedAliasVersion`, `reassignment`). An alias is kept as
+  requested and `resolvedAliasVersion` records the version the process reported for it, or
+  `null`. `reassignment` is `null` or `{from, to, reasonCode, tier, provenance}` with
+  `reasonCode` one of `pacing_downgrade`, `provider_handover_exhausted`,
+  `provider_handover_error`, `explicit_model_overrode` (declared or inferred) or, for a
+  `route_declared` reassignment, the route substitution's `cause` (`independent_review`,
+  `tier_band`, `distribution_rotation`, `availability_fallback`, `quota_reroute`,
+  `admission`, `quota_phase`, `manual_pick`), and `provenance` one of
+  `hook_declared` (the launcher declared it), `inferred_from_trace` (the core inferred it from
+  the trace row: for example a recommended opus family model, the `sonnet` alias requested and
+  the Claude tier CONSERVE or CRITICAL at launch), `core_recorded` (the core wrote a
+  `team exec` capacity switch itself) or `route_declared` (the route itself declared a per-task
+  `kairo.route-substitution/v1` replacement and the launch ran the model it selected; the
+  conversation service passes it today, the host plugin does not). A difference the core cannot
+  explain stays `null`.
+- `reported`: `{ids, sources}`, the models the launched process reported about itself.
+  For host subagents the only source is `message` (the `message.model` of the subagent
+  transcript); an id read from the ledger without a recorded source has source `unspecified`.
+- `served`: always `{id: null, ...}` today. No reliable source of the served model exists
+  for host subagents or for Codex (`team exec` records `confirmedModel: null` on purpose).
+
+`identity.status` (`matched`, `mismatch`, `unverified`) compares **requested** with
+**reported** only. The recommendation never takes part, so a quota reassignment (recommended
+opus, requested sonnet, reported `claude-sonnet-5-5`) reads `matched` with the warning
+`recommended_ne_requested`, never `mismatch`. A real mismatch (requested `sonnet`, reported
+another family) reads `mismatch` with `requested_ne_reported`. A client-reported model is a
+declared consistency check, not a cryptographic attestation. Warnings come from a fixed
+list (`recommended_ne_requested`, `requested_ne_reported`, `host_bootstrap_alias`,
+`reassignment_inferred`) with fixed texts.
+
+`selectionMode` is `kairo_selector` (Kairo chose a concrete model), `host_bootstrap_alias` (the
+host still resolves a Claude alias such as `sonnet`: a bootstrap selection, not an
+autonomous composition validated by Kairo) or `explicit` (a caller or the agent's own model);
+it is `null` when nothing proves it. Every Claude alias dispatch recorded today is
+`host_bootstrap_alias`. `outcome` joins the ledger status and the verdict by execution id
+(`quality.verdict` is `pass`, `fail` or `none`). `legacy: true` marks a record built from
+rows written before this record existed. Consumption is not part of the v1 record; `kairo team launches` adds a separate `consumption` summary to a launch only when a `kairo.consumption/v1` row exists for it (see below), and the field is absent otherwise.
+
+New routing-trace rows carry the record as `launchRecord` (built from the row itself, never
+for a denied launch), and the optional payload fields `selectionMode` and `reassignmentCode`
+(fixed vocabularies only) are kept as hook declarations. The existing trace fields keep
+their old meaning for old consumers: in a trace row `requestedModelId` and `identityStatus`
+still compare the **recommendation** (`selectedModel`) with the observation, which is why
+the older fields can read `mismatch` for a launch whose `launchRecord.identity` reads
+`matched`. New code reads the record, not those fields.
+
+```bash
+kairo team launches [--json] [--since DURATION|ISO] [--limit N] [--role R] [--cwd PATH]
+```
+
+A read-only view: it spawns nothing, writes nothing and takes no lock. It joins the routing
+trace, the launch ledger and the verdict rows by execution id (the trace id for rows the hook
+wrote) and shows one compact line per launch, oldest first: `recommended -> requested
+[reassignment, provenance] -> reported [source]`, then identity, selection mode, outcome and
+warnings, with `legacy` for older rows. A footer states that recommended is not the executed
+model, that reported is client-declared and that served is unknown unless attested. `--json`
+prints the v1 records as an array. `--since` takes a duration (`90m`, `2h`, `7d`) or an ISO
+timestamp, `--limit` keeps the latest N and `--role` matches the role case-insensitively.
+Launches of agents outside the role catalog (role `unknown`) are listed too. Rows follow the
+existing eight-day retention.
+
+Availability: the installed Kairo and the installed host plugin do not carry the record,
+the new columns or this command until the change is merged and installed. Until then the
+view still reads older rows and shows them as `legacy` with the fields it can infer from
+the trace. The host plugin still chooses models through aliases; that is recorded as a
+bootstrap selection, not as autonomous composition.
+
+### Passive consumption and `kairo team consumption`
+
+```bash
+kairo team consumption collect [--since DURATION|ISO] [--json] [--cwd PATH]
+kairo team consumption [--json] [--since DURATION|ISO] [--limit N] [--cwd PATH]
+```
+
+Kairo records what each launch consumed in `kairo.consumption/v1` rows, appended to
+`consumption.jsonl` beside the launch ledger (`~/.harness/sessions/<project-key>/`, under
+`HARNESS_HOME` when set). It is passive: `collect` reads data that already exists locally (the
+launch ledger, the usage samples, a Codex rollout, a Claude exec session transcript, and a Claude
+subagent transcript when an exact key supplies it) and never spawns a provider or contacts a model. `collect` is the only writing
+mode; it appends the missing rows (idempotent by execution id, so a second run adds nothing),
+prunes rows older than the ledger's eight days, keeps the file at mode `0600` and takes a
+`consumption.jsonl.lock` directory while it writes. The view without `collect` is read-only and
+creates nothing. `collect` prints how many rows it added, skipped (existing or still pending)
+and pruned, how they split by attribution, and how many launches had no exact join key.
+`--since` limits collection to launches after that time. A launch with no recorded outcome is
+left pending for six hours and is then recorded as open (`outcomeAt: null`).
+
+Each row holds only numbers, ids, enum strings, timestamps and opaque references. It never holds a
+prompt, message text, tool input or output, an email, authentication data or an absolute path;
+`evidenceRef` is a file basename (for Codex, the `rollout-...-<thread id>.jsonl` name). The fields:
+
+- `schema`, `executionId`, `provider`, `launchAt`, `outcomeAt` (or `null`), `collectedAt`.
+- `durationMs` and `durationBasis`: `process_exit` (the duration a `team exec` recorded),
+  `host_stop_bounded` (launch to the outcome row; `completed` means the host stopped, not that the
+  worker finished) or `unknown`.
+- `tokens`: `{input, output, cacheRead, cacheWrite, reasoning?}` of observed usage, or `null`.
+  `tokenSource` is `observed_usage`, `estimated` or `unknown`; `measuredBy` is
+  `claude_subagent_transcript`, `codex_rollout`, `claude_result_event` (reserved: no collector writes it yet) or `none`. Missing evidence
+  gives `tokens: null` and source `unknown`, never `0`. Tokens are deduplicated by `message.id`:
+  one API call is logged once per content block with identical usage, and summing the lines would
+  count it several times. No collector produces an estimate today; one, if ever supplied, lives in a separate
+  `estimatedTokens` field with `tokenSource: estimated` and is never added into `tokens`.
+- `model.reported`: the model the artifact itself reported, or `null`. Nothing is attributed per
+  model when the telemetry does not allow it.
+- `quota`: `before` and `after` (the usage samples at or before the launch and at or after the
+  outcome: provider, window, integer `remainingPercent`, `sampleAt`) and `delta`
+  (`{points, window, attribution}`), the weekly window first and the 5h window when only it moved.
+  `delta` is `null` for a change below one point, a rise, a quota window that rolled over, or a
+  missing bracketing sample.
+- `concurrency`: `overlappingLaunches` and `ids`, the other recorded launches of the same
+  provider (in any project of the same home) active anywhere between the two bracketing samples.
+  A launch with no recorded end counts as open for six hours.
+- `attributionConfidence`: `exact` (tokens from an artifact joined by an exact id),
+  `concurrent_ambiguous` (the launch finished while another overlapped and no exact artifact
+  exists) or `none` (no evidence).
+
+Attribution rule. Tokens come only from a transcript or rollout joined by an exact id. A quota
+delta is attributed to a launch (`observed_quota_delta`) only when exactly one recorded launch
+overlaps the bracketed span, two usage samples bracket it and the delta is at least one point;
+otherwise it is `unattributed`. A quota delta is never copied into `tokens`. Honesty note: a
+change in a quota snapshot is not that launch's consumption. It is the account's change between two
+probes, and Kairo cannot see other usage in that span (the orchestrating session, a launch started
+outside Kairo, another device). Weekly percentages move in whole 1% steps, so a small launch often
+shows no delta. With concurrent launches the snapshot difference does not belong to any one agent,
+which is why those rows say `concurrent_ambiguous` and list the overlapping ids. Nothing here
+changes quota policy, pacing, routing or composition.
+
+Join keys. A `team exec` Codex launch is joined by `exec.sessionRef.threadId` on the exec
+outcome row, only when `threadIdState` is `captured`, to the rollout whose file name ends in that
+thread id (never by time); only `token_count` records are read, and two files for one thread id
+are treated as missing. Claude `team exec` captures `session_id` from its stream-json init/result
+events into the same optional `exec.sessionRef` shape. Invalid or conflicting ids never become a
+join key. The collector reads the exact `<session-id>.jsonl` basename in the immediate project
+directories under `CLAUDE_CONFIG_DIR/projects` (otherwise `<home>/.claude/projects`), then reuses
+the transcript reader and message-id deduplication. No time matching is used; missing or duplicate
+transcripts keep tokens null with honest confidence. This does not alter provider argv or output.
+A host subagent launch has no exact key today: the ledger and the routing
+trace carry neither the agent id nor the transcript path, so its tokens are `null` and
+`measuredBy` is `none`, and `collect` reports those launches as `unjoinable`. Kairo does not link
+them by time proximity. A later change that records the host agent id with the launch can supply
+the exact transcript to the collector. Compressed (`.jsonl.zst`) rollouts are not read.
+
+`kairo team launches` adds `consumption` (`tokens`, `tokenSource`, `measuredBy`,
+`attributionConfidence`, `quotaDelta`, `durationMs`, `durationBasis`) and a compact
+`tokens in X out Y cache R/W [confidence]` fragment to a launch that has a row. A launch without a
+row, and every legacy row, is shown exactly as before. The text view ends with the legend: observed
+tokens come from the provider artifact joined by id; quota deltas are shown only when exactly one
+launch overlaps; otherwise ambiguous; nothing here changes quota policy.
+
+Availability: the installed Kairo and the installed host plugin do not carry this command, the
+store or the `team launches` join until the change is merged and installed.
 
 ### Running delegated work
 
@@ -1370,12 +4069,243 @@ review must use the other. There is no same-provider degradation, even
 when quota is scarce. Formation fails with `reviewer_independence` and its reason
 when no compatible cross-provider model is available; approval and automatic
 reform cannot activate a same-provider review. Runtime waits rather than bypassing
-this restriction. Rebuild a migrated legacy team to re-evaluate inherited test-role
+this restriction.
+
+#### Team independence and the contract
+
+With the contract inactive (the default: no file, a disabled file, a corrupt file,
+or an enabled file read by a caller that does not declare `--admission-contract 1`)
+every rule above holds exactly as written: Builders share one provider, approval
+refuses a split-provider team and a Reviewer on a Builder provider, and routes of
+Reviewers stay on the other provider.
+
+With the contract active, those team-wide vetoes become per-task decisions and
+nothing else moves. Formation still seats no split team and suggested teams do not
+change; entitlement, capability, band and price gates and the formation errors
+keep applying. Approval (`approve`, a pending proposal, and an automatic re-form
+carrying an earlier override) reads the project file alone, because approval has
+no hook caller, and no longer refuses a split-provider Builder team or a Reviewer
+on a Builder provider. Routing reads the file together with the caller's
+capability: the hook route (`team route --admission-contract 1`) needs both,
+while `team exec`, the conversation service routes and the read-only `team routes`
+and status views are core-owned and use the file alone, so one contract state gives
+the same answer on every path. An enabled file with a hook that has not declared
+the capability keeps the earlier routes and earns no admission credit. A Builder
+then routes to the provider of its role; a confirmed-exhausted provider is
+redirected, or the decision is `WAIT_FOR_AVAILABLE_PROVIDER` when none is left.
+A linked Reviewer excludes only the providers that wrote for its task, so a Claude
+Reviewer can review a Codex-written task of a Claude Builder team when one
+qualifies under the shared scorer; no score is relaxed, and when none qualifies
+the decision is `WAIT_FOR_INDEPENDENT_REVIEW`. An unlinked Reviewer prefers a
+provider outside the Builder providers while a candidate remains, otherwise its pool
+stays open; it is neither denied nor credited, and its route carries no
+`independence` field. A replacement made for a Reviewer under the active contract records its independence per task (*Task-level independence* in the route section): verified only with recorded task authors, never from the Builder providers alone. The router's `admissionActive` input is supplied only by those
+core callers from the one admission reader, never by a prompt, option or Agent input.
+
+A split team approved under an active contract stays registered after `team
+admission disable`. Disabling restores today's rules and never deletes or edits the
+approval, so its Builder routes are blocked again under the earlier rules (All
+Builders must use one provider so review can use the other; rebuild and approve the
+team). `team admission disable` names that case on stderr (and adds a `splitTeam`
+field to `--json`) and advises `kairo team rebuild`; no migration is needed. The
+admission guard on `enable` and `disable`, the `enforcement: prevented` stamp and the
+`--admission-contract 1` declaration are operational declarations, not proof: they
+describe what the Router and the hook did, and none of them certifies who wrote a
+file or that a host stopped a launch. Rebuild a migrated legacy team to re-evaluate inherited test-role
 assignments; reading alone never rewrites the saved team.
+
+## Managed runtime distribution (isolated validation)
+
+A managed runtime binds the Codex hooks, the Claude router plugin and the
+owned Claude wrappers to one verified distribution instead of a `kairo` on
+PATH or a working tree. It is validated in isolated temporary homes only.
+
+```bash
+kairo runtime status [--json]
+kairo runtime install --archive PATH --receipt PATH [--project PATH] [--yes] [--json]
+kairo runtime rollback [--yes] [--json]
+```
+
+These commands are thin wrappers over `src/global/runtime/managed-runtime.js`
+(described below); every decision stays in that module.
+
+- `runtime status` is read-only: the managed state (`valid`, `absent`,
+  `corrupt` or `incompatible`, with its reason), the installation kind
+  (`managed`, `legacy`, `none` or `inconsistent`), the state file and, when
+  valid, the bound package, plugin version, source commit, archive digest,
+  runtime root and project. JSON schema `kairo.runtime-status/v1`. It writes
+  nothing and runs nothing; exit 1 when the state is `corrupt` or
+  `incompatible`.
+- `runtime install` installs or updates the managed runtime for one project
+  (`--project`, default the current directory). Without `--yes` it verifies the
+  archive against its receipt and prints what would be installed and the
+  current state (`action: preview`, `applied: false`); nothing is written and no
+  command runs. With `--yes` it calls `installManagedRuntime`: interrupted
+  transactions are recovered first, then one journaled transaction writes the
+  managed state, repoints the Codex pacing hook, re-pins the owned wrappers and
+  registers the router plugin through the `claude` CLI; a failed step is rolled
+  back (exit 1, `rolledBack: true`). A repeated install answers
+  `action: unchanged`. A tampered archive, a receipt mismatch or a corrupt or
+  incompatible current state is refused with exit 1.
+- `runtime rollback` undoes the last committed transaction with
+  `rollbackManagedRuntime`. Without `--yes` it prints the current state and
+  changes nothing. With `--yes` it answers `rolled-back` (with the restored
+  runtime root, `null` when there was no previous managed runtime) or
+  `nothing-to-roll-back`; a fail-closed refusal exits 1 with `refused: true`,
+  the state, the recovered journals and `manualRecovery: true`.
+
+Never run `install` or `rollback` against a real home to try them: they change
+the Claude plugin registration, the project's `.claude/settings.local.json`,
+the owned wrappers and the Codex hooks of that home.
+
+```bash
+node scripts/pack-managed-distribution.mjs --out DIR [--ref REV] [--node-modules DIR]
+```
+
+Packs the CLI and Core (the npm `files` set), the `kairo-router` plugin
+without its tests, the Codex hooks and adapters and the managed profiles
+(`global-template`, `repo-template`, `prompts`) of one commit, read from its
+git objects. Two packs of the same commit are byte-identical (sorted entries,
+fixed mtime, no owners, no host paths, no gzip time or OS). The archive carries
+its identity (`kairo-managed.json`, compatibility `kairo.managed-runtime/v1`)
+and a `kairo-managed` marketplace file, never its own digest; the detached
+receipt `kairo-managed-VERSION-COMMIT.receipt.json` next to it records the
+source commit, package and plugin versions, the archive sha256 and a sha256 per
+file. Prints the archive, receipt and both digests as JSON.
+
+The runtime is self-contained: the production dependency closure that the
+commit's `pnpm-lock.yaml` resolves (the root `dependencies` and
+`optionalDependencies` and everything they depend on, never
+`devDependencies`) is vendored under `node_modules/` as real files, read from
+an installed `node_modules` (`--node-modules DIR`, default the repository's
+`node_modules`; pnpm symlinks are dereferenced, `.bin` links and nested
+`node_modules` are not shipped). Nothing is installed or fetched. The pack
+fails when a locked package is not installed or when an installed version
+differs from the lockfile. The receipt lists each vendored package under
+`dependencies` with its `name`, `version` and `license` field.
+
+`src/global/runtime/managed-runtime.js` reads the managed state
+(`~/.harness/managed/runtime.json`) and reports `valid`, `absent`, `corrupt`
+or `incompatible`; a missing state next to managed runtime files is `corrupt`,
+never a legacy install. `installManagedRuntime` verifies the receipt and every
+file, journals pre-images before its first write, repoints Codex pacing (never
+adding the guard), re-pins owned wrappers and registers the plugin from the
+verified runtime as the separate `kairo-managed` marketplace in the project's
+local scope, disabling the legacy `kairo-router@kairo` only there. The legacy
+`kairo` marketplace is never modified, and other projects are not affected. A
+failed step rolls back every host; an interrupted run is recovered from its
+journal; a repeated install changes nothing. `rollbackManagedRuntime` restores
+the previous state exactly. Rollback is fail-closed: unless the current state is
+valid and bound to the last committed install, or is exactly the state that
+install wrote, it is refused with the state (`corrupt` or `incompatible`, a
+missing state included, even when the damaged file still parses) or with
+`valid` when the state is bound to another runtime, and the message says manual
+recovery is required. Interrupted transactions are recovered first; the refusal
+says nothing was changed only when there was nothing to recover, and otherwise
+reports that the interrupted transaction was recovered and that the rollback
+itself was refused (the error's `recovered` lists the journals). `detectManagedRuntimeDrift` (drift.js) reports
+tampered runtime files, stale Codex hooks and unpinned wrappers. A router
+loaded from a managed distribution runs the bound runtime and, when the state
+is not valid, reports it and runs nothing.
 
 ## Test economy
 
 - `kairo test affected [--base REF | --stdin] [--run] [--cwd ROOT]`: list affected tests and affected/total file counts; `--run` executes only that selection. CodeGraph failure reports unknown impact and recommends the full suite without running it.
 - `kairo test audit (--run [--cache FILE] | --cache FILE) [--cwd ROOT]`: measure per-file wall times or read a prior cache; print the ten slowest files, total and elapsed times, failed files and report-only redundancy candidates. `--run` executes all test files once.
 
-Use focused plus affected tests per unit, and one full run per PR/slice. See [Testing policy](testing-policy.md) for delegation budgets, evidence and measurement limitations.
+Use focused plus affected tests per unit, and one full run per PR/slice. See [Testing policy](https://github.com/Kal-elSam/harness/blob/main/docs/testing-policy.md) for delegation budgets, evidence and measurement limitations.
+
+### Routing observations
+
+`kairo team record-trace --payload JSON [--cwd PATH]` records observations without refreshing routing. Records are stored in `routing-trace.jsonl` alongside the project launch ledger. They include candidates, rejections, selected provider and model, routing decision, effective launch, fallback, quota snapshot, policy version, and consumption. Decision kinds are `valid`, `invalid`, `absent`, `denied`, and `caller_selected`. `unknown` means not observed, not zero. Effective launch evidence is `requested` for an instruction without an observed process, `dispatched` when the child process started and did not close with exit code 0, `confirmed` when the child process closed with exit code 0, or `unknown` when evidence is insufficient. An empty role is `unknown`; it is never inferred. If the parent `team exec` process is killed before the child closes, no exec trace record is written. New rows also carry `launchRecord` (`kairo.effective-launch/v1`), which keeps the recommendation, the request after quota policy, the reported model and the served model apart; `requestedModelId` in a trace row is the recommendation, not the request after policy (see "Effective launch record"). Rows carry `requestedModelId`, `dispatchedModelAlias`, `observedModelId`, `identityStatus` (`matched`, `mismatch`, `unverified`) and `identityDivergence` (`none`, `version`, `family`, `provider`, or `unverified`). A launch row (`source: "hook"` or `"exec"`) never claims an observation: a Claude alias launch is `unverified`, and `fallbackDetected` is `null` with no reason when only a same-family alias was sent, because an alias never proves a version. Provider or family differences known at launch still report `true` with a reason. After a Claude subagent stops, the hook adds one separate row with `source: "observation"` and the same `traceId` as its launch row, built from the `message.model` of the subagent's own assistant messages in its transcript (never request-shape lines or metadata files); a changed version reports `fallbackDetected: true` with a reason naming the version change, and `effectiveLaunch` then names the observed model with `confirmed` evidence. Source `hook` rows stay exactly one per launch, and every launch has its own `traceId`: a provider handover writes two hook rows with two ids, and an observation row carries the id of the launch it observes. The hook passes each observation as distinct model ids in frequency order, capped at eight, however long the transcript is. A foreground result is matched to a transcript only through the host trailer, the last `agentId:` line of the result; an id quoted earlier in the subagent's own output never selects a transcript. Codex-backed agents and `kairo-*` transport wrappers have a Claude transcript for the transport only, so they are never observed and stay `unverified`; a missing transcript path writes no observation row, while a transcript that cannot be read or names no model writes an observation row with `identityStatus` `unverified` and no observed model. Such a row may also carry `identityReason`, either `unreadable` or `no-model`; any other value is stored as `null`, so no raw error text or path is persisted. Rows expire after 8 days. For provider handovers in hook records and capacity switches in exec records, selected holds the previous route and effective holds the replacement. Failed writes are reported on stderr or by a hook toast on failures 1, 5, 25, and 125 per session, including the running count.
+
+## Decisions and host context
+
+Registration through `kairo decisions add` is the authoritative Decision Guard
+boundary. It checks deterministic acknowledgement and source provenance, not
+semantic contradictions; chat-only proposals are not controlled. Launch checks
+are supplemental. Approved decisions require acknowledgement; proposed decisions
+and scope-term overlap are advisory only.
+
+```bash
+kairo decisions list [--json] [--cwd PATH]
+kairo decisions relevant (--text TEXT|--file PATH) [--surface PREFIX] [--json] [--cwd PATH]
+kairo decisions check (--proposal PATH|--text TEXT) [--surface PREFIX] [--json] [--cwd PATH]
+kairo decisions add --file PATH --id ID --title TITLE --status STATUS \
+  --scope SCOPE --summary TEXT --received-at DATE --status-note TEXT \
+  [--approved-at DATE] [--supersedes ID] [--related ID] [--evidence REF] \
+  [--alias PHRASE] [--path PREFIX] [--json] [--cwd PATH]
+kairo context hydrate [--host NAME] [--session ID] [--once [--refresh-after SECONDS]] [--source NAME] [--json] [--cwd PATH]
+kairo context status [--json] [--cwd PATH]
+```
+
+Repeat `--scope`, `--surface`, `--supersedes`, `--related`, `--evidence`,
+`--alias` and `--path` to supply multiple values. Files passed to `add` must
+be repository-relative sources; paths are resolved relative to the Git worktree root selected by `--cwd`
+(or that directory itself outside Git).
+Read commands accept either one text input or one file, not both.
+Statuses are `proposed`, `approved`, `superseded`, `rejected`;
+`--approved-at` is required exactly for `approved`.
+
+Proposal documents name consulted decisions in structured lines:
+
+```text
+Decision-Id: NEW-UNIQUE-ID
+Decisions-Consulted: EXISTING-ID, OTHER-ID
+Supersedes: EXISTING-ID
+```
+
+Checks recognize ids, accent/case-normalized curated aliases on word boundaries,
+and governed path prefixes. A refusal names decisions, source paths and the
+header remedy. A free mention is not acknowledgement, and neither is a
+`Supersedes` line or `--supersedes`: only `Decisions-Consulted` acknowledges.
+Surfaces are normalized before matching (backslashes, `.`, `..`, repeated
+separators, a leading `./`, surrounding backticks, and an absolute path under
+the project root become repository-relative). Free-text options (`--text`,
+`--title`, `--summary`, `--status-note`, `--session`) take the next argument
+verbatim even when it starts with a dash, and every option also accepts the
+`--option=value` form. Registration accepts supersession only through explicit
+`--supersedes`, never from the document alone, and only when the document lists
+each superseded id under `Decisions-Consulted`; a proposed decision cannot
+replace an approved one. The superseded entry keeps its `approvedAt` and gains
+`supersededBy` with the new id. A registry file that is a symbolic link
+resolving outside the project is `invalid`. Unverifiable text output names the
+source state (`drift` or `missing`). It validates the resulting registry under a shared exclusive lock and
+atomically publishes it. The lock reuses the architecture request-lock helper
+under `.ai/tasks/.requests/`; a dead holder can be taken over.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | Success (including an absent registry with empty results) |
+| 1 | Usage, input or write error |
+| 2 | Unacknowledged decision, duplicate identity or unknown reference |
+| 3 | Unverifiable governed check/add: invalid registry or related approved source drift/missing |
+
+`list` and `relevant` report invalid registry state without refusing.
+`context hydrate` and `context status` always warn rather than fail because
+of registry problems. JSON output is one object. Status includes `state`,
+`digest`, `counts`, `drift` and `reasons`; hydration adds `brief` and
+`suppressed`. Human output uses short plain lines.
+
+Hydration builds a Host Context Brief of at most 2000 characters, with registry
+digest/counts, the two consultation/spec-namespace rules (always present),
+decisions in force (approved first, then proposed, in registry order), source
+warnings, and active feature next tasks sorted by name. No decision id is
+dropped silently: when the cap is reached, summaries shorten first, then only id,
+status and path are printed, then as many as fit are followed by
+`+N more decisions: run kairo decisions list`. Warnings and feature documents
+use the remaining space and each end with a `+N more` line when cut.
+
+Hydration is a pure read unless both `--once` and `--session` are supplied.
+Then a delivery marker is written only after stdout succeeds, under the
+per-project sessions directory's `context/` folder. Its filename hashes the
+canonical worktree root, host and session, so linked worktrees do not suppress
+each other despite sharing a project sessions directory. The brief prints
+again when the registry digest changes, or, with `--refresh-after SECONDS`,
+when the last delivery is older than that many seconds (the marker stores the
+delivery time). Without a session id it never suppresses. `--source` identifies the calling lifecycle event; it grants no
+authority and changes no suppression identity. The `kairo-router` plugin
+invokes hydration for Claude Code on the first prompt after session start and
+after compaction. Codex exposes no compaction signal, so its hook delivers the
+brief at session start and again at most every 20 minutes
+(`--refresh-after 1200`).

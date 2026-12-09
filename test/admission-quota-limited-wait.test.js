@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { resolveProjectRoute } from '../src/global/team/project-router.js';
+import { resolveProjectRoute } from './helpers/claude-access.js';
+import { scoredModels } from './helpers/synthetic-evidence.js';
 
 const NOW = Date.parse('2026-10-26T20:00:00Z');
 const CODEX_RESET = NOW + 32 * 60000;
@@ -9,18 +10,30 @@ const model = (adapterId, modelId, utility) => ({
   candidateKey: `${adapterId}::${modelId}`, adapterId, modelId, displayName: modelId,
   accessMode: 'automatic', utility
 });
-const codex = model('codex', 'gpt-6-astra', 3);
-const claude = model('claude', 'claude-opus-5-5', 2.9);
+// Stage 03B: an approved seat with no scorer evidence is qualification_unknown and blocks, so the fixture models carry benchmark evidence.
+const [codex, claude] = scoredModels([model('codex', 'gpt-6-astra', 3), model('claude', 'claude-opus-5-5', 2.9)]);
 const windows = (remainingPercent, resetsAt) => [
   { kind: '5h', remainingPercent, resetsAt },
   { kind: 'weekly', remainingPercent: 80, resetsAt: NOW + 5 * 86400000 }
 ];
+// Observed Claude Reviewer history (stage 02 Unit 2): three isolated runs costing 40 five-hour points each, in earlier window instances.
+// The estimate (40, provider-tier, 3 samples) cannot fit the 25% left, so Claude waits on an observed estimate, not on a constant.
+const claudeHistory = () => {
+  const ledger = [], samples = [];
+  for (let i = 0; i < 3; i++) {
+    const start = NOW - (10 - i) * 3600000, reset = start + 3600000;
+    ledger.push({ adapterId: 'claude', modelId: 'claude-opus-5-5', role: 'Reviewer', at: start, endAt: start + 60000, status: 'completed' });
+    samples.push({ provider: 'claude', window: '5h', timestamp: start - 1000, remainingPercent: 90, resetsAt: reset },
+      { provider: 'claude', window: '5h', timestamp: start + 61000, remainingPercent: 50, resetsAt: reset });
+  }
+  return { ledger, samples };
+};
 const base = () => ({
   role: 'Reviewer', strategy: { status: 'active', projectTeam: [{ role: 'Reviewer', model: codex, assignmentSource: 'recommended' }] },
-  pool: [claude], models: [codex, claude], ledger: [], now: NOW,
+  pool: [claude], models: [codex, claude], ledger: claudeHistory().ledger, now: NOW,
   eligibility: { codex: { ok: false, cause: 'quota_exhausted', reason: '5h quota exhausted', limit: { resetsAt: new Date(CODEX_RESET).toISOString() } }, claude: { ok: true } },
   providerCapacity: { codex: { quotaRemainingPercent: 0, quotaWindows: windows(0, CODEX_RESET) }, claude: { quotaRemainingPercent: 25, quotaWindows: windows(25, CLAUDE_RESET) } },
-  samples: [{ provider: 'claude', window: '5h', timestamp: NOW - 1000, remainingPercent: 25, resetsAt: CLAUDE_RESET }]
+  samples: [...claudeHistory().samples, { provider: 'claude', window: '5h', timestamp: NOW - 1000, remainingPercent: 25, resetsAt: CLAUDE_RESET }]
 });
 
 test('exhausted approved provider contributes its earlier reset', () => {
@@ -30,6 +43,19 @@ test('exhausted approved provider contributes its earlier reset', () => {
   assert.equal(route.admission.waitUntil, CODEX_RESET);
   assert.equal(route.admission.candidates.find(row => row.provider === 'codex').admitted, false);
   assert.ok(route.admission.reason.includes(`Wait until ${new Date(CODEX_RESET).toISOString()}`));
+  assert.match(route.why, /claude\/claude-opus-5-5: Rejected: 5h 25% left cannot cover 40% task cost \(estimate: provider-tier, 3 samples\)/);
+});
+
+test('stage 02 Unit 2: without history Claude is admitted by trusted availability, never refused by a 40% constant', () => {
+  const args = { ...base(), ledger: [], samples: [{ provider: 'claude', window: '5h', timestamp: NOW - 1000, remainingPercent: 25, resetsAt: CLAUDE_RESET }] };
+  const route = resolveProjectRoute(args);
+  assert.equal(route.decision, 'ROUTED');
+  assert.equal(route.provider, 'claude');
+  const row = route.admission.candidates.find(candidate => candidate.provider === 'claude');
+  assert.equal(row.admitted, true);
+  assert.equal(row.cost.fiveHourPercent, null);
+  assert.equal(row.reason, 'Admitted by availability: no task-cost history (unknown amount); 5h 25% and weekly 80% are available.');
+  assert.doesNotMatch(route.why, /40%/);
 });
 
 test('quota reserve provider is never routed even when affordable', () => {

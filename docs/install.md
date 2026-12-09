@@ -12,12 +12,14 @@ npm install -g @kal-elsam/kairo-runtime
 kairo
 ```
 
-Contributors clone the repo and use **pnpm** — see [Contributing](contributing.md).
+Contributors clone the repo and use **pnpm** — see [Contributing](https://github.com/Kal-elSam/harness/blob/main/docs/contributing.md).
 
 Bare `kairo` starts a new session in the unified Ratatui workspace (the same path as
 `kairo start`) and needs an interactive terminal. Operations (Usage, Settings, recovery)
-live inside that workspace: press `5`. Setup is a separate command: `kairo setup` runs
-the Clack wizard in a terminal, and `--yes` or the setup flags run it non-interactively.
+live inside that workspace: press `5`. Setup is a separate command: plain `kairo setup`
+in a terminal is a guided four-step flow (Detect, Configure, Review and apply, Verify) that
+applies nothing unless you answer yes, off a terminal it is a read-only preview, and `--yes`
+or the setup flags run it non-interactively. See [Getting started](getting-started.md).
 
 ### Monitor (opt-in)
 
@@ -107,6 +109,11 @@ kairo setup --yes
 
 After `install.sh --yes`, verify health with `kairo status`, repair drift with `kairo sync`,
 and preview upgrades with `kairo upgrade --dry-run`.
+
+### Reinstalling
+
+`kairo install` and `kairo setup` without `--components` or `--no-default-components` keep the components saved by an
+existing install (the default, orchestrator only, applies to a new install). Pass a selection to change them.
 
 ### Version and updates
 
