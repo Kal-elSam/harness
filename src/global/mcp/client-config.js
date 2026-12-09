@@ -43,21 +43,44 @@ function unparseable(detail) {
   return new McpInstallError("config_unparseable", `Existing config is not safe to edit: ${detail}. Nothing was written.`);
 }
 
-export function buildClientEntry(client, { bindRoot = null } = {}) {
-  const args = bindRoot ? ["mcp", "--workspace-bound", "--cwd", bindRoot] : ["mcp"];
-  if (client === "claude-code") return { type: "stdio", command: "kairo", args };
+const LEGACY_CLI = Object.freeze(["kairo"]);
+
+/**
+ * The launch of the Kairo CLI is `cli` (the result of resolveKairoCli().command: the bound node and CLI, or the legacy PATH
+ * `kairo`). This module stays pure: callers resolve it, so a lost or corrupt managed runtime never reaches an entry.
+ */
+export function buildClientEntry(client, { bindRoot = null, cli = LEGACY_CLI } = {}) {
+  const [command, ...prefix] = cli;
+  const args = [...prefix, ...(bindRoot ? ["mcp", "--workspace-bound", "--cwd", bindRoot] : ["mcp"])];
+  if (client === "claude-code") return { type: "stdio", command, args };
   if (client === "codex") {
-    return bindRoot ? { command: "kairo", args, cwd: bindRoot } : { command: "kairo", args };
+    return bindRoot ? { command, args, cwd: bindRoot } : { command, args };
   }
   throw new McpInstallError("client_unsupported", `Unsupported MCP client "${client}".`);
 }
 
 // ---------- health ----------
 
-function judgeEntry(client, entry) {
+/**
+ * The arguments of `entry` after its launch prefix, starting at `mcp`, or null when the entry does not launch `kairo mcp`
+ * through an accepted CLI: the legacy PATH `kairo` always, and the launch `cli` resolves to now (bound node and CLI).
+ */
+export function kairoMcpArgs(entry, cli = LEGACY_CLI) {
+  if (!entry || typeof entry !== "object" || Array.isArray(entry) || !Array.isArray(entry.args)) return null;
+  for (const launch of [LEGACY_CLI, cli]) {
+    const [command, ...prefix] = launch;
+    if (entry.command !== command || prefix.some((part, index) => entry.args[index] !== part)) continue;
+    const rest = entry.args.slice(prefix.length);
+    if (rest[0] === "mcp") return rest;
+  }
+  return null;
+}
+
+function judgeEntry(client, entry, cli) {
   if (!entry || typeof entry !== "object" || Array.isArray(entry)) return { state: "drifted" };
-  const { command, args, cwd } = entry;
-  if (command !== "kairo" || !Array.isArray(args) || args[0] !== "mcp") return { state: "drifted" };
+  const { cwd } = entry;
+  const args = kairoMcpArgs(entry, cli);
+  if (!args) return { state: "drifted" };
   // A missing type means stdio for Claude Code; any other transport does not start our server.
   if (client === "claude-code" && entry.type !== undefined && entry.type !== "stdio") return { state: "drifted" };
   if (args.length === 1) {
@@ -80,7 +103,7 @@ export function readClientEntry(client, text) {
   return format === "json" ? readJsonEntry(text) : readTomlEntry(text);
 }
 
-export function inspectClientConfigText(client, text) {
+export function inspectClientConfigText(client, text, { cli = LEGACY_CLI } = {}) {
   const format = CLIENT_FORMATS[client];
   if (!format) throw new McpInstallError("client_unsupported", `Unsupported MCP client "${client}".`);
   if (text == null) return { state: "missing" };
@@ -92,7 +115,7 @@ export function inspectClientConfigText(client, text) {
     throw error;
   }
   if (entry === undefined) return { state: "missing" };
-  return judgeEntry(client, entry);
+  return judgeEntry(client, entry, cli);
 }
 
 // ---------- JSON ----------
@@ -430,11 +453,11 @@ function planToml(text, desired) {
 
 // ---------- entry points ----------
 
-export function planClientConfig({ client, text = null, bindRoot = null }) {
+export function planClientConfig({ client, text = null, bindRoot = null, cli = LEGACY_CLI }) {
   const format = CLIENT_FORMATS[client];
   if (!format) throw new McpInstallError("client_unsupported", `Unsupported MCP client "${client}".`);
-  const desired = buildClientEntry(client, { bindRoot });
-  const { state } = inspectClientConfigText(client, text);
+  const desired = buildClientEntry(client, { bindRoot, cli });
+  const { state } = inspectClientConfigText(client, text, { cli });
   const result = format === "json" ? planJson(text, desired) : planToml(text, desired);
   return { client, format, entry: desired, state, ...result };
 }

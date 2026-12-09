@@ -36,7 +36,8 @@ export function managedPaths(homeDir) {
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const nonEmpty = (value) => typeof value === "string" && value.trim() !== "";
-const listDir = (dir) => { try { return readdirSync(dir); } catch { return []; } };
+// Only a missing directory (ENOENT) means "nothing there". Any other read error (EACCES, ENOTDIR, EIO...) is unknown and must not read as absent.
+const listDir = (dir) => { try { return readdirSync(dir); } catch (error) { if (error?.code === "ENOENT") return []; throw error; } };
 const isFile = (path) => { try { return statSync(path).isFile(); } catch { return false; } };
 
 /**
@@ -70,9 +71,9 @@ export function managedStateProblem(state) {
 
 /**
  * Inspects the managed state of `homeDir` without changing anything.
- * `cause` refines a 'corrupt' state for fail-closed callers: 'lost' (managed evidence without runtime.json) or 'unavailable'
- * (runtime.json binds a CLI or node that is not a file). The `state` values themselves are unchanged.
- * @returns {{ state: 'valid'|'absent'|'corrupt'|'incompatible', cause?: 'lost'|'unavailable', reason?: string, runtime?: object, evidence?: string[], statePath: string }}
+ * `cause` refines a 'corrupt' state for fail-closed callers: 'lost' (managed evidence without runtime.json), 'unavailable'
+ * (runtime.json binds a CLI or node that is not a file) or 'unreadable' (the evidence directories cannot be read, so absence is unproven). The `state` values themselves are unchanged.
+ * @returns {{ state: 'valid'|'absent'|'corrupt'|'incompatible', cause?: 'lost'|'unavailable'|'unreadable', reason?: string, runtime?: object, evidence?: string[], statePath: string }}
  */
 export function inspectManagedRuntime({ homeDir, compatibility = MANAGED_COMPATIBILITY }) {
   const paths = managedPaths(homeDir);
@@ -80,7 +81,10 @@ export function inspectManagedRuntime({ homeDir, compatibility = MANAGED_COMPATI
   let text;
   try { text = readFileSync(paths.statePath, "utf8"); } catch (error) {
     if (error?.code !== "ENOENT") return result("corrupt", { reason: `the state cannot be read (${error?.code ?? "error"})` });
-    const evidence = managedEvidence(paths);
+    let evidence;
+    try { evidence = managedEvidence(paths); } catch (cause) {
+      return result("corrupt", { cause: "unreadable", reason: `the managed evidence cannot be read (${cause?.code ?? "error"}), so the install cannot be proven legacy` });
+    }
     return evidence.length
       ? result("corrupt", { cause: "lost", reason: "the managed state is missing while managed runtime files exist", evidence })
       : result("absent", { reason: "no managed runtime is installed" });

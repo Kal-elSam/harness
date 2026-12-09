@@ -273,10 +273,12 @@ function actionFor(existing, content, owned) {
 function kitCliText(homeDir) {
   const { command } = resolveKairoCli({ homeDir, allowAbsent: true });
   if (command.length === 1) return null;
+  // Double-quoted POSIX word: `\`, `"`, `$` and a backtick are escaped, so a path with spaces or metacharacters stays one argument.
+  // A control character (newline, NUL...) cannot be quoted into a one-line command, so such a path is refused.
   for (const part of command) {
-    if (!/^[A-Za-z0-9_./@+:-]+$/.test(part)) throw new Error(`The bound runtime path cannot be written into the Claude kit safely: ${part}`);
+    if (/[\u0000-\u001f\u007f]/.test(part)) throw new Error(`The bound runtime path cannot be written into the Claude kit safely: ${JSON.stringify(part)}`);
   }
-  return command.map(part => `"${part}"`).join(" ");
+  return command.map(part => `"${part.replace(/[\\"$`]/g, "\\$&")}"`).join(" ");
 }
 
 // Rebinds the `kairo team` and `kairo continue` invocations of kit text to the bound CLI; without a managed runtime it is unchanged.

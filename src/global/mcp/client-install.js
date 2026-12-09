@@ -14,6 +14,7 @@ import { commandHeader } from "../brand/index.js";
 import { formatCliCommand } from "../brand/cli.js";
 import { resolveHomeDir } from "../paths.js";
 import { MCP_CLIENTS, resolveMcpConfigPath } from "../connections.js";
+import { resolveKairoCli } from "../runtime/managed-state.js";
 import { McpInstallError, displayPath, planClientConfig } from "./client-config.js";
 
 function reject(message) {
@@ -75,12 +76,14 @@ export async function runClientMcpInstall({
     throw new McpInstallError("bind_required", "--project-scope writes .mcp.json inside one project: pass --bind <absolute project path>.");
   }
   const bindRoot = bind == null ? null : await resolveBindRoot(bind, { homeDir });
+  // The single CLI resolution: the bound runtime, PATH `kairo` only for a legacy home, a refusal for lost/unavailable/corrupt state.
+  const cli = resolveKairoCli({ homeDir, allowAbsent: true }).command;
 
   const path = projectScope
     ? join(bindRoot, ".mcp.json")
     : resolveMcpConfigPath(client, { homeDir });
   const text = await readText(path, readFileFn);
-  const plan = planClientConfig({ client, text, bindRoot });
+  const plan = planClientConfig({ client, text, bindRoot, cli });
   const shown = displayPath(path, homeDir);
   const scope = projectScope ? "project" : "user";
   const stamp = now();

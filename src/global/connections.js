@@ -11,7 +11,8 @@ import { inspectEngramIntegration } from "./integrations/engram-evidence.js";
 import { resolveGitHeadSha } from "./observability/graphify-probe.js";
 import { enrichConnection } from "./connection-actions.js";
 import { buildFleetReport } from "./observability/fleet-probe.js";
-import { CLIENT_FORMATS, displayPath, inspectClientConfigText } from "./mcp/client-config.js";
+import { CLIENT_FORMATS, displayPath, inspectClientConfigText, kairoMcpArgs } from "./mcp/client-config.js";
+import { resolveKairoCli } from "./runtime/managed-state.js";
 
 export const CONNECTION_ACCESS = Object.freeze({
   gentle: "Probe contract; export/import review bundles (import needs consent).",
@@ -132,13 +133,19 @@ export function resolveMcpConfigPath(client = "cursor", { homeDir = resolveHomeD
 /** Healthy Cursor entry must include cwd: "." (legacy without cwd → Repair).
  * Runtime workspace identity still prefers VSCODE_CWD when Cursor spawns under $HOME.
  */
-export function isHealthyKairoMcpEntry(entry) {
-  if (!entry || typeof entry !== "object" || Array.isArray(entry)) return false;
-  if (entry.command !== "kairo") return false;
-  if (!Array.isArray(entry.args) || entry.args.length !== 1 || entry.args[0] !== "mcp") {
-    return false;
+export function isHealthyKairoMcpEntry(entry, { cli } = {}) {
+  const args = kairoMcpArgs(entry, cli);
+  return args !== null && args.length === 1 && entry.cwd === ".";
+}
+
+// The CLI launch the installer would write now (resolveKairoCli): the bound node and CLI, or the legacy PATH `kairo`.
+// A managed runtime that is lost, unavailable or corrupt has no valid entry; the detail says so instead of guessing.
+function currentCliLaunch(homeDir) {
+  try {
+    return { cli: resolveKairoCli({ homeDir, allowAbsent: true }).command };
+  } catch (error) {
+    return { error: error?.message ?? String(error) };
   }
-  return entry.cwd === ".";
 }
 
 /**
@@ -152,12 +159,16 @@ export async function detectAgentMcpRegistration({
 } = {}) {
   if (client in CLIENT_FORMATS) return detectClientMcpRegistration({ client, homeDir, readFileFn });
   const path = resolveMcpConfigPath(client, { homeDir });
+  const launch = currentCliLaunch(homeDir);
   try {
     const raw = await readFileFn(path, "utf8");
     const parsed = JSON.parse(raw);
     const entry = parsed?.mcpServers?.kairo;
     if (entry && typeof entry === "object") {
-      if (isHealthyKairoMcpEntry(entry)) {
+      if (launch.error) {
+        return { connected: false, state: "error", path, detail: `Kairo MCP cannot be verified: ${launch.error}` };
+      }
+      if (isHealthyKairoMcpEntry(entry, { cli: launch.cli })) {
         return {
           connected: true,
           state: "connected",
@@ -169,7 +180,7 @@ export async function detectAgentMcpRegistration({
         connected: false,
         state: "error",
         path,
-        detail: "Kairo MCP entry is unhealthy (require command kairo, args [mcp], cwd \".\"). Re-run kairo mcp install --yes."
+        detail: "Kairo MCP entry is unhealthy (require the Kairo CLI launch, args [mcp], cwd \".\"). Re-run kairo mcp install --yes."
       };
     }
     return {
@@ -218,8 +229,12 @@ async function detectClientMcpRegistration({ client, homeDir, readFileFn }) {
       };
     }
   }
-  const result = inspectClientConfigText(client, text);
+  const launch = currentCliLaunch(homeDir);
+  const result = inspectClientConfigText(client, text, { cli: launch.cli });
   const base = { path: shown, client };
+  if (launch.error && (result.state === "ok" || result.state === "drifted")) {
+    return { ...base, connected: false, state: "error", detail: `Kairo MCP cannot be verified: ${launch.error}` };
+  }
   switch (result.state) {
     case "ok":
       return {
