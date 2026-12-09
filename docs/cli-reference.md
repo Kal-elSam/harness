@@ -3168,7 +3168,9 @@ report `unsupported`. Without `--host`, only detected hosts are used; `all`
 covers every host. Nothing is written without `--yes`.
 
 Each generated agent is named `kairo-<role>`, with the role id in lowercase kebab case, for example
-`kairo-explorer` for the Explorer role. Legacy unprefixed files (for example `explorer.md`) still resolve to
+`kairo-explorer` for the Explorer role. When the project has an approved team, sync writes and registers agents
+only for its active responsibilities (the team's roles plus your own roles in `.kairo/roles.json`); any other role with a route is reported as
+`inactive` and gets no file. The `launchability` rows of `kairo team default --json` carry each responsibility's launch state as `state` (`launchable`, `registered`, `unregistered`, `not-a-responsibility`). Legacy unprefixed files (for example `explorer.md`) still resolve to
 the role where an earlier sync registered them, and `roles retire` still removes them. Transports
 (`kairo-claude`, `kairo-codex` and the like) are never role names. With `--yes`, sync also registers the name of every file it wrote, and of every unchanged
 file that carries its own Kairo marker, as an `agents` entry of the role in `.kairo/roles.json` (the entries
@@ -3595,10 +3597,15 @@ Setup writes Kairo-owned `~/.harness` state and managed adapter sections — not
 Gentle methodology files ([companion boundary](gentle-companion.md)).
 
 After the agent setup, when Claude is a selected agent and `~/.claude` exists, setup
-installs the Claude Code kit: agents `kairo-builder`, `kairo-explorer`, `kairo-test-runner`,
-`kairo-reviewer`, `kairo-architect`, `kairo-deliverer`, one `kairo-<role>` agent for every other role in the
-Kairo catalog (for example `kairo-debugger-fix`, `kairo-backend-builder`, `kairo-security-reviewer`) and the
-`kairo-<provider>` wrappers for installed providers in `~/.claude/agents/`, plus a short Kairo section in `~/.claude/CLAUDE.md`. `kairo sync` does not install kit agents: rerun `kairo setup` to receive newly added ones
+installs the Claude Code kit: the baseline responsibilities `kairo-builder`, `kairo-explorer`,
+`kairo-test-repro-runner`, `kairo-reviewer`, `kairo-technical-lead` and `kairo-deliverer`, the
+`kairo-<provider>` wrappers for installed providers in `~/.claude/agents/`, plus a short Kairo section in `~/.claude/CLAUDE.md`.
+The kit registers only the baseline and the responsibilities a project has active (selective registration): it does not
+install an agent for every role in the catalog, so no agent description is loaded for a role you do not use. The other
+role agents (for example `kairo-quality-lead`, `kairo-documenter`) are written by `kairo team roles sync` for the active
+responsibilities of the approved team. `kairo-architect` and `kairo-test-runner` are legacy names of
+`kairo-technical-lead` and `kairo-test-repro-runner`: they still resolve to those responsibilities where an earlier kit installed them, and the
+kit no longer ships them. Wrappers are transports, never roles. `kairo sync` does not install kit agents: rerun `kairo setup` to receive newly added ones
 between `<!-- kairo:claude-md:start -->` and `<!-- kairo:claude-md:end -->`. Only files
 carrying a Kairo marker are updated (with a backup); foreign files, symlinks and
 everything outside the CLAUDE.md markers are preserved. A malformed marker pair is

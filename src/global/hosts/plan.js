@@ -14,9 +14,14 @@ export function isOurs(text, hostId, stem) {
   return match?.[1] === hostId && match[2] === stem;
 }
 
-/** Preview for one host. Never writes. Roles come from `catalog.registry`, picks by role id. */
-export async function planRoleFiles({ host, projectRoot, catalog, picks = {}, env = process.env } = {}) {
+/**
+ * Preview for one host. Never writes. Roles come from `catalog.registry`, picks by role id.
+ * `activeRoles` (L2 U3, selective registration): the responsibilities the project has active (see responsibility-registry.js); a role with a
+ * pick outside it gets no file and no registration (`inactive`). Left out, every role with a pick is written, as before.
+ */
+export async function planRoleFiles({ host, projectRoot, catalog, picks = {}, env = process.env, activeRoles } = {}) {
   const adapter = getHost(host);
+  const active = activeRoles === undefined ? null : new Set(activeRoles);
   const roles = [];
   const registrations = [];
   const seen = new Set();
@@ -36,6 +41,7 @@ export async function planRoleFiles({ host, projectRoot, catalog, picks = {}, en
     const base = { role: id, host: adapter.id };
     if (isGentleOwnedActor(id)) { roles.push({ ...base, action: "skipped", reason: "owned by gentle-ai" }); continue; }
     if (!pick && !adapter.unsupportedReason) { roles.push({ ...base, action: "no-route" }); continue; }
+    if (active && !active.has(id)) { roles.push({ ...base, action: "inactive", reason: "not an active responsibility of this project; no agent registered" }); continue; }
     const rendered = adapter.renderRoleFile({ id, description: entry.description }, pick ?? {});
     const meta = { model: pick?.model ?? null, source: pick?.source ?? null };
     if (rendered.path === null) {

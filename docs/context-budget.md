@@ -10,7 +10,7 @@ Kairo puts several kinds of text into an agent host session. This budget measure
 | `claude-md-block` | `renderClaudeMdSection` in `src/global/hosts/claude-kit.js` | The block `kairo setup` writes between the `kairo:claude-md` markers, markers included. |
 | `agent-description:kairo-<provider>` | `renderWrapperAgent` in `src/global/hosts/claude-code.js` | The `description:` value of each provider wrapper agent, which is what a session lists. |
 | `agent-file:kairo-<provider>` | same | The full wrapper agent definition file. |
-| `kit-agent-description:<name>` | `renderKitAgent` over every entry of `KIT_AGENTS` in `src/global/hosts/claude-kit.js` | The `description:` value of each native Kairo agent (the six core agents and every catalog role), including its quotes. |
+| `kit-agent-description:<name>` | `renderKitAgent` over every entry of `KIT_AGENTS` in `src/global/hosts/claude-kit.js` | The `description:` value of each native Kairo agent (the six core agents and every catalog role that has a kit agent), including its quotes. `KIT_AGENTS` is the pool of renderable agents, not what setup installs: setup registers the six baseline agents plus the project's active responsibilities (L2 U3), so a session lists fewer descriptions than this table. |
 | `kit-agent-file:<name>` | same | The full native agent definition file. |
 | `router-plan-table`, `router-plan-table-blocked`, `router-plan-sentence`, `router-plan-reminder`, `router-pacing-line`, `router-pacing-line-degraded`, `router-pending-verdict`, `router-stale-load-warning` | `hooks/register.ts` in `integrations/claude-code/kairo-router` | Per-prompt router output for fixed inputs, one figure per piece: nine ROUTED roles; one waiting Builder row with a 135 character blocked-route reason, drawn as the per-prompt context draws it (60 character reason cut; the pane's longer cut is not counted); the sentence after the table; the reminder used when there is no table and no onboarding ask; claude and codex with 5h and week windows; the same line when claude's 5h window has no reset time, codex has no data and no writer is selected; two waiting results; versions `0.2.1` loaded and `0.3.1` installed. |
 | `router-onboarding-ask:<state>` | `asks` in `src/global/team/onboarding.js` | One figure per ask (`not_git`, `no_team`, `default_team`, `default_team_no_git`, `suggested`, `stale`). The router injects the ask verbatim in place of the reminder, on the first prompt of a session only. |
@@ -40,10 +40,12 @@ Measured 2026-11-10 at commit `202f5a1ca5101efd707dff809e30fc09978e2830` (plus t
 
 The four `kairo-researcher` and `kairo-change-verifier` kit entries were measured 2026-11-19 at commit `7bbd79e4e1139c4db79ed952bd69de5db2bf46dd`, when the Researcher and Change Verifier joined the catalog as available responsibilities (a native agent is generated for every catalog role). Budget equals baseline.
 
+L2 U3 (2026-12-09, owner decision: derived names): `kairo-technical-lead` and `kairo-test-repro-runner` are the canonical names of the two core agents that were `kairo-architect` and `kairo-test-runner`; the legacy names leave the kit, so their rows are gone, and the `claude-md-block` row grows by 11 bytes for the longer names. The renamed agents were re-measured at commit `3de070c9ea73b80cd7927476792afcbae0ce9685`.
+
 | Component | Bytes | Characters |
 | --- | ---: | ---: |
 | `managed-block` | 3145 | 3143 |
-| `claude-md-block` | 785 | 785 |
+| `claude-md-block` | 796 | 796 |
 | `agent-description:kairo-codex` | 54 | 54 |
 | `agent-file:kairo-codex` | 3104 | 3104 |
 | `agent-description:kairo-opencode` | 57 | 57 |
@@ -60,14 +62,10 @@ The four `kairo-researcher` and `kairo-change-verifier` kit entries were measure
 | `kit-agent-file:kairo-builder` | 1359 | 1359 |
 | `kit-agent-description:kairo-explorer` | 132 | 132 |
 | `kit-agent-file:kairo-explorer` | 1139 | 1139 |
-| `kit-agent-description:kairo-test-runner` | 120 | 120 |
-| `kit-agent-file:kairo-test-runner` | 1167 | 1167 |
 | `kit-agent-description:kairo-deliverer` | 114 | 114 |
 | `kit-agent-file:kairo-deliverer` | 2069 | 2069 |
 | `kit-agent-description:kairo-reviewer` | 144 | 144 |
 | `kit-agent-file:kairo-reviewer` | 1075 | 1075 |
-| `kit-agent-description:kairo-architect` | 156 | 156 |
-| `kit-agent-file:kairo-architect` | 1268 | 1268 |
 | `kit-agent-description:kairo-debugger-fix` | 142 | 142 |
 | `kit-agent-file:kairo-debugger-fix` | 1489 | 1489 |
 | `kit-agent-description:kairo-debugger-diagnosis` | 126 | 126 |
@@ -90,14 +88,14 @@ The four `kairo-researcher` and `kairo-change-verifier` kit entries were measure
 | `kit-agent-file:kairo-refactorer` | 1356 | 1356 |
 | `kit-agent-description:kairo-documenter` | 105 | 105 |
 | `kit-agent-file:kairo-documenter` | 1330 | 1330 |
-| `kit-agent-description:kairo-technical-lead` | 162 | 162 |
-| `kit-agent-file:kairo-technical-lead` | 1384 | 1384 |
+| `kit-agent-description:kairo-technical-lead` | 156 | 156 |
+| `kit-agent-file:kairo-technical-lead` | 1278 | 1278 |
 | `kit-agent-description:kairo-execution-coordinator` | 143 | 143 |
 | `kit-agent-file:kairo-execution-coordinator` | 1399 | 1399 |
 | `kit-agent-description:kairo-quality-lead` | 156 | 156 |
 | `kit-agent-file:kairo-quality-lead` | 1362 | 1362 |
-| `kit-agent-description:kairo-test-repro-runner` | 116 | 116 |
-| `kit-agent-file:kairo-test-repro-runner` | 1418 | 1418 |
+| `kit-agent-description:kairo-test-repro-runner` | 120 | 120 |
+| `kit-agent-file:kairo-test-repro-runner` | 1179 | 1179 |
 | `kit-agent-description:kairo-frontier-authority` | 114 | 114 |
 | `kit-agent-file:kairo-frontier-authority` | 1204 | 1204 |
 | `kit-agent-description:kairo-delivery-coordinator` | 121 | 121 |

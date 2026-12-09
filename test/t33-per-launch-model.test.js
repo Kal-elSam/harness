@@ -19,9 +19,12 @@ const hermeticCodexHome = hermeticMkdtemp(hermeticJoin(hermeticTmpdir(), "kairo-
 process.env.CODEX_HOME = hermeticCodexHome;
 process.on("exit", () => hermeticRm(hermeticCodexHome, { recursive: true, force: true }));
 
-async function exec(t, { stdout = '', stderr = '', code = 0, provider = 'codex', role } = {}) {
+async function exec(t, { stdout = '', stderr = '', code = 0, provider = 'codex', role, installed = [] } = {}) {
   const home = await mkdtemp(join(tmpdir(), 't33-exec-'));
   t.after(() => rm(home, { recursive: true, force: true }));
+  // L2 U3: the exhaustion fallback names an installed agent only.
+  if (installed.length) await mkdir(join(home, '.claude', 'agents'), { recursive: true });
+  for (const name of installed) await writeFile(join(home, '.claude', 'agents', `${name}.md`), `---\nname: ${name}\n---\nbody\n`);
   const output = [];
   const code_ = await runTeamExecCli({ provider, model: 'gpt-test', cwd: home, noRecord: true, role }, {
     homeDir: home, resolveRoot: async () => home, stdin: Readable.from(['task']),
@@ -50,7 +53,7 @@ test('T33.1 codex wrapper returns only the final assistant message, not raw JSON
 });
 
 test('T33.2 usage limit prints status blocked, reason and fallback for re-delegation', async t => {
-  const r = await exec(t, { stdout: jsonl('partial'), stderr: 'Error: usage_limit_reached\n', code: 1, role: 'Builder' });
+  const r = await exec(t, { stdout: jsonl('partial'), stderr: 'Error: usage_limit_reached\n', code: 1, role: 'Builder', installed: ['kairo-builder'] });
   assert.match(r.out, /^status: blocked$/m);
   assert.match(r.out, /^reason: .*usage_limit_reached/m);
   assert.match(r.out, /^fallback: kairo-builder$/m);

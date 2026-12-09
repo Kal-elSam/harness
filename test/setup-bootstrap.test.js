@@ -123,7 +123,7 @@ test('R3 missing analyst installs harness, kit and router, skips team and exits 
   assert.equal(p.stdout.split('\n').filter(line => /Team steps.*skipped.*kairo setup --analyst MODEL --yes/.test(line)).length, 1);
   assert.doesNotMatch(p.stdout, /analyze: done|approve: done|roles init: done|roles sync: done/);
   assert.ok(await readFile(join(h.home, '.harness/state.json')));
-  assert.ok(await readFile(join(h.home, '.claude/agents/kairo-architect.md')));
+  assert.ok(await readFile(join(h.home, '.claude/agents/kairo-technical-lead.md')));
   assert.deepEqual(await files(h.root), projectBefore);
   assert.deepEqual((await readFile(h.calls, 'utf8')).trim().split('\n').map(JSON.parse), [
     ['plugin', 'marketplace', 'add', 'Kal-elSam/harness'], ['plugin', 'install', 'kairo-router@kairo']
@@ -136,12 +136,12 @@ test('C2 router skips when HOME has no .claude even with claude on PATH', async 
   success(p);
   assert.match(p.stdout, /kairo-router: skipped.*claude/);
   await assert.rejects(readFile(h.calls), { code: 'ENOENT' });
-  await assert.rejects(readFile(join(h.home, '.claude/agents/kairo-architect.md')), { code: 'ENOENT' });
+  await assert.rejects(readFile(join(h.home, '.claude/agents/kairo-technical-lead.md')), { code: 'ENOENT' });
   const excluded = await fixture({ git: false });
   const legacy = excluded.run(['setup', '--adapters', 'codex', '--yes']);
   success(legacy);
   await assert.rejects(readFile(excluded.calls), { code: 'ENOENT' });
-  await assert.rejects(readFile(join(excluded.home, '.claude/agents/kairo-architect.md')), { code: 'ENOENT' });
+  await assert.rejects(readFile(join(excluded.home, '.claude/agents/kairo-technical-lead.md')), { code: 'ENOENT' });
 });
 
 test('B2 fresh HOME without .claude never calls claude even when setup creates it', async () => {
@@ -179,7 +179,7 @@ test('R4 executes existing steps in order, syncs every detected host and install
   success(p);
   ordered(p.stdout, ['harness setup: done', 'analyze: done', 'approve: done', 'roles init: done', 'roles sync: done', 'kairo-router: installed']);
   assert.ok(await readFile(join(h.home, '.harness/state.json')));
-  const kit = await readFile(join(h.home, '.claude/agents/kairo-architect.md'), 'utf8');
+  const kit = await readFile(join(h.home, '.claude/agents/kairo-technical-lead.md'), 'utf8');
   for (const name of ['CodeGraph', 'Engram', 'Graphify', 'RTK']) assert.ok(kit.includes(name), name);
   assert.equal(p.stdout.split('\n').filter(line => /^(harness setup|analyze|approve|roles init|roles sync): done$|^kairo-router: installed$/.test(line)).length, 6);
   assert.ok(await readFile(join(h.root, '.kairo/roles.json')));

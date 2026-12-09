@@ -1,6 +1,7 @@
 import { resolveHomeDir } from "../paths.js";
 import { resolveProjectRoot } from "../architect/architect-store.js";
 import { loadProjectRoleCatalog } from "../intelligence/role-catalog.js";
+import { readActiveRoles } from "./active-roles.js";
 import { HOST_IDS, getHost, listHosts } from "./registry.js";
 import { planRoleFiles, applyRoleFiles, retireRoleFiles } from "./plan.js";
 import { collectRolePicks } from "./picks.js";
@@ -39,13 +40,15 @@ export async function runTeamRolesCli(options, deps = {}) {
     if (options.rolesAction === "sync") {
       const catalog = loadProjectRoleCatalog({ projectRoot });
       result.warnings.push(...catalog.warnings);
+      // Selective registration (L2 U3): with an approved project team, only its active responsibilities get an agent file and a registration.
+      const activeRoles = await readActiveRoles({ homeDir, projectRoot, catalog });
       for (const host of hosts) {
         const { picks, notes } = await collectRolePicks({ catalog, projectRoot, homeDir, readRoute: deps.readRoute,
           ...(['claude-code', 'codex', 'opencode'].includes(host.id) ? { host: host.id } : {}) });
         result.notes.push(...notes);
         const outcome = yes
-          ? await applyRoleFiles({ host: host.id, projectRoot, catalog, picks, env, yes, now: deps.now })
-          : await planRoleFiles({ host: host.id, projectRoot, catalog, picks, env });
+          ? await applyRoleFiles({ host: host.id, projectRoot, catalog, picks, env, yes, now: deps.now, activeRoles })
+          : await planRoleFiles({ host: host.id, projectRoot, catalog, picks, env, activeRoles });
         result.hosts.push(stripPlan(outcome));
         if (outcome.registration?.reason) result.warnings.push(`${host.id}: generated agent names not registered: ${outcome.registration.reason}`);
       }

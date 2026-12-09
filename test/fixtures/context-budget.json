@@ -17,10 +17,18 @@
     "claude-md-block": {
       "baselineBytes": 785,
       "baselineChars": 785,
-      "budgetBytes": 785,
+      "budgetBytes": 796,
       "measuredAt": "2026-11-10",
       "measuredAtCommit": "202f5a1ca5101efd707dff809e30fc09978e2830",
-      "input": "Block written between the kairo:claude-md markers, rendered by renderClaudeMdSection (no inputs)."
+      "input": "Block written between the kairo:claude-md markers, rendered by renderClaudeMdSection (no inputs).",
+      "increases": [
+        {
+          "date": "2026-12-09",
+          "fromBytes": 785,
+          "toBytes": 796,
+          "reason": "L2 U3 owner decision (Derived names): the delegation list names the canonical kairo-test-repro-runner and kairo-technical-lead instead of the legacy aliases kairo-test-runner and kairo-architect; the longer names add 11 bytes."
+        }
+      ]
     },
     "agent-description:kairo-codex": {
       "baselineBytes": 54,
@@ -198,22 +206,6 @@
       "measuredAtCommit": "202f5a1ca5101efd707dff809e30fc09978e2830",
       "input": "full agent definition file rendered by renderKitAgent"
     },
-    "kit-agent-description:kairo-test-runner": {
-      "baselineBytes": 120,
-      "baselineChars": 120,
-      "budgetBytes": 120,
-      "measuredAt": "2026-11-10",
-      "measuredAtCommit": "202f5a1ca5101efd707dff809e30fc09978e2830",
-      "input": "description line (what a session lists) rendered by renderKitAgent"
-    },
-    "kit-agent-file:kairo-test-runner": {
-      "baselineBytes": 1167,
-      "baselineChars": 1167,
-      "budgetBytes": 1167,
-      "measuredAt": "2026-11-10",
-      "measuredAtCommit": "202f5a1ca5101efd707dff809e30fc09978e2830",
-      "input": "full agent definition file rendered by renderKitAgent"
-    },
     "kit-agent-description:kairo-deliverer": {
       "baselineBytes": 114,
       "baselineChars": 114,
@@ -242,22 +234,6 @@
       "baselineBytes": 1075,
       "baselineChars": 1075,
       "budgetBytes": 1075,
-      "measuredAt": "2026-11-10",
-      "measuredAtCommit": "202f5a1ca5101efd707dff809e30fc09978e2830",
-      "input": "full agent definition file rendered by renderKitAgent"
-    },
-    "kit-agent-description:kairo-architect": {
-      "baselineBytes": 156,
-      "baselineChars": 156,
-      "budgetBytes": 156,
-      "measuredAt": "2026-11-10",
-      "measuredAtCommit": "202f5a1ca5101efd707dff809e30fc09978e2830",
-      "input": "description line (what a session lists) rendered by renderKitAgent"
-    },
-    "kit-agent-file:kairo-architect": {
-      "baselineBytes": 1268,
-      "baselineChars": 1268,
-      "budgetBytes": 1268,
       "measuredAt": "2026-11-10",
       "measuredAtCommit": "202f5a1ca5101efd707dff809e30fc09978e2830",
       "input": "full agent definition file rendered by renderKitAgent"
@@ -471,19 +447,19 @@
       "input": "full agent definition file rendered by renderKitAgent"
     },
     "kit-agent-description:kairo-technical-lead": {
-      "baselineBytes": 162,
-      "baselineChars": 162,
-      "budgetBytes": 162,
-      "measuredAt": "2026-11-10",
-      "measuredAtCommit": "202f5a1ca5101efd707dff809e30fc09978e2830",
+      "baselineBytes": 156,
+      "baselineChars": 156,
+      "budgetBytes": 156,
+      "measuredAt": "2026-12-09",
+      "measuredAtCommit": "3de070c9ea73b80cd7927476792afcbae0ce9685",
       "input": "description line (what a session lists) rendered by renderKitAgent"
     },
     "kit-agent-file:kairo-technical-lead": {
-      "baselineBytes": 1384,
-      "baselineChars": 1384,
-      "budgetBytes": 1384,
-      "measuredAt": "2026-11-10",
-      "measuredAtCommit": "202f5a1ca5101efd707dff809e30fc09978e2830",
+      "baselineBytes": 1278,
+      "baselineChars": 1278,
+      "budgetBytes": 1278,
+      "measuredAt": "2026-12-09",
+      "measuredAtCommit": "3de070c9ea73b80cd7927476792afcbae0ce9685",
       "input": "full agent definition file rendered by renderKitAgent"
     },
     "kit-agent-description:kairo-execution-coordinator": {
@@ -521,17 +497,25 @@
     "kit-agent-description:kairo-test-repro-runner": {
       "baselineBytes": 116,
       "baselineChars": 116,
-      "budgetBytes": 116,
+      "budgetBytes": 120,
       "measuredAt": "2026-11-10",
       "measuredAtCommit": "202f5a1ca5101efd707dff809e30fc09978e2830",
-      "input": "description line (what a session lists) rendered by renderKitAgent"
+      "input": "description line (what a session lists) rendered by renderKitAgent",
+      "increases": [
+        {
+          "date": "2026-12-09",
+          "fromBytes": 116,
+          "toBytes": 120,
+          "reason": "L2 U3 owner decision (Derived names): kairo-test-repro-runner is the canonical agent and keeps the description of the former kairo-test-runner (the leaner test-runner file body 1179 bytes replaces the 1418-byte derived one)."
+        }
+      ]
     },
     "kit-agent-file:kairo-test-repro-runner": {
-      "baselineBytes": 1418,
-      "baselineChars": 1418,
-      "budgetBytes": 1418,
-      "measuredAt": "2026-11-10",
-      "measuredAtCommit": "202f5a1ca5101efd707dff809e30fc09978e2830",
+      "baselineBytes": 1179,
+      "baselineChars": 1179,
+      "budgetBytes": 1179,
+      "measuredAt": "2026-12-09",
+      "measuredAtCommit": "3de070c9ea73b80cd7927476792afcbae0ce9685",
       "input": "full agent definition file rendered by renderKitAgent"
     },
     "kit-agent-description:kairo-frontier-authority": {

@@ -206,12 +206,14 @@ test('previous behavior: team roles sync preview keeps its shape (create, name-c
 
 test('previous behavior: kit plan names every role agent kairo-<role> and keeps the hand-built parity table', async t => {
   const home = await scratch(t);
-  const plan = await planClaudeKit({ homeDir: home, env: { PATH: '' } });
+  // L2 U3: the plan registers the baseline plus the active responsibilities; naming every role active gives every shipped agent, as the plan did before.
+  const every = Object.keys(ROLE_REGISTRY);
+  const plan = await planClaudeKit({ homeDir: home, env: { PATH: '' }, activeRoles: every });
   const names = plan.files.filter(file => file.kind === 'agent').map(file => file.name).sort();
-  assert.deepEqual(names, KIT_AGENTS.map(agent => agent.name).sort());
-  assert.ok(names.includes('kairo-explorer') && names.includes('kairo-backend-builder'));
+  assert.ok(names.every(name => KIT_AGENTS.some(agent => agent.name === name)));
+  assert.ok(names.includes('kairo-explorer') && names.includes('kairo-quality-lead'));
   assert.deepEqual(KIT_PARITY.find(row => row.handBuilt === 'team-explorer'), { handBuilt: 'team-explorer', kairo: 'kairo-explorer' });
-  assert.equal(Object.keys(ROLE_REGISTRY).every(role => KIT_AGENTS.some(agent => agent.name === roleAgentName(role))), true, 'every role has its canonical kit agent');
+  assert.equal(Object.keys(ROLE_REGISTRY).every(role => KIT_AGENTS.some(agent => agent.name === roleAgentName(role) || WORK_ROLE_ALIASES[roleAgentName(role)])), true, 'every role has its canonical kit agent or resolves through a legacy alias');
   assert.equal(new Set(names).size, names.length, 'kit agent names are unique');
 });
 

@@ -55,7 +55,8 @@ import {
   INSUFFICIENT_EVIDENCE, buildDefaultEvidenceRegistry, classifyRoleEvidence, countQualifyingCandidates, createEvidencePolicy, describeEvidenceRow, readOpenRouterCacheOnly, summarizeEvidence
 } from './default-evidence.js';
 import { withAptitudeEvidence } from '../intelligence/role-aptitude-evidence.js';
-import { evaluateAgentLaunch, readUserAgentNames, resolveRoleLaunch } from './claude-hooks.js';
+import { readUserAgentNames } from './claude-hooks.js';
+import { responsibilityLaunchState } from './responsibility-launch.js';
 import { LAUNCH_REASON, NATIVE_AGENT_FOR_SEAT, mapSeatsToNativeAgents, nativeAgentCoverage, readInstalledAgents, resolveSeatLaunch } from './native-agent-map.js';
 
 export { NATIVE_AGENT_FOR_SEAT, mapSeatsToNativeAgents };
@@ -861,14 +862,13 @@ export function composeDefaultPreset({ preflight, aaModels = [], capability = nu
     return superseded.length ? { ...row, causes: [...row.causes, ...superseded] } : row;
   });
 
+  // The launch state of each role comes from the responsibility registry (L2 U3): `state` is launchable, registered, unregistered or not-a-responsibility.
+  const knownAgents = new Set([...userAgents, ...installedAgents.keys()]);
   const launchability = built.roles.map((role) => {
-    const agent = roleAgentName(role);
-    const verdict = evaluateAgentLaunch(agent, roleCatalog, userAgents);
-    // A role is launchable only through an installed agent under an accepted name (canonical, legacy, team-* alias); a registered name alone is not enough.
-    const launchAgent = resolveRoleLaunch({ role, catalog: roleCatalog, known: new Set([...userAgents, ...installedAgents.keys()]) });
+    const { state, agent, launchable, launchAgent, reason } = responsibilityLaunchState({ role, catalog: roleCatalog, known: knownAgents });
     const seat = [...recommended, ...provisional].find((entry) => entry.role === role);
     const launch = seat ? seat.launch : { agent, source: null, launchable: false, modelPinned: false, pinnedModel: null, reasonCode: LAUNCH_REASON.NO_SEAT, reason: `${LAUNCH_REASON.NO_SEAT}: the role has no eligible candidate` };
-    return { role, agent, launchable: launchAgent !== null, launchAgent, reason: launchAgent !== null ? null : verdict.allowed === true ? `${role}: no installed agent runs it ('${agent}' is registered but no agent file is installed). Run kairo team roles sync to install agents.` : verdict.reason, launch };
+    return { role, agent, launchable, launchAgent, state, reason, launch };
   });
   const launchSummary = summarizeLaunch(recommended, provisional);
   const arena = associateLmarenaRows(lmarenaRows ?? [], catalogs).matched;

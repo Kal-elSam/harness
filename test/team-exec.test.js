@@ -21,6 +21,11 @@ const prompt = 'Keep `code`, $HOME and <tag> intact.\n';
 const seatedAs = options => async (args, deps) => args.launchProtocol !== undefined ? readTeamRoute(args, deps)
   : { decision: 'ROUTED', role: args.role, provider: options.provider, model: { modelId: options.model } };
 const seatedExec = async (options, deps = {}) => (await import('../src/global/team/team-exec.js')).runTeamExecCli(options, { readTeamRoute: seatedAs(options), ...deps });
+// L2 U3: the exhaustion fallback names an installed agent only, so a test that expects a name installs that agent first.
+async function installAgents(f, ...names) {
+  await mkdir(join(f.home, '.claude', 'agents'), { recursive: true });
+  for (const name of names) await writeFile(join(f.home, '.claude', 'agents', `${name}.md`), `---\nname: ${name}\n---\nbody\n`);
+}
 async function setup(t, result = {}) {
   const home = await mkdtemp(join(tmpdir(), 'team-exec-'));
   t.after(() => rm(home, { recursive: true, force: true }));
@@ -152,6 +157,7 @@ test('exec refuses an unknown Codex model for a governed role before spawn or le
 test('exec streams stderr, preserves child exit code and records exhaustion', async t => {
   const runTeamExecCli = seatedExec;
   const f = await setup(t, { stdout: 'partial\n', stderr: 'Error: usage_limit_reached\n', code: 17 });
+  await installAgents(f, 'kairo-builder');
   assert.equal(await runTeamExecCli({ provider: 'codex', model: 'test', role: 'Builder' }, f.deps), 17);
   assert.equal(f.output.join(''), 'status: blocked\nreason: Error: usage_limit_reached\nfallback: kairo-builder\n'); assert.equal(f.errors.join(''), 'Error: usage_limit_reached\n');
   const rows = (await readFile(launchLedgerPath(f.home, f.home), 'utf8')).trim().split('\n').map(JSON.parse);
@@ -160,6 +166,7 @@ test('exec streams stderr, preserves child exit code and records exhaustion', as
 test('exec exhaustion fallback names the Kairo Claude agent of the role', async t => {
   const runTeamExecCli = seatedExec;
   const f = await setup(t, { stderr: 'Error: usage_limit_reached\n', code: 1 });
+  await installAgents(f, 'kairo-reviewer');
   assert.equal(await runTeamExecCli({ provider: 'codex', model: 'test', role: 'Reviewer' }, f.deps), 1);
   assert.match(f.output.join(''), /\nfallback: kairo-reviewer\n$/);
 });
@@ -230,6 +237,7 @@ for (const [role, fallback] of [['Debugger (fix)', 'kairo-debugger-fix'], ['Back
   test(`exec exhaustion keeps the role: ${role} falls back to ${fallback}`, async t => {
     const runTeamExecCli = seatedExec;
     const f = await setup(t, { stderr: 'Error: usage_limit_reached\n', code: 1 });
+    await installAgents(f, fallback);
     assert.equal(await runTeamExecCli({ provider: 'codex', model: 'test', role }, f.deps), 1);
     assert.match(f.output.join(''), new RegExp(`\\nfallback: ${fallback}\\n$`));
   });

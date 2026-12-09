@@ -13,7 +13,7 @@ import {
 } from '../src/global/hosts/claude-kit.js';
 import { renderWrapperAgent } from '../src/global/hosts/claude-code.js';
 import { ROLE_REGISTRY } from '../src/global/intelligence/role-registry.js';
-import { loadProjectRoleCatalog, agentNameToRole, isGentleOwnedActor, roleAgentName } from '../src/global/intelligence/role-catalog.js';
+import { loadProjectRoleCatalog, agentNameToRole, isGentleOwnedActor, roleAgentName, WORK_ROLE_ALIASES } from '../src/global/intelligence/role-catalog.js';
 
 const packageRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
 const kairoBin = join(packageRoot, 'bin/kairo.js');
@@ -31,11 +31,15 @@ async function fixture(t, commands = []) {
 
 const agentsDir = home => join(home, '.claude', 'agents');
 const claudeMd = home => join(home, '.claude', 'CLAUDE.md');
-const CORE_NAMES = ['kairo-architect', 'kairo-builder', 'kairo-deliverer', 'kairo-explorer', 'kairo-reviewer', 'kairo-test-runner'];
-const NAMES = KIT_AGENTS.map(a => a.name).sort();
+const CORE_NAMES = ['kairo-technical-lead', 'kairo-builder', 'kairo-deliverer', 'kairo-explorer', 'kairo-reviewer', 'kairo-test-repro-runner'];
+// L2 U3: the kit registers the baseline responsibilities (the delegation set of the CLAUDE.md block) plus the project's active ones, not every role.
+const BASELINE_NAMES = [...CORE_NAMES].sort();
+// Legacy role ids whose derived name is a legacy alias of another role (kairo-architect, kairo-test-runner) are never shipped.
+const SHIPPED = Object.keys(ROLE_REGISTRY).filter(role => (WORK_ROLE_ALIASES[roleAgentName(role)] ?? role) === role);
 
-test('kit lists the six core agents plus one per catalog role and never a gentle-ai actor', () => {
-  assert.deepEqual(KIT_AGENTS.map(a => a.name).sort(), [...new Set([...CORE_NAMES, ...Object.keys(ROLE_REGISTRY).map(roleAgentName)])].sort());
+test('kit lists the six core agents plus one per shipped catalog role and never a gentle-ai actor or a legacy alias name', () => {
+  assert.deepEqual(KIT_AGENTS.map(a => a.name).sort(), [...new Set([...CORE_NAMES, ...SHIPPED.map(roleAgentName)])].sort());
+  for (const legacy of ['kairo-architect', 'kairo-test-runner']) assert.equal(KIT_AGENTS.some(a => a.name === legacy), false, legacy);
   for (const agent of KIT_AGENTS) {
     assert.equal(isGentleOwnedActor(agent.name), false);
     assert.equal(isGentleOwnedActor(agent.role), false);
@@ -48,7 +52,7 @@ test('kit lists the six core agents plus one per catalog role and never a gentle
 });
 
 test('every catalog role renders its own agent named kairo- plus the kebab-case role', () => {
-  for (const [role, entry] of Object.entries(ROLE_REGISTRY)) {
+  for (const role of SHIPPED) {
     const name = roleAgentName(role);
     const { content } = renderKitAgent(name);
     assert.match(content, new RegExp(`^---\\nname: ${name}\\n`), name);
@@ -81,8 +85,8 @@ test('available responsibilities render read-only agents; only the Researcher ge
 test('unchanged core agents retain bytes; test runner uses the split-role name', () => {
   const digest = name => createHash('sha256').update(renderKitAgent(name).content).digest('hex').slice(0, 16);
   assert.deepEqual(Object.fromEntries(CORE_NAMES.map(name => [name, digest(name)])), {
-    'kairo-architect': '9918d4e05d2c88ac', 'kairo-builder': '7e220571a5990f25', 'kairo-deliverer': '40441c9bd7238e6b',
-    'kairo-explorer': 'cd87e5ef20721814', 'kairo-reviewer': '6c879aaaa77f1d6d', 'kairo-test-runner': '078cffdc01e704fa'
+    'kairo-technical-lead': '7ab4881eae16b064', 'kairo-builder': '7e220571a5990f25', 'kairo-deliverer': '40441c9bd7238e6b',
+    'kairo-explorer': 'cd87e5ef20721814', 'kairo-reviewer': '6c879aaaa77f1d6d', 'kairo-test-repro-runner': '39b1d804df218f15'
   });
 });
 
@@ -105,9 +109,9 @@ test('parity table maps every hand-built team-* agent and keeps the gentle-ai ga
   assert.equal(byHand['team-builder'].kairo, 'kairo-builder');
   assert.equal(byHand['team-builder-codex'].kairo, 'kairo-builder');
   assert.equal(byHand['team-explorer'].kairo, 'kairo-explorer');
-  assert.equal(byHand['team-test-runner'].kairo, 'kairo-test-runner');
+  assert.equal(byHand['team-test-runner'].kairo, 'kairo-test-repro-runner');
   assert.equal(byHand['team-reviewer-codex'].kairo, 'kairo-reviewer');
-  assert.equal(byHand['team-plan-critic-codex'].kairo, 'kairo-architect');
+  assert.equal(byHand['team-plan-critic-codex'].kairo, 'kairo-technical-lead');
   assert.equal(byHand['team-jd-judge-codex'].kairo, null);
   // Step 4: the Researcher and Change Verifier are available responsibilities with their own agents; no gap remains but gentle-ai's judge.
   assert.equal(byHand['team-researcher'].kairo, 'kairo-researcher');
@@ -135,7 +139,7 @@ test('builder agent carries the hand-built builder rules plus the context tools'
 });
 
 test('explorer and reviewer agents are read-only, tester only runs commands', () => {
-  for (const name of ['kairo-explorer', 'kairo-reviewer', 'kairo-architect']) {
+  for (const name of ['kairo-explorer', 'kairo-reviewer', 'kairo-technical-lead']) {
     const { content } = renderKitAgent(name);
     assert.match(content, /\ntools: Read, Grep, Glob, Bash, mcp__codegraph__codegraph_explore\n/, name);
     assert.doesNotMatch(content.split('\n').find(l => l.startsWith('tools:')), /Edit|Write/, name);
@@ -144,7 +148,7 @@ test('explorer and reviewer agents are read-only, tester only runs commands', ()
   }
   assert.doesNotMatch(renderKitAgent('kairo-explorer').content, /\nmodel:/);
   assert.match(renderKitAgent('kairo-explorer').content, /path:line/);
-  const tester = renderKitAgent('kairo-test-runner').content;
+  const tester = renderKitAgent('kairo-test-repro-runner').content;
   assert.doesNotMatch(tester, /\nmodel:/);
   assert.match(tester, /\ntools: Bash, Read\n/);
   assert.match(tester, /Do NOT fix failures/);
@@ -176,14 +180,14 @@ test('plan previews and writes nothing; apply installs agents and installed wrap
   const f = await fixture(t, ['codex', 'gemini']);
   const plan = await planClaudeKit({ homeDir: f.homeDir, env: f.env });
   assert.equal(plan.applied, false);
-  assert.deepEqual(plan.files.map(x => x.action), Array(NAMES.length + 3).fill('create'));
+  assert.deepEqual(plan.files.map(x => x.action), Array(BASELINE_NAMES.length + 3).fill('create'));
   assert.equal(existsSync(agentsDir(f.homeDir)), false);
   assert.equal((await applyClaudeKit({ homeDir: f.homeDir, env: f.env })).applied, false);
   assert.equal(existsSync(agentsDir(f.homeDir)), false);
 
   const done = await applyClaudeKit({ homeDir: f.homeDir, env: f.env, yes: true });
   assert.equal(done.applied, true);
-  assert.deepEqual((await readdir(agentsDir(f.homeDir))).sort(), [...NAMES, 'kairo-codex', 'kairo-gemini'].map(n => `${n}.md`).sort());
+  assert.deepEqual((await readdir(agentsDir(f.homeDir))).sort(), [...BASELINE_NAMES, 'kairo-codex', 'kairo-gemini'].map(n => `${n}.md`).sort());
   assert.equal(await readFile(join(agentsDir(f.homeDir), 'kairo-builder.md'), 'utf8'), renderKitAgent('kairo-builder').content);
   assert.equal(await readFile(join(agentsDir(f.homeDir), 'kairo-codex.md'), 'utf8'), renderWrapperAgent('codex').content);
   const again = await applyClaudeKit({ homeDir: f.homeDir, env: f.env, yes: true });
@@ -208,7 +212,7 @@ test('apply backs up an owned stale agent and never touches foreign files, symli
   await mkdir(dir, { recursive: true });
   const stale = '<!-- kairo-role: v1 host=claude-code role=kairo-builder -->\nold\n';
   await writeFile(join(dir, 'kairo-builder.md'), stale);
-  await writeFile(join(dir, 'kairo-test-runner.md'), 'my own tester\n');
+  await writeFile(join(dir, 'kairo-test-repro-runner.md'), 'my own tester\n');
   await writeFile(join(dir, 'team-builder.md'), 'hand built\n');
   const target = join(f.root, 'target.md');
   await writeFile(target, 'target\n');
@@ -217,9 +221,9 @@ test('apply backs up an owned stale agent and never touches foreign files, symli
   const action = name => done.files.find(x => x.name === name).action;
   assert.equal(action('kairo-builder'), 'update');
   assert.equal(await readFile(done.files.find(x => x.name === 'kairo-builder').backupPath, 'utf8'), stale);
-  assert.equal(action('kairo-test-runner'), 'skip-foreign');
+  assert.equal(action('kairo-test-repro-runner'), 'skip-foreign');
   assert.equal(action('kairo-explorer'), 'skip-foreign');
-  assert.equal(await readFile(join(dir, 'kairo-test-runner.md'), 'utf8'), 'my own tester\n');
+  assert.equal(await readFile(join(dir, 'kairo-test-repro-runner.md'), 'utf8'), 'my own tester\n');
   assert.equal(await readFile(join(dir, 'team-builder.md'), 'utf8'), 'hand built\n');
   assert.equal((await lstat(join(dir, 'kairo-explorer.md'))).isSymbolicLink(), true);
   assert.equal(await readFile(target, 'utf8'), 'target\n');
@@ -321,7 +325,8 @@ test('kairo setup installs the Claude Code kit, a Kairo CLAUDE.md section and ke
   const real = run(['--confirm', '--agents', 'claude']);
   assert.equal(real.status, 0, real.stderr);
   assert.match(real.stdout, /Claude Code kit/);
-  for (const name of NAMES) assert.ok(existsSync(join(agentsDir(f.homeDir), `${name}.md`)), name);
+  for (const name of BASELINE_NAMES) assert.ok(existsSync(join(agentsDir(f.homeDir), `${name}.md`)), name);
+  assert.deepEqual((await readdir(agentsDir(f.homeDir))).sort(), BASELINE_NAMES.map(name => `${name}.md`), 'setup registers the baseline responsibilities only');
   const text = await readFile(claudeMd(f.homeDir), 'utf8');
   assert.ok(text.startsWith('# mine'));
   assert.ok(text.includes('harness:managed:start'), 'existing managed block still written');
@@ -356,19 +361,19 @@ test('a file that appears or changes after planning is never overwritten', async
   const f = await fixture(t);
   const dir = agentsDir(f.homeDir);
   await mkdir(dir, { recursive: true });
-  const owned = '<!-- kairo-role: v1 host=claude-code role=kairo-test-runner -->\nold\n';
-  await writeFile(join(dir, 'kairo-test-runner.md'), owned);
+  const owned = '<!-- kairo-role: v1 host=claude-code role=kairo-test-repro-runner -->\nold\n';
+  await writeFile(join(dir, 'kairo-test-repro-runner.md'), owned);
   const done = await applyClaudeKit({ homeDir: f.homeDir, env: f.env, yes: true, afterPlan: async () => {
     await writeFile(join(dir, 'kairo-builder.md'), 'user wrote this meanwhile\n');
-    await writeFile(join(dir, 'kairo-test-runner.md'), 'user edited this meanwhile\n');
+    await writeFile(join(dir, 'kairo-test-repro-runner.md'), 'user edited this meanwhile\n');
     await writeFile(claudeMd(f.homeDir), 'user CLAUDE.md written meanwhile\n');
   } });
   const action = name => done.files.find(x => x.name === name).action;
   assert.equal(await readFile(join(dir, 'kairo-builder.md'), 'utf8'), 'user wrote this meanwhile\n');
-  assert.equal(await readFile(join(dir, 'kairo-test-runner.md'), 'utf8'), 'user edited this meanwhile\n');
+  assert.equal(await readFile(join(dir, 'kairo-test-repro-runner.md'), 'utf8'), 'user edited this meanwhile\n');
   assert.equal(await readFile(claudeMd(f.homeDir), 'utf8'), 'user CLAUDE.md written meanwhile\n');
   assert.equal(action('kairo-builder'), 'skip-changed');
-  assert.equal(action('kairo-test-runner'), 'skip-changed');
+  assert.equal(action('kairo-test-repro-runner'), 'skip-changed');
   assert.equal(done.claudeMd.action, 'skip-changed');
   assert.equal(action('kairo-explorer'), 'create');
 });
@@ -377,21 +382,21 @@ test('an update never loses an edit made during publication: every version lands
   const f = await fixture(t);
   const dir = agentsDir(f.homeDir);
   await mkdir(dir, { recursive: true });
-  const owned = '<!-- kairo-role: v1 host=claude-code role=kairo-test-runner -->\nold\n';
+  const owned = '<!-- kairo-role: v1 host=claude-code role=kairo-test-repro-runner -->\nold\n';
   const ownedBuilder = '<!-- kairo-role: v1 host=claude-code role=kairo-builder -->\nold\n';
-  await writeFile(join(dir, 'kairo-test-runner.md'), owned);
+  await writeFile(join(dir, 'kairo-test-repro-runner.md'), owned);
   await writeFile(join(dir, 'kairo-builder.md'), ownedBuilder);
   const done = await applyClaudeKit({ homeDir: f.homeDir, env: f.env, yes: true, now: () => 9,
     // tester: the user edits just before Kairo moves it aside; builder: the user recreates it right after.
-    beforeMove: async path => { if (path.endsWith('kairo-test-runner.md')) await writeFile(path, 'user edit before move\n'); },
+    beforeMove: async path => { if (path.endsWith('kairo-test-repro-runner.md')) await writeFile(path, 'user edit before move\n'); },
     afterMove: async path => { if (path.endsWith('kairo-builder.md')) await writeFile(path, 'user edit after move\n'); } });
   const entry = name => done.files.find(x => x.name === name);
-  assert.equal(entry('kairo-test-runner').action, 'skip-changed');
-  assert.equal(await readFile(join(dir, 'kairo-test-runner.md'), 'utf8'), 'user edit before move\n');
+  assert.equal(entry('kairo-test-repro-runner').action, 'skip-changed');
+  assert.equal(await readFile(join(dir, 'kairo-test-repro-runner.md'), 'utf8'), 'user edit before move\n');
   assert.equal(entry('kairo-builder').action, 'skip-changed');
   assert.equal(await readFile(join(dir, 'kairo-builder.md'), 'utf8'), 'user edit after move\n');
   assert.equal(await readFile(entry('kairo-builder').backupPath, 'utf8'), ownedBuilder);
-  const leftovers = (await readdir(dir)).filter(name => name.startsWith('kairo-test-runner.md.kairo-backup'));
+  const leftovers = (await readdir(dir)).filter(name => name.startsWith('kairo-test-repro-runner.md.kairo-backup'));
   assert.deepEqual(leftovers, [], 'a restored file leaves no backup behind');
 });
 
@@ -399,12 +404,12 @@ test('two concurrent setups never share a backup name, so the original bytes sur
   const f = await fixture(t);
   const dir = agentsDir(f.homeDir);
   await mkdir(dir, { recursive: true });
-  const original = '<!-- kairo-role: v1 host=claude-code role=kairo-test-runner -->\noriginal\n';
-  await writeFile(join(dir, 'kairo-test-runner.md'), original);
+  const original = '<!-- kairo-role: v1 host=claude-code role=kairo-test-repro-runner -->\noriginal\n';
+  await writeFile(join(dir, 'kairo-test-repro-runner.md'), original);
   let reachedMove, releaseB;
   const bAtMove = new Promise(resolve => { reachedMove = resolve; });
   const bMayMove = new Promise(resolve => { releaseB = resolve; });
-  const tester = path => path.endsWith('kairo-test-runner.md');
+  const tester = path => path.endsWith('kairo-test-repro-runner.md');
   // B plans and picks its backup name, then pauses; A runs to completion with the same stamp; then B resumes.
   const b = applyClaudeKit({ homeDir: f.homeDir, env: f.env, yes: true, now: () => 5,
     beforeMove: async path => { if (tester(path)) { reachedMove(); await bMayMove; } } });
@@ -412,10 +417,10 @@ test('two concurrent setups never share a backup name, so the original bytes sur
   await applyClaudeKit({ homeDir: f.homeDir, env: f.env, yes: true, now: () => 5 });
   releaseB();
   await b;
-  const backups = (await readdir(dir)).filter(name => name.startsWith('kairo-test-runner.md.kairo-backup'));
+  const backups = (await readdir(dir)).filter(name => name.startsWith('kairo-test-repro-runner.md.kairo-backup'));
   const contents = await Promise.all(backups.map(name => readFile(join(dir, name), 'utf8')));
   assert.ok(contents.includes(original), 'the original bytes are kept in a backup');
-  assert.equal(await readFile(join(dir, 'kairo-test-runner.md'), 'utf8'), renderKitAgent('kairo-test-runner').content);
+  assert.equal(await readFile(join(dir, 'kairo-test-repro-runner.md'), 'utf8'), renderKitAgent('kairo-test-repro-runner').content);
 });
 
 test('command file: foreign is kept, owned stale is updated with a backup, symlink is skipped', async t => {
@@ -451,5 +456,5 @@ test('command file: foreign is kept, owned stale is updated with a backup, symli
 test('summary counts agent files and the command file separately', async t => {
   const f = await fixture(t);
   const [line] = summarizeClaudeKit(await applyClaudeKit({ homeDir: f.homeDir, env: f.env, yes: true }));
-  assert.match(line, new RegExp(`^Claude Code kit: ${NAMES.length} agent file\\(s\\) and 1 command file\\(s\\) installed, 0 unchanged, 0 skipped`));
+  assert.match(line, new RegExp(`^Claude Code kit: ${BASELINE_NAMES.length} agent file\\(s\\) and 1 command file\\(s\\) installed, 0 unchanged, 0 skipped`));
 });

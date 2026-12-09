@@ -41,7 +41,9 @@ import { ROLE_REGISTRY } from '../intelligence/role-registry.js';
 import { EXECUTION_ID_ENV, SCRATCH_DIR_ENV, createScratchRoot, removeScratchRoot } from './scratch-root.js';
 import { listRunRecords } from '../runtime/run-store.js';
 import { resolveActiveHost, hostTransport, HOST_TRANSPORTS, GOVERNED_EXEC_PROVIDERS } from '../hosts/active-host.js';
-import { kitAgentForRole } from '../hosts/claude-kit.js';
+import { KIT_AGENTS, kitAgentForRole } from '../hosts/claude-kit.js';
+import { loadProjectRoleCatalog } from '../intelligence/role-catalog.js';
+import { readUserAgentNames, resolveRoleLaunch } from './claude-hooks.js';
 import { readCodexModels } from '../observability/codex-models.js';
 import { readOpenCodeModels } from '../observability/opencode-models.js';
 import { readClaudeModels } from '../observability/claude-models.js';
@@ -88,6 +90,19 @@ export async function isCatalogModelExecutable({ provider, model, cwd, readCatal
   // Billing (slice 1): an allowed entitlement never admits a model billing blocks.
   return Boolean(entry && entry.accessMode === 'automatic' && !catalogRowBillingGate(entry)
     && ['allowed', 'not_applicable'].includes(entry.entitlement));
+}
+
+/**
+ * The Claude-native agent that can take over `role` after an exhaustion: an INSTALLED agent under an accepted name (resolveRoleLaunch), never one that
+ * only derives from the role. Null when the role has no kit agent (unknown role: no fallback line); `agent: null` when none is installed.
+ */
+async function installedFallbackAgent({ role, homeDir, projectRoot }) {
+  const kitName = kitAgentForRole(role);
+  const resolved = kitName ? KIT_AGENTS.find(agent => agent.name === kitName)?.role : null;
+  if (!resolved) return null;
+  const catalog = loadProjectRoleCatalog({ projectRoot });
+  const known = await readUserAgentNames([join(homeDir, '.claude', 'agents'), join(projectRoot, '.claude', 'agents')]);
+  return { role: resolved, agent: resolveRoleLaunch({ role: resolved, catalog, known }) };
 }
 
 /** Cached executability only: never probes a provider or substitutes a model. */
@@ -971,8 +986,10 @@ export async function runTeamExecCli(options, deps = {}) {
     const stdout = deps.stdout ?? process.stdout;
     if (exhaustion) {
       // Same contract as the hand-built agents; the fallback is the Claude-native Kairo agent of the role.
-      const fallback = kitAgentForRole(options.role);
-      stdout.write(`status: blocked\nreason: ${exhaustion.reason}\n${fallback ? `fallback: ${fallback}\n` : ''}`);
+      const fallback = await installedFallbackAgent({ role: options.role, homeDir, projectRoot });
+      const fallbackLine = !fallback ? '' : fallback.agent ? `fallback: ${fallback.agent}\n`
+        : `fallback-unavailable: no installed agent runs ${fallback.role} (run kairo team roles sync to install agents)\n`;
+      stdout.write(`status: blocked\nreason: ${exhaustion.reason}\n${fallbackLine}`);
     } else if (options.provider === 'codex') {
       const message = lastCodexAgentMessage(childResult.stdout);
       stdout.write(message === null ? withoutCodexThreadLines(childResult.stdout) : `${message}\n`);

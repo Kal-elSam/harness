@@ -229,7 +229,7 @@ export async function buildSetupChangePreview({
   // ---------------------------------------------------------------- Claude Code kit
   if (claudeEligible) {
     try {
-      const kit = await planClaudeKit({ homeDir });
+      const kit = await planClaudeKit({ homeDir, projectRoot });
       const boundary = join(homeDir, '.claude');
       for (const file of kit.files) {
         const path = file.path;

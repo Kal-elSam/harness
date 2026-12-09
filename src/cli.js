@@ -50,6 +50,7 @@ import { runAaKeyCli } from "./global/observability/artificial-analysis-key.js";
 import { runGlobalRun, runGlobalRuns } from "./global/runtime/run-cli.js";
 import { parseRuntimeArgs } from "./global/runtime/runtime-cli.js";
 import { runArchitectCli, runPlansCli } from "./global/architect/architect-cli.js";
+import { resolveProjectRoot } from "./global/architect/architect-store.js";
 import { runGlobalReview, runGlobalReviews } from "./global/runtime/review/review-cli.js";
 import { runGlobalMonitor } from "./global/runtime/monitor/monitor-cli.js";
 import { runGlobalAlerts } from "./global/runtime/alerts/alert-cli.js";
@@ -82,7 +83,10 @@ async function runClaudeKitStep(options, { strict = false } = {}) {
   if (!shouldRunClaudeSetup(options)) return;
   const homeDir = resolveHomeDir();
   try {
-    const result = await applyClaudeKit({ homeDir, yes: options.dryRun !== true });
+    // The kit registers the baseline plus the active responsibilities of the project setup runs in; outside a project, the baseline only.
+    let projectRoot = null;
+    try { projectRoot = await resolveProjectRoot(options.cwd); } catch { /* Global setup is valid outside Git. */ }
+    const result = await applyClaudeKit({ homeDir, projectRoot, yes: options.dryRun !== true });
     if (!options.json) for (const line of summarizeClaudeKit(result)) console.log(line);
   } catch (error) {
     if (strict) throw error;

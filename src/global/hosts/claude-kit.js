@@ -7,7 +7,9 @@ import { contextTools, markerText, quote } from "./render.js";
 import { isOurs } from "./plan.js";
 import claudeCode from "./claude-code.js";
 import { ROLE_REGISTRY } from "../intelligence/role-registry.js";
-import { roleAgentName } from "../intelligence/role-catalog.js";
+import { WORK_ROLE_ALIASES, loadProjectRoleCatalog, roleAgentName } from "../intelligence/role-catalog.js";
+import { BASELINE_RESPONSIBILITIES } from "../intelligence/responsibility-registry.js";
+import { readActiveRoles } from "./active-roles.js";
 
 /**
  * Claude Code kit: the generic, user-scope version of the hand-built team-*
@@ -15,14 +17,18 @@ import { roleAgentName } from "../intelligence/role-catalog.js";
  * per launch (kairo-router), and a non-Claude pick runs through the kairo-<provider>
  * transport wrappers. No model or effort is hardcoded here (S17): the host default applies until
  * Kairo's route (`kairo team route --role ROLE`, with its effort) picks them per launch. gentle-ai review and judge actors are never part of the kit.
+ * KIT_AGENTS is the pool of agents that can be rendered, not what is installed: the plan registers only the baseline responsibilities plus the
+ * active ones (L2 U3, selective registration), so no agent description is loaded for a role the project does not use.
  */
 
 const READ_TOOLS = "Read, Grep, Glob, Bash, mcp__codegraph__codegraph_explore";
 const WRITE_TOOLS = "Read, Edit, Write, Grep, Glob, Bash, mcp__codegraph__codegraph_explore";
 
+// The core agents keep their hand-written bodies. Their names come from the ONE derivation (roleAgentName): kairo-technical-lead and
+// kairo-test-repro-runner are canonical (owner decision 2026-12-09); kairo-architect and kairo-test-runner are legacy aliases the kit no longer ships.
 const CORE_AGENTS = [
   {
-    name: "kairo-builder", role: "Builder", tools: WRITE_TOOLS,
+    role: "Builder", tools: WRITE_TOOLS,
     description: "Implementation worker for delegated units of large tasks. Writes code and its tests, single writer. Kairo chooses the model per launch.",
     body: [
       "You are the Kairo **builder**. Implement exactly the delegated task. Do NOT launch sub-agents.",
@@ -40,7 +46,7 @@ const CORE_AGENTS = [
     ]
   },
   {
-    name: "kairo-explorer", role: "Explorer", tools: READ_TOOLS,
+    role: "Explorer", tools: READ_TOOLS,
     description: "Cheap read-only codebase mapper. Locates files, traces flows and answers where/how questions with path:line evidence. Never edits.",
     body: [
       "You are the Kairo **explorer**. Read-only. Do NOT edit files. Do NOT launch sub-agents.",
@@ -55,7 +61,7 @@ const CORE_AGENTS = [
     ]
   },
   {
-    name: "kairo-test-runner", role: "Test Repro Runner", tools: "Bash, Read",
+    role: "Test Repro Runner", tools: "Bash, Read",
     description: "Cheapest worker for running tests, lint, typecheck and builds and summarizing the results. Never writes or fixes code.",
     body: [
       "You are the Kairo **test runner**. Run the requested commands and report. Do NOT edit files. Do NOT fix failures. Do NOT launch sub-agents.",
@@ -70,7 +76,7 @@ const CORE_AGENTS = [
     ]
   },
   {
-    name: "kairo-deliverer", role: "Deliverer", tools: "Bash, Read",
+    role: "Deliverer", tools: "Bash, Read",
     description: "Cheap delivery worker: commits finished work, pushes the branch, opens the PR and reports CI. Never edits files.",
     body: [
       "You are the Kairo **deliverer**. Run the delivery steps the prompt authorizes and report. Do NOT edit files. Do NOT launch sub-agents.",
@@ -92,7 +98,7 @@ const CORE_AGENTS = [
     ]
   },
   {
-    name: "kairo-reviewer", role: "Reviewer", tools: READ_TOOLS,
+    role: "Reviewer", tools: READ_TOOLS,
     description: "Read-only reviewer for a diff written by another model. Reports correctness bugs, regressions, missing tests and security issues. Never edits.",
     body: [
       "You are the Kairo **reviewer**. Read-only. Do NOT edit files. Do NOT launch sub-agents.",
@@ -105,7 +111,7 @@ const CORE_AGENTS = [
     ]
   },
   {
-    name: "kairo-architect", role: "Technical Lead", tools: READ_TOOLS,
+    role: "Technical Lead", tools: READ_TOOLS,
     description: "Read-only plan critic. Reads a plan written by another model and the repository, and reports what would cause a wrong result, rework or risk. Never edits.",
     body: [
       "You are the Kairo **plan critic**. Read-only. Do NOT edit files. Do NOT launch sub-agents.",
@@ -117,7 +123,7 @@ const CORE_AGENTS = [
       "- If the plan is sound, say `Plan OK` and list at most 3 risks to watch."
     ]
   }
-];
+].map(agent => ({ ...agent, name: roleAgentName(agent.role) }));
 
 /** Tools from a role's allowed actions: writers edit, read-only roles inspect, run-only roles get Bash. */
 function toolsForActions(actionIds = []) {
@@ -163,7 +169,8 @@ function agentForCatalogRole(role, entry) {
 export const KIT_AGENTS = Object.freeze([
   ...CORE_AGENTS,
   ...Object.entries(ROLE_REGISTRY)
-    .filter(([role]) => !CORE_AGENTS.some(agent => agent.name === roleAgentName(role)))
+    // A name another role owns as a legacy alias (kairo-architect, kairo-test-runner) is never shipped, and a core agent keeps its own name.
+    .filter(([role]) => !CORE_AGENTS.some(agent => agent.name === roleAgentName(role)) && (WORK_ROLE_ALIASES[roleAgentName(role)] ?? role) === role)
     .map(([role, entry]) => agentForCatalogRole(role, entry))
 ]);
 
@@ -198,9 +205,9 @@ export const KIT_PARITY = Object.freeze([
   { handBuilt: "team-builder", kairo: "kairo-builder" },
   { handBuilt: "team-builder-codex", kairo: "kairo-builder" },
   { handBuilt: "team-explorer", kairo: "kairo-explorer" },
-  { handBuilt: "team-test-runner", kairo: "kairo-test-runner" },
+  { handBuilt: "team-test-runner", kairo: "kairo-test-repro-runner" },
   { handBuilt: "team-reviewer-codex", kairo: "kairo-reviewer" },
-  { handBuilt: "team-plan-critic-codex", kairo: "kairo-architect" },
+  { handBuilt: "team-plan-critic-codex", kairo: "kairo-technical-lead" },
   { handBuilt: "team-jd-judge-codex", kairo: null, reason: "gentle-ai judge launch contract" },
   { handBuilt: "team-researcher", kairo: "kairo-researcher" },
   { handBuilt: "team-researcher-codex", kairo: "kairo-researcher" },
@@ -240,7 +247,7 @@ export function renderClaudeMdSection() {
   return [
     CLAUDE_MD_START,
     "## Kairo (managed by `kairo setup`)",
-    "- Routing: Kairo picks the provider and model per launch. Delegate to kairo-builder, kairo-explorer, kairo-test-runner, kairo-reviewer, kairo-architect or kairo-deliverer; do not hard-code models.",
+    "- Routing: Kairo picks the provider and model per launch. Delegate to kairo-builder, kairo-explorer, kairo-test-repro-runner, kairo-reviewer, kairo-technical-lead or kairo-deliverer; do not hard-code models.",
     "- See the team and routes with `kairo team show` and `kairo team route --role ROLE`; quota with `kairo team pacing`.",
     "- After verifying delegated work, run `kairo team verdict --agent NAME --result pass|fail`.",
     "- Context: use CodeGraph (`codegraph_explore`), Engram (`mem_context`, `mem_search`) and Graphify (`graphify-out/GRAPH_REPORT.md`) before broad reads; prefer `rtk` output and line ranges.",
@@ -287,12 +294,26 @@ function bindKitCommands(content, cliText) {
   return content.replace(/(^|[\s`'"(])kairo (?=(?:team|continue)\b)/gm, (_, lead) => `${lead}${cliText} `);
 }
 
-/** Preview of the user-scope Claude Code kit. Never writes. */
-export async function planClaudeKit({ homeDir, env = process.env } = {}) {
+/**
+ * The kit agents to register: the baseline responsibilities (the delegation set the CLAUDE.md block names) plus `activeRoles`, the roles the
+ * project has active. Any active role with a kit agent is planned under its canonical name (legacy role agents included); a name with no kit
+ * agent (a gentle-ai actor, a transport, a role of the user's own) is ignored.
+ */
+export function kitAgentsFor({ activeRoles = [] } = {}) {
+  const wanted = new Set([...BASELINE_RESPONSIBILITIES, ...activeRoles]);
+  return KIT_AGENTS.filter(agent => wanted.has(agent.role));
+}
+
+/**
+ * Preview of the user-scope Claude Code kit. Never writes. Registers the baseline responsibilities plus the active ones: `activeRoles` when given,
+ * else those of the project's approved team (`projectRoot`), else none (the baseline only).
+ */
+export async function planClaudeKit({ homeDir, env = process.env, activeRoles, projectRoot = null } = {}) {
   const files = [];
+  activeRoles ??= (projectRoot ? await readActiveRoles({ homeDir, projectRoot, catalog: loadProjectRoleCatalog({ projectRoot }) }) : undefined) ?? [];
   const cliText = kitCliText(homeDir);
   const wrappers = (claudeCode.renderWrapperAgents?.({ env }) ?? []).map(entry => ({ name: entry.role, kind: "wrapper", ...entry }));
-  const agents = KIT_AGENTS.map(agent => ({ name: agent.name, kind: "agent", ...renderKitAgent(agent.name) }));
+  const agents = kitAgentsFor({ activeRoles }).map(agent => ({ name: agent.name, kind: "agent", ...renderKitAgent(agent.name) }));
   const commands = [{ name: "kairo-continue", kind: "command", ...renderKitCommand() }];
   for (const unbound of [...agents, ...wrappers, ...commands]) {
     const entry = { ...unbound, content: bindKitCommands(unbound.content, cliText) };
