@@ -750,7 +750,7 @@ function levelEffort(level, { role, tier, provider, supportedEfforts, quotaRemai
 export function composeDefaultPreset({ preflight, aaModels = [], capability = null, openRouter = null, officialSnapshots, independentSnapshots,
   userAgents = new Set(), installedAgents = new Map(), cwd = null, standardTeam = shippedStandardTeam(), publishedLifecycle = null, publishedModels = null, lmarenaRows = [],
   lmarenaFetchedAt = null, activeHost = null, level = DEFAULT_PRESET_LEVEL, telemetryRecords = [], roleTelemetry = null, ownedEvidenceStore = null,
-  routingCapacity = null }) {
+  routingCapacity = null, roleCatalog = loadProjectRoleCatalog({ projectRoot: null }) }) {
   if (!PRESET_LEVELS.includes(level)) throw new Error(`Unknown preset level ${level}: use high, medium or low.`);
   const nowMs = Date.parse(preflight.observedAt);
   const providers = preflight.providers.filter((provider) => PREFLIGHT_PROVIDERS.includes(provider.providerId));
@@ -794,7 +794,6 @@ export function composeDefaultPreset({ preflight, aaModels = [], capability = nu
   const unscoredModels = completeCatalog.filter((candidate) => candidate.evidenceStatus === 'unscored' && !BLOCKED_ENTITLEMENTS.has(candidate.entitlement))
     .map((candidate) => ({ adapterId: candidate.adapterId, modelId: candidate.modelId, displayName: candidate.rawDisplayName, candidateKey: candidate.candidateKey,
       accessMode: candidate.accessMode, lifecycle: candidate.lifecycle, entitlement: candidate.entitlement, entitlementReason: candidate.entitlementReason, warnings: ['capability_unverified'] }));
-  const roleCatalog = loadProjectRoleCatalog({ projectRoot: null });
   // The full capability registry, cache-only: AA, OpenRouter (rows read by the caller), official and independent snapshots. The selector ranks on it
   // exactly as `team` does; the evidence policy reads the same rows to decide recommended versus provisional.
   const registry = buildDefaultEvidenceRegistry({ catalogs, aaModels, aaFetchedAt: capability?.fetchedAt ?? null, openRouter,
@@ -865,11 +864,11 @@ export function composeDefaultPreset({ preflight, aaModels = [], capability = nu
   const launchability = built.roles.map((role) => {
     const agent = roleAgentName(role);
     const verdict = evaluateAgentLaunch(agent, roleCatalog, userAgents);
-    // A role is launchable through any accepted name (canonical, legacy, team-* alias) whose agent is installed, not only the canonical one.
-    const launchAgent = resolveRoleLaunch({ role, catalog: roleCatalog, known: new Set([...userAgents, ...installedAgents.keys()]) }) ?? (verdict.allowed === true ? agent : null);
+    // A role is launchable only through an installed agent under an accepted name (canonical, legacy, team-* alias); a registered name alone is not enough.
+    const launchAgent = resolveRoleLaunch({ role, catalog: roleCatalog, known: new Set([...userAgents, ...installedAgents.keys()]) });
     const seat = [...recommended, ...provisional].find((entry) => entry.role === role);
     const launch = seat ? seat.launch : { agent, source: null, launchable: false, modelPinned: false, pinnedModel: null, reasonCode: LAUNCH_REASON.NO_SEAT, reason: `${LAUNCH_REASON.NO_SEAT}: the role has no eligible candidate` };
-    return { role, agent, launchable: launchAgent !== null, launchAgent, reason: launchAgent !== null ? null : verdict.reason, launch };
+    return { role, agent, launchable: launchAgent !== null, launchAgent, reason: launchAgent !== null ? null : verdict.allowed === true ? `${role}: no installed agent runs it ('${agent}' is registered but no agent file is installed). Run kairo team roles sync to install agents.` : verdict.reason, launch };
   });
   const launchSummary = summarizeLaunch(recommended, provisional);
   const arena = associateLmarenaRows(lmarenaRows ?? [], catalogs).matched;

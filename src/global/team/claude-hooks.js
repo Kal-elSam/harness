@@ -77,8 +77,9 @@ export function evaluateAgentLaunch(subagentType, catalog, userAgents = new Set(
  */
 export function resolveRoleLaunch({ role, catalog, known = new Set() }) {
   const canonical = roleAgentName(role);
-  const accepted = [...new Set([canonical, ...[...known].filter(name => resolveAgentRole(catalog, name) === role)])]
-    .filter(name => name && known.has(name) && !isTransportAgentName(name));
+  // Every candidate, the canonical name included, must resolve to the requested role: a name another role registered launches that role.
+  const accepted = [...new Set([canonical, ...known])]
+    .filter(name => name && known.has(name) && !isTransportAgentName(name) && resolveAgentRole(catalog, name) === role);
   return accepted.find(name => evaluateAgentLaunch(name, catalog, known).allowed === true) ?? null;
 }
 

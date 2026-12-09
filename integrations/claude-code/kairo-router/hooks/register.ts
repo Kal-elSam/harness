@@ -405,6 +405,14 @@ async function readPacing($: EngineInterface, cwd?: string): Promise<Pacing | un
   } catch { return undefined }
 }
 
+// The role-agent name derivation of src/global/intelligence/role-catalog.js (roleAgentName), the one the core, the kit and `roles sync` use.
+// A plugin may import only its own files, so it is mirrored here and pinned by test/l2-u2-name-derivation.test.js against the core function and
+// the transport registry (src/global/hosts/transport-agents.js), and by launch-denial-name.test.ts against the same fixtures: no second rule.
+const TRANSPORT_PROVIDERS: readonly string[] = /* transport-providers:start */["codex", "opencode", "opencode-go", "opencode-zen", "cursor", "gemini", "claude"]/* transport-providers:end */
+export function roleAgentName(role: unknown): string | null {
+  const slug = String(role ?? '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
+  return slug && !TRANSPORT_PROVIDERS.includes(slug) ? `kairo-${slug}` : null
+}
 type PlanRow = { cell?: { id: string, name: string } | null, seatKind?: 'lead' | 'worker', role: string, provider: string | null, modelId: string | null, displayName: string | null, decision: string, waitUntil?: string | null, why?: string, independence?: string, launchDenial?: string }
 type TeamPlan = { rows: PlanRow[], fingerprint: string, orchestrator?: { role: string, model: string, permission: string } }
 // What the routes command said: a plan, "none" (it answered status none with no rows: no team or plan configured), or
@@ -426,10 +434,12 @@ async function readPlan($: EngineInterface, cwd?: string): Promise<PlanRead> {
         if (routed.timedOut || routed.exitCode !== 0) return
         const route = JSON.parse(routed.stdout)
         if (route.decision !== 'ROUTED' || route.provider !== row.provider) return
+        // The agent the core's route names; else, for a Claude route, the role's canonical agent. A role whose derived name is a transport
+        // wrapper has no role agent (null) and is never evaluated as that transport. A non-Claude provider launches through its wrapper.
         const native = typeof route.targetAgent === 'string' && route.targetAgent.trim() ? route.targetAgent
-          : row.provider === 'claude' ? `kairo-${row.role.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')}`
+          : row.provider === 'claude' ? roleAgentName(row.role)
           : `kairo-${row.provider}`
-        row.launchDenial = await agentDenial($, native, cwd)
+        if (native) row.launchDenial = await agentDenial($, native, cwd)
       } catch { /* Preserve the existing fail-open behavior when Kairo is unavailable. */ }
     }))
     if (plan.rows.some((row: PlanRow) => row.launchDenial)) plan.fingerprint += JSON.stringify(plan.rows.map((row: PlanRow) => row.launchDenial ?? null))

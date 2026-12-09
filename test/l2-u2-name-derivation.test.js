@@ -15,6 +15,7 @@ import { WRAPPER_PROVIDERS } from '../src/global/hosts/claude-code.js';
 import { KIT_AGENTS, KIT_PARITY, planClaudeKit } from '../src/global/hosts/claude-kit.js';
 import { planRoleFiles, applyRoleFiles } from '../src/global/hosts/index.js';
 import { evaluateAgentLaunch, resolveRoleLaunch } from '../src/global/team/claude-hooks.js';
+import { composeDefaultPreset } from '../src/global/team/default-preset.js';
 import { mapSeatsToNativeAgents } from '../src/global/team/native-agent-map.js';
 
 const PICK = { adapterId: 'claude', model: 'claude-haiku-1-1', source: 'route' };
@@ -145,6 +146,53 @@ test('resolveRoleLaunch: a role is launchable when an agent under any accepted n
   assert.equal(launch(['kairo-codex', 'kairo-claude']), null, 'a transport launches no role');
   assert.equal(launch(['explorer']), null, 'an unregistered no-prefix agent is not a Kairo name');
   assert.equal(resolveRoleLaunch({ role: 'Builder', catalog, known: new Set(['team-builder-codex']) }), 'team-builder-codex');
+});
+
+// Correction batch (verifier of 00cfb1b4d). F1: every candidate, the canonical name included, must resolve to the requested role.
+test('F1: a canonical name registered to another role launches that role, never the requested one', async t => {
+  const cwd = await scratch(t);
+  await userRoles(cwd, [{ id: 'Builder', agents: [{ name: 'kairo-explorer', adapterId: 'claude' }] }]);
+  const catalog = loadProjectRoleCatalog({ projectRoot: cwd });
+  assert.equal(resolveAgentRole(catalog, 'kairo-explorer'), 'Builder', 'the probe: kairo-explorer belongs to Builder');
+  const known = new Set(['kairo-explorer']);
+  assert.equal(resolveRoleLaunch({ role: 'Explorer', catalog, known }), null, 'Explorer is not launchable through the agent Builder owns');
+  assert.equal(resolveRoleLaunch({ role: 'Builder', catalog, known }), 'kairo-explorer', 'the owner still launches through it');
+  assert.equal(resolveRoleLaunch({ role: 'Explorer', catalog, known: new Set(['kairo-explorer', 'team-explorer']) }), 'team-explorer', 'another accepted name of the requested role still launches');
+});
+
+// F3: the plugin mirrors roleAgentName because it may import only its own files; the mirror is pinned here, not re-derived.
+test('F3: the router plugin mirror of roleAgentName and the transport list equal the core derivation', async () => {
+  const source = await readFile(new URL('../integrations/claude-code/kairo-router/hooks/register.ts', import.meta.url), 'utf8');
+  const mirrored = JSON.parse(source.match(/\/\* transport-providers:start \*\/([\s\S]*?)\/\* transport-providers:end \*\//)[1]);
+  assert.deepEqual([...mirrored].sort(), [...TRANSPORT_PROVIDERS].sort(), 'the plugin lists the same transports as the registry');
+  const tests = await readFile(new URL('../integrations/claude-code/kairo-router/hooks/launch-denial-name.test.ts', import.meta.url), 'utf8');
+  const fixtures = JSON.parse(tests.match(/\/\* role-agent-name-fixtures:start \*\/([\s\S]*?)\/\* role-agent-name-fixtures:end \*\//)[1]);
+  assert.ok(fixtures.length >= 10);
+  for (const [role, expected] of fixtures) assert.equal(roleAgentName(role), expected, JSON.stringify(role));
+});
+
+// F2: a registered canonical name with no installed file is not launchable; the row keeps its reason.
+const presetRow = (role, roleCatalog, userAgents) => {
+  const slot = (providerId, modelId) => ({ providerId, quota: { source: 's', observedAt: new Date(NOW).toISOString(), ageSeconds: 0, validity: 'fresh', available: true, windows: [] },
+    access: { source: 's', identityChecked: false, models: [{ modelId, status: 'allowed', evidence: 'catalog', source: 's', observedAt: new Date(NOW).toISOString(), ageSeconds: 0, validity: 'fresh', available: true, reason: null }] } });
+  const preflight = { schema: 'kairo.team-preflight/v1', mode: 'local', observedAt: new Date(NOW).toISOString(), evidenceScope: 'account', errors: [],
+    providers: [slot('claude', 'claude-haiku-8-1'), slot('codex', 'gpt-c1')], catalog: { claude: {} } };
+  const aa = (slug, score) => ({ slug, name: slug, creator: null, intelligenceIndex: score, codingIndex: score + 30, mathIndex: score, agenticIndex: score, gpqa: 1, hle: 1, priceInputPerMTok: 1, priceOutputPerMTok: 1 });
+  const result = composeDefaultPreset({ preflight, aaModels: [aa('claude-haiku-8-1', 80), aa('gpt-c1', 55)], userAgents, roleCatalog });
+  return result.launchability.find(row => row.role === role);
+};
+const NOW = Date.parse('2026-11-23T12:00:00.000Z');
+test('F2: the team tree reports a role launchable only through an installed accepted-name agent', async t => {
+  const cwd = await scratch(t);
+  await userRoles(cwd, [{ id: 'Explorer', agents: [{ name: 'kairo-explorer', adapterId: 'claude' }] }]);
+  const catalog = loadProjectRoleCatalog({ projectRoot: cwd });
+  const missing = presetRow('Explorer', catalog, new Set());
+  assert.equal(missing.launchable, false, 'registered but not installed');
+  assert.equal(missing.launchAgent, null);
+  assert.match(missing.reason, /not installed|no installed/);
+  const installed = presetRow('Explorer', catalog, new Set(['kairo-explorer']));
+  assert.equal(installed.launchable, true);
+  assert.equal(installed.launchAgent, 'kairo-explorer');
 });
 
 // ---------- previous behavior ----------
