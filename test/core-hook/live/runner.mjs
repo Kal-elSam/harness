@@ -147,6 +147,9 @@ for (const [i, event] of scenario.events.entries()) {
     return reply ?? { result: { status: 'completed', exitCode: 0, content: 'done' } };
   });
   await new Promise(resolve => setTimeout(resolve, 150)); // fire-and-forget traces and accounting settle
+  // Drain the harness queue so the next event's calls never wait behind this event's writes (that wait would count against the hook's
+  // deadline); loop until the queue stops changing, because a queued job can enqueue another.
+  for (let pending = null; pending !== queue;) { pending = queue; await pending; }
   outcomes.push({ index: i, denied: result?.deny ?? null, launchedOnHost: launched });
 }
 console.log(JSON.stringify({ outcomes, launches, runs, toasts, traces, answers: routeCalls, timings }));
