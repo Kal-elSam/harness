@@ -6,6 +6,7 @@
 import { copyFile, mkdir, readFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { writeAtomicJson } from "./runtime/write-atomic-json.js";
+import { resolveKairoCli } from "./runtime/managed-state.js";
 import {
   MCP_CLIENTS,
   detectAgentMcpRegistration,
@@ -34,10 +35,15 @@ export const KAIRO_MCP_SERVER_ENTRY = Object.freeze({
   cwd: "."
 });
 
-export function buildKairoMcpServerEntry() {
+// The `kairo mcp` entry resolves through the managed runtime (runtime.json): the bound node and CLI when installed, the
+// PATH entry only for a legacy install with no managed evidence (U7 removes it), and a fail-closed error for a corrupt,
+// incompatible, lost or unavailable managed runtime.
+export function buildKairoMcpServerEntry({ homeDir = resolveHomeDir() } = {}) {
+  const cli = resolveKairoCli({ homeDir, allowAbsent: true });
+  const [command, ...prefix] = cli.command;
   return {
-    command: KAIRO_MCP_SERVER_ENTRY.command,
-    args: [...KAIRO_MCP_SERVER_ENTRY.args],
+    command,
+    args: [...prefix, ...KAIRO_MCP_SERVER_ENTRY.args],
     cwd: KAIRO_MCP_SERVER_ENTRY.cwd
   };
 }
@@ -54,7 +60,7 @@ export function buildMcpInstallPlan({
 } = {}) {
   const clientMeta = MCP_CLIENTS[client] ?? MCP_CLIENTS.cursor;
   const path = resolveMcpConfigPath(client, { homeDir });
-  const entry = buildKairoMcpServerEntry();
+  const entry = buildKairoMcpServerEntry({ homeDir });
   const next = {
     ...(existing && typeof existing === "object" ? existing : {}),
     mcpServers: {

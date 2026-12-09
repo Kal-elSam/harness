@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ROLE_REGISTRY } from '../intelligence/role-registry.js';
 import { GENTLE_WORKFLOW_ROLES, WORK_ROLE_ALIASES, kairoAgentName } from '../intelligence/role-catalog.js';
-import { planCodexPacing } from './codex-pacing-config.js';
+import { hookTarget, planCodexPacing } from './codex-pacing-config.js';
 import { resolveHomeDir } from '../paths.js';
 
 const marker = 'Kairo team write guard (managed)';
@@ -22,8 +22,8 @@ export function planCodexGuard(context, remove = false, { activate = false } = {
   const document = JSON.parse(plan.next || '{}');
   const groups = document.hooks?.PreToolUse ?? [];
   if (!Array.isArray(groups)) throw new Error('Codex hooks.json PreToolUse must be an array.');
-  const packageRoot = context.packageRoot ?? fileURLToPath(new URL('../../../', import.meta.url));
-  const handler = { type: 'command', command: `${quote(process.execPath)} ${quote(join(packageRoot, 'src/global/hosts/codex-guard-hook.js'))}`, timeout: 10, statusMessage: marker };
+  const { packageRoot, nodePath } = hookTarget(context);
+  const handler = { type: 'command', command: `${quote(nodePath)} ${quote(join(packageRoot, 'src/global/hosts/codex-guard-hook.js'))}`, timeout: 10, statusMessage: marker };
   const others = groups.filter(group => !owned(group));
   const registered = others.length !== groups.length;
   let nextGroups;

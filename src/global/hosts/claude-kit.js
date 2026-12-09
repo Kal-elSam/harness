@@ -1,6 +1,7 @@
 import { link, mkdir, open, rename, unlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { writeAtomicText } from "../runtime/write-atomic-json.js";
+import { resolveKairoCli } from "../runtime/managed-state.js";
 import { readIfExists } from "../file-safety.js";
 import { contextTools, markerText, quote } from "./render.js";
 import { isOurs } from "./plan.js";
@@ -268,13 +269,31 @@ function actionFor(existing, content, owned) {
   return existing === content ? "unchanged" : "update";
 }
 
+// The Kairo CLI as shell text for kit documents: the bound node and CLI of runtime.json, or null for the legacy PATH `kairo` (no managed evidence; U7 removes it).
+function kitCliText(homeDir) {
+  const { command } = resolveKairoCli({ homeDir, allowAbsent: true });
+  if (command.length === 1) return null;
+  for (const part of command) {
+    if (!/^[A-Za-z0-9_./@+:-]+$/.test(part)) throw new Error(`The bound runtime path cannot be written into the Claude kit safely: ${part}`);
+  }
+  return command.map(part => `"${part}"`).join(" ");
+}
+
+// Rebinds the `kairo team` and `kairo continue` invocations of kit text to the bound CLI; without a managed runtime it is unchanged.
+function bindKitCommands(content, cliText) {
+  if (!cliText) return content;
+  return content.replace(/(^|[\s`'"(])kairo (?=(?:team|continue)\b)/gm, (_, lead) => `${lead}${cliText} `);
+}
+
 /** Preview of the user-scope Claude Code kit. Never writes. */
 export async function planClaudeKit({ homeDir, env = process.env } = {}) {
   const files = [];
+  const cliText = kitCliText(homeDir);
   const wrappers = (claudeCode.renderWrapperAgents?.({ env }) ?? []).map(entry => ({ name: entry.role, kind: "wrapper", ...entry }));
   const agents = KIT_AGENTS.map(agent => ({ name: agent.name, kind: "agent", ...renderKitAgent(agent.name) }));
   const commands = [{ name: "kairo-continue", kind: "command", ...renderKitCommand() }];
-  for (const entry of [...agents, ...wrappers, ...commands]) {
+  for (const unbound of [...agents, ...wrappers, ...commands]) {
+    const entry = { ...unbound, content: bindKitCommands(unbound.content, cliText) };
     const path = join(homeDir, entry.path);
     const existing = await readIfExists(path);
     files.push({ name: entry.name, kind: entry.kind, path, content: entry.content, seen: existing,
@@ -282,7 +301,7 @@ export async function planClaudeKit({ homeDir, env = process.env } = {}) {
   }
   const mdPath = join(homeDir, ".claude", "CLAUDE.md");
   const existing = await readIfExists(mdPath);
-  const section = renderClaudeMdSection();
+  const section = bindKitCommands(renderClaudeMdSection(), cliText);
   let claudeMd;
   if (existing !== null && typeof existing !== "string") claudeMd = { path: mdPath, action: "skip-foreign" };
   else {
