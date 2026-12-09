@@ -32,9 +32,18 @@
 // children of the provider. The private 0700 directory only narrows the window for other users. Real containment of a scratch-only role is the
 // pending OS sandbox and containment work; nothing here replaces it.
 //
-// Cleanup is also best effort and never recursive. The identity (device and inode) of the root is recorded when this process creates it;
-// removal checks it with lstat and then makes one rmdir call, so an entry that is not the recorded one, or a root that still holds entries, is
-// left in place and reported. The lstat and the rmdir are separate calls, and an ancestor link that redirects pathname operations is not detected.
+// Cleanup is also best effort and never recursive. Right after creating the root, this process opens it (O_RDONLY | O_DIRECTORY | O_NOFOLLOW, so
+// a symlink is never followed) and keeps that file descriptor, with the device and inode it reports, until the cleanup. While the descriptor is
+// open the inode cannot be freed, so the operating system cannot hand the same device and inode to a different directory later (a bare recorded
+// number could be reused on Linux). Removal compares fstat of the held descriptor with lstat of the path and, only when the path is still a real
+// directory (not a link) of that identity, makes one rmdir call; anything else, or a root that still holds entries, is left in place and
+// reported. The descriptor is closed exactly once on every path (success, mismatch, missing root, a failing rmdir, a failed creation). A failed
+// creation removes the root only when the descriptor proves its identity; a root whose identity is unproven (the open failed, or the path no
+// longer matches) is left in place.
+// Residual races remain and are not hidden: the lstat and the rmdir are separate calls, an ancestor link that redirects pathname operations is
+// not detected, and a process of the same uid (a child hook, another agent of Kairo) can still swap or remove entries, or ignore this guard
+// altogether. The held descriptor narrows identity confusion for the cleanup; it is defense in depth, not isolation. Real containment is
+// deferred to the OS sandbox work.
 import fs from 'node:fs';
 import { join } from 'node:path';
 import { harnessHomePaths } from '../paths.js';
@@ -46,8 +55,24 @@ export const EXECUTION_ID_ENV = 'KAIRO_EXECUTION_ID';
 export const SCRATCH_DIR_ENV = 'KAIRO_SCRATCH_DIR';
 
 const PRIVATE_MODE = 0o700;
-/** Device and inode of each root this process created, by root path: what the cleanup must see again before it removes anything. */
+/**
+ * Each root this process created, by root path: a held descriptor of the directory (opened without following a symlink) and the device and
+ * inode it reports. The cleanup must see the same identity on the path again before it removes anything; the open descriptor keeps the inode
+ * from being freed and reused meanwhile.
+ */
 const createdRoots = new Map();
+const OPEN_DIRECTORY_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_DIRECTORY ?? 0) | (fs.constants.O_NOFOLLOW ?? 0);
+/** Close the descriptor held for a root exactly once and forget the root. Never throws. */
+function releaseHeldRoot(root) {
+  const held = createdRoots.get(root);
+  if (!held) return;
+  createdRoots.delete(root);
+  try { fs.closeSync(held.fd); } catch { /* the descriptor is gone either way */ }
+}
+/** Test-only observation of the held state: the descriptor held for a root path, or undefined. */
+export function heldScratchRootFd(root) { return createdRoots.get(root)?.fd; }
+/** Test-only observation of the held state: how many roots this process still holds a descriptor for. */
+export function heldScratchRootCount() { return createdRoots.size; }
 const currentUid = () => typeof process.getuid === 'function' ? process.getuid() : undefined;
 const usableHome = homeDir => typeof homeDir === 'string' && homeDir.length > 0;
 
@@ -117,35 +142,56 @@ export function createScratchRoot({ homeDir, executionId, uid = currentUid() } =
     if (error?.code === 'EEXIST') throw new Error(`Cannot create the scratch root: it already exists for execution ${validExecutionId(executionId)}.`);
     throw error;
   }
+  let fd;
   try {
+    fd = fs.openSync(root, OPEN_DIRECTORY_FLAGS);
+    const held = fs.fstatSync(fd);
     const made = fs.lstatSync(root);
-    createdRoots.set(root, { dev: made.dev, ino: made.ino });
+    if (!made.isDirectory() || made.isSymbolicLink() || made.dev !== held.dev || made.ino !== held.ino) throw new Error('Cannot create the scratch root: the new root was replaced while it was being opened.');
+    createdRoots.set(root, { dev: held.dev, ino: held.ino, fd });
     // mkdir's mode is filtered by the umask; the explicit chmod makes the final mode independent of it.
-    fs.chmodSync(root, PRIVATE_MODE);
+    fs.fchmodSync(fd, PRIVATE_MODE);
     const verified = resolveScratchRoot({ homeDir, executionId, uid });
     if (!verified.root) throw new Error(`Cannot create the scratch root: ${verified.reason}.`);
     return verified.root;
   } catch (error) {
-    removeScratchRoot({ homeDir, executionId });
+    if (createdRoots.has(root)) removeScratchRoot({ homeDir, executionId });
+    else if (fd !== undefined) {
+      // The root was made by the mkdir above but never recorded. It is removed only when the held descriptor proves the identity (the path is a
+      // real directory, not a link, with the device and inode of the descriptor); the descriptor is then closed exactly once. Without that proof
+      // the root is left in place. Nothing here replaces the original error.
+      try {
+        const identity = fs.fstatSync(fd);
+        const now = fs.lstatSync(root);
+        if (now.isDirectory() && !now.isSymbolicLink() && now.dev === identity.dev && now.ino === identity.ino) fs.rmdirSync(root);
+      } catch { /* best effort */ }
+      finally { try { fs.closeSync(fd); } catch { /* already closed */ } }
+    }
+    // When the open itself failed there is no identity proof at all: the root is left in place, never removed blind.
     throw error;
   }
 }
 
 /**
  * Best-effort removal of the scratch root of one execution. It never throws, never follows a symlink and never deletes recursively. The root is
- * removed with a single rmdir, and only while lstat shows the device and inode recorded when this process created it; anything else (a root
- * that was replaced or swapped for a link, a root this process did not create, or a root that still holds entries, so rmdir fails) is left in
- * place and reported. The check and the rmdir are separate calls. Returns `{ removed, leftovers }`: `removed` is true when nothing of the root
- * remains, `leftovers` lists the paths left in place.
+ * removed with a single rmdir, and only while the path is still a real directory (not a link) whose device and inode equal fstat of the
+ * descriptor held since this process created it; anything else (a root that was replaced or swapped for a link, a root this process did not
+ * create, or a root that still holds entries, so rmdir fails) is left in place and reported. The held descriptor is closed exactly once here,
+ * whatever the outcome, so a second call finds nothing recorded and leaves a root that remains in place. The check and the rmdir are separate
+ * calls. Returns `{ removed, leftovers }`: `removed` is true when nothing of the root remains, `leftovers` lists the paths left in place.
  */
 export function removeScratchRoot({ homeDir, executionId } = {}) {
   const root = scratchRootPath(homeDir, executionId);
   if (!root) return { removed: false, leftovers: [] };
-  const recorded = createdRoots.get(root);
+  const held = createdRoots.get(root);
   try {
-    const stat = fs.lstatSync(root);
-    if (recorded && stat.isDirectory() && !stat.isSymbolicLink() && stat.dev === recorded.dev && stat.ino === recorded.ino) fs.rmdirSync(root);
+    if (held) {
+      const stat = fs.lstatSync(root);
+      const identity = fs.fstatSync(held.fd);
+      if (stat.isDirectory() && !stat.isSymbolicLink() && stat.dev === identity.dev && stat.ino === identity.ino) fs.rmdirSync(root);
+    }
   } catch { /* Best effort: a root that is already gone, or cannot be removed, is not an error. */ }
-  try { fs.lstatSync(root); } catch { createdRoots.delete(root); return { removed: true, leftovers: [] }; }
+  finally { releaseHeldRoot(root); }
+  try { fs.lstatSync(root); } catch { return { removed: true, leftovers: [] }; }
   return { removed: false, leftovers: [root] };
 }

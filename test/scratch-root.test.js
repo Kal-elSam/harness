@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -11,7 +11,7 @@ import { runCodexGuardHook } from '../src/global/hosts/codex-guard-hook.js';
 import { launchLedgerPath } from '../src/global/team/launch-ledger.js';
 import { readTeamRoute } from '../src/global/team/routing-input-cache.js';
 import {
-  EXECUTION_ID_ENV, SCRATCH_DIR_ENV, createScratchRoot, removeScratchRoot, resolveScratchRoot, scratchParentPath, scratchRootPath,
+  EXECUTION_ID_ENV, SCRATCH_DIR_ENV, createScratchRoot, heldScratchRootCount, heldScratchRootFd, removeScratchRoot, resolveScratchRoot, scratchParentPath, scratchRootPath,
 } from '../src/global/team/scratch-root.js';
 
 // Lifecycle of the per-execution private scratch root: created at launch, verified before every scratch-only decision, removed at the end.
@@ -163,6 +163,130 @@ test('removeScratchRoot leaves a root swapped for a symlink or an empty director
   fs.mkdirSync(rootA, { mode: 0o700 }); // an empty directory that this process did not create
   assert.deepEqual(removeScratchRoot({ homeDir: home, executionId: idA }), { removed: false, leftovers: [rootA] });
   assert.equal(fs.existsSync(rootA), true);
+});
+
+// ---- Held descriptor: the root is held open from its creation until its cleanup, and closed exactly once on every path. ----
+const isOpenFd = fd => { try { fs.fstatSync(fd); return true; } catch (error) { if (error?.code === 'EBADF') return false; throw error; } };
+const heldNow = (home, id) => { const root = scratchRootPath(home, id); const fd = heldScratchRootFd(root); return { root, fd }; };
+
+test('createScratchRoot holds a descriptor of the root, with the identity of the directory on disk, until the cleanup', t => {
+  const home = fakeHome(t);
+  const before = heldScratchRootCount();
+  const root = createScratchRoot({ homeDir: home, executionId: idA });
+  const { fd } = heldNow(home, idA);
+  assert.ok(Number.isInteger(fd) && isOpenFd(fd), 'a descriptor is held');
+  assert.equal(heldScratchRootCount(), before + 1);
+  const onDisk = fs.lstatSync(root), held = fs.fstatSync(fd);
+  assert.deepEqual([held.dev, held.ino], [onDisk.dev, onDisk.ino]);
+  removeScratchRoot({ homeDir: home, executionId: idA });
+  assert.equal(isOpenFd(fd), false, 'closed after the cleanup');
+  assert.equal(heldScratchRootCount(), before);
+});
+
+test('the held descriptor is closed when removal succeeds, and a repeated removal neither throws nor closes again', t => {
+  const home = fakeHome(t);
+  const root = createScratchRoot({ homeDir: home, executionId: idA });
+  const { fd } = heldNow(home, idA);
+  const close = mock.method(fs, 'closeSync');
+  t.after(() => close.mock.restore());
+  assert.deepEqual(removeScratchRoot({ homeDir: home, executionId: idA }), { removed: true, leftovers: [] });
+  assert.equal(fs.existsSync(root), false);
+  assert.equal(isOpenFd(fd), false);
+  assert.deepEqual(removeScratchRoot({ homeDir: home, executionId: idA }), { removed: true, leftovers: [] });
+  assert.doesNotThrow(() => removeScratchRoot({ homeDir: home, executionId: idA }));
+  assert.equal(close.mock.calls.filter(call => call.arguments[0] === fd).length, 1, 'closed exactly once');
+});
+
+test('the held descriptor is closed when the root is missing, swapped for a symlink, replaced by another directory, or not empty', t => {
+  const home = fakeHome(t);
+  const outside = fs.mkdtempSync(path.join(home, 'outside-'));
+  const ids = ['aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'];
+  const roots = ids.map(id => createScratchRoot({ homeDir: home, executionId: id }));
+  const fds = ids.map(id => heldNow(home, id).fd);
+  assert.ok(fds.every(isOpenFd));
+  fs.rmdirSync(roots[0]); // missing
+  fs.rmSync(roots[1], { recursive: true }); fs.symlinkSync(outside, roots[1]); // symlink
+  fs.rmSync(roots[2], { recursive: true }); fs.mkdirSync(roots[2], { mode: 0o700 }); // another directory
+  fs.writeFileSync(path.join(roots[3], 'held.txt'), 'x'); // non-empty: rmdir fails
+  const results = ids.map(id => removeScratchRoot({ homeDir: home, executionId: id }));
+  assert.deepEqual(results[0], { removed: true, leftovers: [] });
+  for (const i of [1, 2, 3]) assert.deepEqual(results[i], { removed: false, leftovers: [roots[i]] }, ids[i]);
+  assert.equal(fs.lstatSync(roots[1]).isSymbolicLink(), true);
+  assert.deepEqual(fs.readdirSync(outside), []);
+  assert.equal(fs.readFileSync(path.join(roots[3], 'held.txt'), 'utf8'), 'x');
+  assert.ok(fds.every(fd => !isOpenFd(fd)), 'every descriptor is closed');
+  for (const id of ids) assert.equal(heldScratchRootFd(scratchRootPath(home, id)), undefined);
+  assert.doesNotThrow(() => ids.forEach(id => removeScratchRoot({ homeDir: home, executionId: id })));
+});
+
+test('a directory that replaces the root cannot reuse its identity while the descriptor is held', t => {
+  const home = fakeHome(t);
+  const root = createScratchRoot({ homeDir: home, executionId: idA });
+  const { fd } = heldNow(home, idA);
+  const original = fs.fstatSync(fd);
+  fs.rmdirSync(root);
+  fs.mkdirSync(root, { mode: 0o700 });
+  const replacement = fs.lstatSync(root);
+  assert.notDeepEqual([replacement.dev, replacement.ino], [original.dev, original.ino], 'the held inode is not freed, so it cannot be handed out again');
+  assert.deepEqual(removeScratchRoot({ homeDir: home, executionId: idA }), { removed: false, leftovers: [root] });
+  assert.equal(fs.existsSync(root), true);
+  assert.equal(isOpenFd(fd), false);
+});
+
+test('createScratchRoot closes the descriptor and leaves nothing behind when it fails after the open', t => {
+  const home = fakeHome(t);
+  const before = heldScratchRootCount();
+  const open = mock.method(fs, 'openSync');
+  const fchmod = mock.method(fs, 'fchmodSync', () => { throw new Error('fchmod exploded'); });
+  t.after(() => { open.mock.restore(); fchmod.mock.restore(); });
+  assert.throws(() => createScratchRoot({ homeDir: home, executionId: idA }), /fchmod exploded/);
+  const opened = open.mock.calls.map(call => call.result).filter(Number.isInteger);
+  assert.equal(opened.length, 1);
+  assert.equal(isOpenFd(opened[0]), false, 'the descriptor is closed');
+  assert.equal(heldScratchRootCount(), before);
+  assert.equal(fs.existsSync(scratchRootPath(home, idA)), false, 'the root is removed');
+});
+
+test('createScratchRoot holds no descriptor and leaves the root in place, unverified, when the open itself fails', t => {
+  const home = fakeHome(t);
+  const before = heldScratchRootCount();
+  const open = mock.method(fs, 'openSync', () => { throw Object.assign(new Error('open refused'), { code: 'EACCES' }); });
+  t.after(() => open.mock.restore());
+  assert.throws(() => createScratchRoot({ homeDir: home, executionId: idA }), /open refused/);
+  assert.equal(heldScratchRootCount(), before);
+  const root = scratchRootPath(home, idA);
+  assert.ok(fs.lstatSync(root).isDirectory() && !fs.lstatSync(root).isSymbolicLink(), 'no identity proof, so the root is not removed');
+  assert.deepEqual(fs.readdirSync(root), []);
+});
+
+test('createScratchRoot closes the descriptor and leaves the root in place when the identity check fails after the open', t => {
+  const home = fakeHome(t);
+  const before = heldScratchRootCount();
+  const open = mock.method(fs, 'openSync');
+  // The descriptor reports an identity that is not the one of the path: the identity is unproven for the whole failed creation.
+  const realFstat = fs.fstatSync;
+  const fstat = mock.method(fs, 'fstatSync', (target, ...rest) => {
+    const stat = realFstat(target, ...rest);
+    return open.mock.calls.some(call => call.result === target) ? Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, { ino: stat.ino + 1 }) : stat;
+  });
+  t.after(() => { open.mock.restore(); fstat.mock.restore(); });
+  assert.throws(() => createScratchRoot({ homeDir: home, executionId: idA }), /replaced while it was being opened/);
+  const opened = open.mock.calls.map(call => call.result).filter(Number.isInteger);
+  assert.equal(opened.length, 1);
+  fstat.mock.restore();
+  assert.equal(isOpenFd(opened[0]), false, 'the descriptor is closed');
+  assert.equal(heldScratchRootCount(), before);
+  const root = scratchRootPath(home, idA);
+  assert.ok(fs.lstatSync(root).isDirectory() && !fs.lstatSync(root).isSymbolicLink(), 'the root is left in place');
+});
+
+test('team exec holds no scratch descriptor once the launch ends, after a success and after a failing child', async t => {
+  const before = heldScratchRootCount();
+  for (const code of [0, 3]) {
+    const w = execWorld(t, { code });
+    await seatedExec(execOptions(w.home, 'Test Repro Runner'), w.deps);
+    assert.equal(heldScratchRootCount(), before, `code ${code}`);
+  }
 });
 
 // ---- Guard behavior: a scratch-only role may write only inside the private root of its own execution. ----

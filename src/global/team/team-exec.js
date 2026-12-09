@@ -788,11 +788,13 @@ export async function runTeamExecCli(options, deps = {}) {
       // spawned and the recorded launch is closed as failed by the catch below. The supervisor hands the identity to the child through the
       // environment; the guard of the host reads it there and resolves the root from it (scratch-root.js, "Trust").
       const scratchRoot = roleIsScratchOnly(options.role) ? createScratchRoot({ homeDir, executionId }) : null;
-      launchAttempted = true;
-      startedAt = Date.now();
-      const stderrRelay = createStderrRelay(options.provider, chunk => stderr.write(chunk));
+      // Everything after the root exists runs inside the try, so the finally removes it (and closes its held descriptor) whatever throws.
+      let stderrRelay = null;
       let superviseFailed = false;
       try {
+        launchAttempted = true;
+        startedAt = Date.now();
+        stderrRelay = createStderrRelay(options.provider, chunk => stderr.write(chunk));
         childResult = await superviseChild({ spawn: deps.spawn ?? spawn, provider: adapter.id, command: launch.command, args: launch.args,
           ...(scratchRoot ? { extraEnv: { [EXECUTION_ID_ENV]: executionId, [SCRATCH_DIR_ENV]: scratchRoot } } : {}),
           spawnOptions: { cwd: launch.cwd, env: launch.env, shell: false, stdio: ['ignore', 'pipe', 'pipe'] }, timeoutMs, graceMs: killGraceMs, signals: deps.signals ?? process,
@@ -806,7 +808,7 @@ export async function runTeamExecCli(options, deps = {}) {
       } finally {
         // The cleanup runs whatever the relay does; a flush failure never replaces the error that is already the outcome.
         let flushError = null;
-        try { stderrRelay.flush(); } catch (error) { flushError = error; }
+        try { stderrRelay?.flush(); } catch (error) { flushError = error; }
         // The child (and its process group after a timeout or cancellation) is gone: remove its private root, best effort.
         // Whatever the cleanup leaves in place (never deleted recursively) is reported, not hidden.
         if (scratchRoot) {
