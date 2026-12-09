@@ -20,7 +20,25 @@ import { renderWrapperAgent } from '../src/global/hosts/claude-code.js';
 const repoRoot = fileURLToPath(new URL('../', import.meta.url));
 const scratch = await mkdtemp(join(tmpdir(), 'kairo-managed-install-'));
 console.log(`managed install scratch: ${scratch}`);
-const v1 = await packManagedDistribution({ repoRoot, ref: 'HEAD~1', outDir: join(scratch, 'dist-v1') });
+// v1 is the nearest earlier commit packable from the same installed node_modules as HEAD (identical lockfile and package.json
+// dependencies). Plain HEAD~1 is wrong in CI: a pull-request checkout is a merge commit whose first parent is the base branch,
+// whose lockfile can differ, and the packer correctly refuses a commit whose dependencies are not what is installed.
+function earlierCommitWithSameDependencies() {
+  const git = args => spawnSync('git', args, { cwd: repoRoot, encoding: 'utf8' });
+  const dependencyShape = rev => {
+    const lock = git(['rev-parse', `${rev}:pnpm-lock.yaml`]);
+    const pkg = git(['show', `${rev}:package.json`]);
+    if (lock.status !== 0 || pkg.status !== 0) return null;
+    const { dependencies, optionalDependencies } = JSON.parse(pkg.stdout);
+    return `${lock.stdout.trim()}|${JSON.stringify({ dependencies, optionalDependencies })}`;
+  };
+  const head = dependencyShape('HEAD');
+  const candidates = git(['rev-list', '--skip=1', '-n', '500', 'HEAD']).stdout.split('\n').filter(Boolean);
+  const found = candidates.find(rev => dependencyShape(rev) === head);
+  assert.ok(found, 'an earlier commit with the same locked dependencies as HEAD is needed (fetch full history)');
+  return found;
+}
+const v1 = await packManagedDistribution({ repoRoot, ref: earlierCommitWithSameDependencies(), outDir: join(scratch, 'dist-v1') });
 const v2 = await packManagedDistribution({ repoRoot, ref: 'HEAD', outDir: join(scratch, 'dist-v2') });
 const LEGACY = 'kairo-router@kairo';
 const MANAGED = 'kairo-router@kairo-managed';

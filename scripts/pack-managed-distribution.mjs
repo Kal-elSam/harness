@@ -12,8 +12,11 @@
 //   the digest lives only in the detached receipt, so there is no circular dependency.
 // - Self-contained: the production dependency closure that the commit's pnpm-lock.yaml resolves is vendored under
 //   node_modules/ as real files (pnpm symlinks dereferenced, one flat directory per package, no .bin links, no nested
-//   node_modules, no development dependencies), read from an installed node_modules (default REPO/node_modules). The pack
-//   fails when an installed version differs from the lockfile. Nothing is installed and nothing is fetched.
+//   node_modules, no development dependencies), read from an installed node_modules (default REPO/node_modules). Each
+//   package is found where pnpm installed it (direct dependencies at the top level, transitive ones beside their dependent
+//   in the virtual store), never through hoisting. The pack fails when a package is missing or an installed version differs
+//   from the lockfile, so the packed commit's lockfile must be the one the node_modules was installed from. Nothing is
+//   installed and nothing is fetched.
 //
 // Usage: node scripts/pack-managed-distribution.mjs --out DIR [--ref REV] [--repo DIR] [--node-modules DIR]
 import { spawnSync } from "node:child_process";
@@ -219,9 +222,17 @@ export async function packManagedDistribution({ repoRoot, ref = "HEAD", outDir, 
   };
   const packageJson = JSON.parse(blobAt("package.json").toString("utf8"));
   const declared = Object.keys({ ...packageJson.dependencies, ...packageJson.optionalDependencies });
-  const vendored = declared.length
-    ? vendorProductionDependencies({ lockfileText: blobAt("pnpm-lock.yaml").toString("utf8"), nodeModulesDir: modulesDir })
-    : { entries: [], dependencies: [] };
+  // Dependencies are read from one installed node_modules, so the packed commit's lockfile must be the one that tree was
+  // installed from. A ref whose lockfile differs (an older commit, a merge parent) is refused, never packed from the wrong tree.
+  let vendored = { entries: [], dependencies: [] };
+  if (declared.length) {
+    try {
+      vendored = vendorProductionDependencies({ lockfileText: blobAt("pnpm-lock.yaml").toString("utf8"), nodeModulesDir: modulesDir });
+    } catch (error) {
+      error.message = `${error.message} The installed node_modules was not built from the lockfile of commit ${sourceCommit.slice(0, 12)}; install that commit's lockfile before packing it.`;
+      throw error;
+    }
+  }
   const missing = declared.filter((name) => !vendored.dependencies.some((entry) => entry.name === name));
   if (missing.length) throw new Error(`pnpm-lock.yaml does not resolve ${missing.join(", ")} declared in package.json.`);
   const plugin = JSON.parse(blobAt(`${PLUGIN_DIR}/.claude-plugin/plugin.json`).toString("utf8"));
