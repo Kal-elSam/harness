@@ -59,6 +59,20 @@ export function legacyDisabledLocally(projectDir) {
   return readJson(join(projectDir, ".claude", "settings.local.json"))?.enabledPlugins?.[LEGACY_PLUGIN_ID] === false;
 }
 
+const managedPluginSetting = (projectDir) => readJson(join(projectDir, ".claude", "settings.local.json"))?.enabledPlugins?.[MANAGED_PLUGIN_ID];
+
+/**
+ * Per-project deactivation (L2 U8): the same native mechanism that already disables the legacy plugin in one project (claude plugin disable
+ * --scope local), applied to the managed router. The project's own local settings say whether Kairo is active there (`enabledPlugins`), so
+ * there is no registry of projects. Read-only. `status` is 'active' (enabled), 'deactivated' (disabled by this mechanism) or 'not-activated'.
+ */
+export function planProjectDeactivation({ projectDir }) {
+  const setting = managedPluginSetting(projectDir);
+  const status = setting === true ? "active" : setting === false ? "deactivated" : "not-activated";
+  return { status, settingsPath: join(projectDir, ".claude", "settings.local.json"),
+    steps: status === "active" ? [{ argv: ["plugin", "disable", MANAGED_PLUGIN_ID, "--scope", "local"], undo: [["plugin", "enable", MANAGED_PLUGIN_ID, "--scope", "local"]] }] : [] };
+}
+
 /**
  * The native Claude CLI steps that make `projectDir` run the kairo-router of `runtimeRoot` from the separate kairo-managed
  * marketplace, each with its exact undo. `previous` is the Claude part of the previous managed state (or null).
@@ -76,6 +90,10 @@ export function planNativePluginSteps({ homeDir, projectDir, runtimeRoot, previo
   if (!sameSource) steps.push({ argv: ["plugin", "marketplace", "add", runtimeRoot], undo: [["plugin", "marketplace", "remove", MANAGED_MARKETPLACE]] });
   if (!sameSource || !sameProject) {
     steps.push({ argv: ["plugin", "install", MANAGED_PLUGIN_ID, "--scope", "local"], undo: [["plugin", "uninstall", MANAGED_PLUGIN_ID, "--scope", "local"]] });
+  }
+  // A project deactivated earlier (planProjectDeactivation) is activated again by the next install for it.
+  if (managedPluginSetting(projectDir) === false) {
+    steps.push({ argv: ["plugin", "enable", MANAGED_PLUGIN_ID, "--scope", "local"], undo: [["plugin", "disable", MANAGED_PLUGIN_ID, "--scope", "local"]] });
   }
   if (legacyPluginInstalled(homeDir) && !legacyDisabledLocally(projectDir)) {
     steps.push({ argv: ["plugin", "disable", LEGACY_PLUGIN_ID, "--scope", "local"], undo: [["plugin", "enable", LEGACY_PLUGIN_ID, "--scope", "local"]], legacyDisable: true });

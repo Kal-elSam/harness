@@ -4302,6 +4302,7 @@ kairo runtime status [--json]
 kairo runtime detect [--json]
 kairo runtime install --archive PATH --receipt PATH [--project PATH] [--yes] [--json]
 kairo runtime migrate --archive PATH --receipt PATH [--project PATH] [--yes] [--json]
+kairo runtime deactivate [--project PATH] [--yes] [--json]
 kairo runtime rollback [--yes] [--json]
 ```
 
@@ -4356,12 +4357,39 @@ These commands are thin wrappers over `src/global/runtime/managed-runtime.js`
   was not migrated keeps the fallback. A repeat answers `action: unchanged`. The
   baseline kit is then registered under its canonical names, bound to the
   managed runtime, with `kairo setup --yes`.
+- `runtime deactivate` turns Kairo off in ONE project with the native
+  per-project mechanism that already disables the legacy plugin there
+  (`claude plugin disable kairo-router@kairo-managed --scope local`, run in the
+  project; the project's own `.claude/settings.local.json` says whether Kairo is
+  active, so there is no registry of projects). It is one journaled transaction
+  (journal action `deactivate`); the managed state, the global runtime, the Codex
+  hooks, the owned wrappers and every other project are not touched (use
+  `kairo team roles retire` to remove a project's Kairo-marked role files).
+  Without `--yes` it prints the plan (`kairo.runtime-deactivate/v1`,
+  `action: preview`, `applied: false`) and changes nothing and runs no command.
+  A project that is already deactivated answers `unchanged` and writes no
+  journal; a valid managed runtime is required and a project where Kairo is not
+  active is refused (exit 1, nothing written); a failed native step is undone.
+  `runtime rollback` re-enables the project while the deactivation is the last
+  committed transaction, and `runtime install --project PATH --yes` activates it
+  again at any time (it adds `claude plugin enable ... --scope local`).
 - `runtime rollback` undoes the last committed transaction with
   `rollbackManagedRuntime`. Without `--yes` it prints the current state and
   changes nothing. With `--yes` it answers `rolled-back` (with the restored
   runtime root, `null` when there was no previous managed runtime) or
   `nothing-to-roll-back`; a fail-closed refusal exits 1 with `refused: true`,
-  the state, the recovered journals and `manualRecovery: true`.
+  the state, the recovered journals and `manualRecovery: true`. Rolling back a
+  migration restores every removed legacy agent byte for byte and the home
+  resolves again through the legacy-unmigrated fallback when it did before; a
+  file you created after the migration at the path of a removed legacy agent
+  and that carries no Kairo marker is kept as it is and listed under
+  `preserved`. Nothing prunes the journals or the runtimes: a journal is marked
+  (`committed`, `rolled-back`, `rolled-back-by-request`, `recovered`) and kept
+  with its pre-images as history, and an update or rollback never removes a
+  runtime it did not create. An interrupted migration is recovered by the next
+  `runtime rollback --yes` or `runtime migrate --yes` (the retry plans its
+  removals after that recovery); until then a crash before the managed state is
+  written fails closed (`lost`), it never falls back silently.
 
 Never run `install` or `rollback` against a real home to try them: they change
 the Claude plugin registration, the project's `.claude/settings.local.json`,

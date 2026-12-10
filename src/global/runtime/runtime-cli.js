@@ -10,26 +10,29 @@
 //             Kairo-marked legacy kit agents and the managed state. Writes nothing and runs nothing.
 //   migrate   (L2 U7) installManagedRuntime plus the removal of the Kairo-marked legacy kit agents in ONE journaled transaction, so `rollback`
 //             restores every change. Without --yes it verifies the distribution and prints every add, rewrite and removal; nothing is written.
+//   deactivate (L2 U8) deactivateManagedProject: Kairo off in ONE project through the native local-scope plugin disable, one journaled transaction
+//             (`rollback` re-enables it, an install for the project activates it again). Without --yes it prints the plan; nothing is written.
 // install and rollback recover interrupted (pending) transactions first, as the API does, and run the claude CLI (plugin
 // registration) through createClaudeCliRunner unless a runner is injected (tests only).
 import { readFileSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import { resolveHomeDir } from "../paths.js";
 import {
-  classifyInstallation, inspectManagedRuntime, installManagedRuntime, ManagedRollbackRefusedError, ManagedRuntimeError,
+  classifyInstallation, deactivateManagedProject, inspectManagedRuntime, installManagedRuntime, ManagedRollbackRefusedError, ManagedRuntimeError,
   previewManagedInstall, rollbackManagedRuntime, verifyManagedDistribution
 } from "./managed-runtime.js";
 import { detectLegacyInstall, ownsLegacyAgent } from "./legacy-migration.js";
 
-export const RUNTIME_ACTIONS = Object.freeze(["status", "detect", "install", "migrate", "rollback"]);
-export const RUNTIME_USAGE = "Use kairo runtime status [--json] | detect [--json] | install --archive PATH --receipt PATH [--project PATH] [--yes] [--json] | migrate --archive PATH --receipt PATH [--project PATH] [--yes] [--json] | rollback [--yes] [--json].";
+export const RUNTIME_ACTIONS = Object.freeze(["status", "detect", "install", "migrate", "deactivate", "rollback"]);
+export const RUNTIME_USAGE = "Use kairo runtime status [--json] | detect [--json] | install --archive PATH --receipt PATH [--project PATH] [--yes] [--json] | migrate --archive PATH --receipt PATH [--project PATH] [--yes] [--json] | deactivate [--project PATH] [--yes] [--json] | rollback [--yes] [--json].";
 
 /** Strictly scoped flags for `kairo runtime`: none leak into the shared parser of other commands. */
 export function parseRuntimeArgs(args, options) {
   const action = args.shift();
   if (!RUNTIME_ACTIONS.includes(action)) throw new Error(RUNTIME_USAGE);
   options.runtimeAction = action;
-  const fields = action === "install" || action === "migrate" ? { "--archive": "runtimeArchive", "--receipt": "runtimeReceipt", "--project": "runtimeProject" } : {};
+  const fields = action === "install" || action === "migrate" ? { "--archive": "runtimeArchive", "--receipt": "runtimeReceipt", "--project": "runtimeProject" }
+    : action === "deactivate" ? { "--project": "runtimeProject" } : {};
   const switches = action === "status" || action === "detect" ? ["--json"] : ["--json", "--yes"];
   for (let index = 0; index < args.length; index += 1) {
     const token = args[index];
@@ -188,9 +191,11 @@ export async function runRuntimeCli(options, deps = {}) {
     }
     try {
       const result = await installManagedRuntime({ homeDir, archivePath, receiptPath, projectDir, native: await nativeRunner(),
-        migration: { removals: detected.agents.remove, owned: ownsLegacyAgent } });
+        migration: { removals: async () => (await detectLegacyInstall({ homeDir, projectDir, env: deps.env ?? process.env, packageVersion: deps.packageVersion ?? packageVersionOf() })).agents.remove,
+          owned: ownsLegacyAgent } });
       const migrated = result.action === "migrate";
-      const value = { schema, applied: migrated, ...result, ...report, ...(migrated ? {} : { removed: [] }) };
+      // `removed` comes from the transaction itself: the files are planned after the recovery of an interrupted run, inside the lock.
+      const value = { schema, applied: migrated, ...result, ...report, removed: migrated ? result.removed : [] };
       print(value, [migrated ? `Legacy install migrated: ${result.runtimeRoot}` : "Already migrated: nothing to change.",
         ...(migrated ? value.removed.map((entry) => `  removed ${entry.path}`) : []),
         ...value.preserved.map((entry) => `  kept    ${entry.path} (${entry.reason})`),
@@ -203,6 +208,34 @@ export async function runRuntimeCli(options, deps = {}) {
         ...(error.rolledBack ? { rolledBack: true } : {}), ...(error.undoErrors ? { undoErrors: error.undoErrors } : {}) };
       if (options.json) out(JSON.stringify(value, null, 2));
       else err(`${error.message}${error.rolledBack ? " The migration was rolled back." : ""}`);
+      return 1;
+    }
+  }
+
+  if (action === "deactivate") {
+    const schema = "kairo.runtime-deactivate/v1";
+    const projectDir = absolute(options.runtimeProject ?? cwd, cwd);
+    try {
+      if (options.yes !== true) {
+        const plan = await deactivateManagedProject({ homeDir, projectDir, preview: true });
+        const value = { schema, applied: false, ...plan };
+        print(value, [`Preview: deactivate Kairo in ${projectDir}${plan.status === "deactivated" ? " (already deactivated)" : ""}.`,
+          ...plan.nativeSteps.map((step) => `  claude  ${step}`),
+          "  The global runtime and the other projects are not touched.",
+          "  Nothing was changed. Run again with --yes to deactivate (kairo runtime rollback --yes re-enables it; kairo runtime install --project PATH --yes activates it again)."].join("\n"));
+        return 0;
+      }
+      const result = await deactivateManagedProject({ homeDir, projectDir, native: await nativeRunner() });
+      print({ schema, applied: result.action === "deactivate", ...result }, result.action === "deactivate"
+        ? [`Kairo deactivated in ${projectDir}; the global runtime ${result.runtimeRoot} and the other projects are unchanged.`,
+          ...(result.recovered?.length ? [`  recovered ${result.recovered.length} interrupted transaction(s) first`] : []), `  journal ${result.journal}`].join("\n")
+        : `Kairo is already deactivated in ${projectDir}: nothing to change.`);
+      return 0;
+    } catch (error) {
+      const value = { schema, applied: false, error: error.message, ...(error instanceof ManagedRuntimeError ? { state: error.state } : {}),
+        ...(error.rolledBack ? { rolledBack: true } : {}), ...(error.undoErrors ? { undoErrors: error.undoErrors } : {}) };
+      if (options.json) out(JSON.stringify(value, null, 2));
+      else err(`${error.message}${error.rolledBack ? " The deactivation was rolled back." : ""}`);
       return 1;
     }
   }
@@ -220,6 +253,7 @@ export async function runRuntimeCli(options, deps = {}) {
       const value = { schema: "kairo.runtime-rollback/v1", applied: result.action === "rolled-back", ...result };
       print(value, result.action === "rolled-back"
         ? [`Managed runtime rolled back${result.restoredRuntimeRoot ? ` to ${result.restoredRuntimeRoot}` : " (no previous managed runtime)"}.`,
+          ...(result.preserved ?? []).map((entry) => `  kept    ${entry.path} (${entry.reason})`),
           ...(result.undoErrors?.length ? [`  undo errors: ${result.undoErrors.join("; ")}`] : [])].join("\n")
         : `Nothing to roll back${result.recovered?.length ? ` (recovered ${result.recovered.length} interrupted transaction(s))` : ""}.`);
       return result.undoErrors?.length ? 1 : 0;

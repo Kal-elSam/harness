@@ -137,16 +137,22 @@ async function undoNative(journal, run) {
   return errors;
 }
 
-/** Undoes one journaled transaction: native steps in reverse, then every file back to its pre-image, then a runtime it created. */
-async function undoTransaction(journal, run, status) {
+/**
+ * Undoes one journaled transaction: native steps in reverse, then every file back to its pre-image, then a runtime it created.
+ * `preserved` lists files that must stay as they are now (a file the user created at a path the transaction had removed); the journal
+ * keeps their pre-images as history and records which ones were kept.
+ */
+async function undoTransaction(journal, run, status, preserved = []) {
   const errors = await undoNative(journal, run);
-  await restoreFiles(journal.files);
+  const kept = new Set(preserved.map((entry) => entry.path));
+  await restoreFiles(journal.files.filter((file) => !kept.has(file.path)));
   if (journal.createdRuntime) {
     await rm(journal.createdRuntime, { recursive: true, force: true });
     await rm(`${journal.createdRuntime}.receipt.json`, { force: true });
   }
   journal.status = status;
   if (errors.length) journal.undoErrors = errors;
+  if (preserved.length) journal.preserved = preserved;
   await writeJournal(journal);
   return errors;
 }
@@ -237,9 +243,11 @@ export async function installManagedRuntime({ homeDir, archivePath, receiptPath,
     const previous = before.state === "valid" ? before.runtime : null;
 
     // Legacy migration (L2 U7): the removals ride in the same journaled transaction, so one rollback restores every one of them. They are
-    // re-read inside the lock and checked before anything is extracted, so a refusal leaves no half-installed runtime behind.
+    // re-read inside the lock and checked before anything is extracted, so a refusal leaves no half-installed runtime behind. `removals` may be a
+    // function: it then runs here, after the recovery above, so a retry after an interrupted migration plans against the recovered files (L2 U8).
     const removals = [];
-    for (const entry of migration?.removals ?? []) {
+    const plannedRemovals = typeof migration?.removals === "function" ? await migration.removals() : migration?.removals ?? [];
+    for (const entry of plannedRemovals) {
       const current = await readOrNull(entry.path);
       if (current === null) continue;
       if (!(migration.owned?.(entry.name, current) ?? true)) throw new Error(`${entry.path} changed after planning; retry.`);
@@ -319,7 +327,60 @@ export async function installManagedRuntime({ homeDir, archivePath, receiptPath,
     }
     journal.status = "committed";
     await writeJournal(journal);
-    return { action: journal.action, runtimeRoot, previousRuntimeRoot: journal.previousRuntimeRoot, recovered, journal: journal.path };
+    return { action: journal.action, runtimeRoot, previousRuntimeRoot: journal.previousRuntimeRoot, recovered, journal: journal.path,
+      ...(migration ? { removed: removals.map(({ name, path }) => ({ name, path })) } : {}) };
+  });
+}
+
+/**
+ * Deactivates Kairo in ONE project with the native per-project mechanism (claude plugin disable --scope local), as one journaled transaction
+ * (action "deactivate"): `rollbackManagedRuntime` re-enables it and a failed step undoes itself. The managed state, the other projects and the
+ * hosts are not touched. Needs a valid managed runtime and a project where Kairo is active; a project already deactivated answers "unchanged".
+ * With `preview` it only reports the plan: no lock, no journal, no command.
+ */
+export async function deactivateManagedProject({ homeDir, projectDir, native, preview = false }) {
+  if (!projectDir || !isAbsolute(projectDir)) throw new Error("deactivateManagedProject needs an absolute projectDir.");
+  if (!preview && typeof native !== "function") throw new Error("deactivateManagedProject needs a native claude runner.");
+  const paths = managedPaths(homeDir);
+  const { MANAGED_PLUGIN_ID, planProjectDeactivation } = await import("../hosts/claude-managed-router.js");
+  const plan = () => {
+    const inspected = inspectManagedRuntime({ homeDir });
+    if (inspected.state !== "valid") throw new ManagedRuntimeError(inspected.state, inspected.reason);
+    const deactivation = planProjectDeactivation({ projectDir });
+    if (deactivation.status === "not-activated") throw new Error(`Kairo is not active in ${projectDir}: its local settings do not enable ${MANAGED_PLUGIN_ID}.`);
+    return { runtime: inspected.runtime, deactivation };
+  };
+  if (preview) {
+    const { runtime, deactivation } = plan();
+    return { action: "preview", projectDir, runtimeRoot: runtime.runtimeRoot, status: deactivation.status, settingsPath: deactivation.settingsPath, nativeSteps: deactivation.steps.map((step) => step.argv.join(" ")) };
+  }
+  return withLock(paths, async () => {
+    const recovered = await recoverManagedRuntime({ homeDir, native });
+    const { runtime, deactivation } = plan();
+    if (!deactivation.steps.length) return { action: "unchanged", projectDir, runtimeRoot: runtime.runtimeRoot, recovered, journal: null };
+    const stateText = await readOrNull(paths.statePath);
+    await mkdir(paths.journalDir, { recursive: true });
+    const journal = {
+      path: join(paths.journalDir, `${new Date().toISOString().replace(/[:.]/g, "-")}-${randomBytes(4).toString("hex")}.json`),
+      schema: MANAGED_JOURNAL_SCHEMA, status: "pending", action: "deactivate", projectDir, previousRuntimeRoot: runtime.runtimeRoot, runtimeRoot: runtime.runtimeRoot,
+      createdRuntime: null, stateAfterSha256: sha256(stateText), files: [{ path: deactivation.settingsPath, preImage: await readOrNull(deactivation.settingsPath) }], native: { done: [] }
+    };
+    await writeJournal(journal);
+    try {
+      for (const entry of deactivation.steps) {
+        await native(entry.argv, { cwd: projectDir });
+        journal.native.done.push(entry);
+        await writeJournal(journal);
+      }
+    } catch (error) {
+      const undoErrors = await undoTransaction(journal, native, "rolled-back");
+      error.rolledBack = true;
+      if (undoErrors.length) error.undoErrors = undoErrors;
+      throw error;
+    }
+    journal.status = "committed";
+    await writeJournal(journal);
+    return { action: "deactivate", projectDir, runtimeRoot: runtime.runtimeRoot, recovered, journal: journal.path };
   });
 }
 
@@ -366,7 +427,17 @@ export async function rollbackManagedRuntime({ homeDir, native }) {
         throw new ManagedRollbackRefusedError("valid", "the managed state changed after the last install", recovered);
       }
     }
-    const errors = await undoTransaction(journal, native, "rolled-back-by-request");
-    return { action: "rolled-back", restoredRuntimeRoot: journal.previousRuntimeRoot, journal: journal.path, recovered, undoErrors: errors };
+    // A file the user created after a migration at a path the migration had removed is not Kairo's: it stays (reported), never overwritten.
+    // A Kairo-marked file there (for example the same kit agent written again by `kairo setup`) is restored to its pre-migration bytes.
+    const preserved = [];
+    if (journal.migration?.removed?.length) {
+      const { isOurs } = await import("../hosts/plan.js");
+      for (const { path, name } of journal.migration.removed) {
+        const current = await readOrNull(path);
+        if (current !== null && !isOurs(current, "claude-code", name)) preserved.push({ path, name, reason: "a file Kairo does not own was created here after the migration; kept as is" });
+      }
+    }
+    const errors = await undoTransaction(journal, native, "rolled-back-by-request", preserved);
+    return { action: "rolled-back", restoredRuntimeRoot: journal.previousRuntimeRoot, journal: journal.path, recovered, undoErrors: errors, ...(preserved.length ? { preserved } : {}) };
   });
 }
