@@ -2287,11 +2287,14 @@ test('Claude agent without model routed to a haiku id gets the haiku alias', asy
   expect(w.processes.find(p => (p.argv as string[])[2] === 'record-launch')?.argv).toContain('claude-haiku-5-5')
 })
 
-test('unknown Claude id leaves model unset and toasts once', async ($, on) => {
+// L2 T6b (L17): the previous behavior (model left unset, the agent's own model kept, one toast) was the silent fallback the owner forbade: the launch is denied.
+test('unknown Claude id is denied with a reason, never launched with the agent own model or a toast', async ($, on) => {
   const w = world(on, { decision: 'ROUTED', role: 'Explorer', provider: 'claude', targetAgent: 'team-explorer', targetModel: 'claude-foo-1' })
-  await $.tool.call({ ...agent(), subagent_type: 'team-explorer' })
-  expect('model' in w.calls[0]).toBe(false)
-  expect(w.toasts.filter(t => t.includes('no Agent-tool alias'))).toHaveLength(1)
+  const result = await $.tool.call({ ...agent(), subagent_type: 'team-explorer' })
+  expect(result.deny).toContain('claude-foo-1')
+  expect(result.deny).toContain('Nothing was launched')
+  expect(w.calls).toEqual([])
+  expect(w.toasts.filter(t => t.includes('no Agent-tool alias'))).toEqual([])
 })
 
 test('explicit alias model on a Claude agent is unchanged', async ($, on) => {
@@ -4059,4 +4062,167 @@ baseTest('L14 R2: a legacy ROUTED Claude answer without the containment field fo
   const result = await $.tool.call({ tool: 'Agent', subagent_type: 'custom-reader', description: 'look', prompt: 'look around' })
   expect(result.deny).toContain('(CONTAINMENT_UNVERIFIED, X7)')
   expect(w.calls).toEqual([])
+})
+
+// ---- L2 T6b (L17, P2-b rule c): the file model of an agent is never the selection authority ----
+// A routed Claude model the Agent tool cannot name (no alias) is launched through the authorized kairo-claude transport (the core's route says it may:
+// `launchTransport`, never for the Deliverer) or the launch is denied. It is never launched with the agent file's model, the host model or a toast.
+const UNREPRESENTABLE = { decision: 'ROUTED', role: 'Builder', provider: 'claude', targetModel: 'claude-foo-1', effort: 'high', containment: null, roleAgentName: 'kairo-builder' }
+const DELIVERY_REFUSAL = 'Not via kairo-claude until L2 T6 (MA55) authorizes delivery.'
+function t6bWorld(on: On, route: Record<string, unknown>, options: { denyAgents?: string[], fileModel?: string } = {}) {
+  const calls: Array<Record<string, unknown>> = [], toasts: string[] = [], argvs: string[][] = [], traces: any[] = []
+  const ok = (stdout = '') => ({ value: { exitCode: 0, stdout, stderr: '', timedOut: false } })
+  on('process.run', (_, e) => {
+    const argv = e.argv as string[]
+    argvs.push(argv)
+    if (isNegotiated(argv)) return inactiveEnvelope(argv)
+    if (argv[2] === 'check-agent') {
+      const name = argv[argv.indexOf('--agent') + 1]
+      return ok(JSON.stringify(options.denyAgents?.includes(name) ? { allowed: false, reason: `${name} denied for the test` } : { allowed: true }))
+    }
+    if (argv[2] === 'record-trace') { traces.push(JSON.parse(argv[argv.indexOf('--payload') + 1])); return ok() }
+    if (argv[2] === 'route') return ok(JSON.stringify(route))
+    if (argv[2] === 'detect-exhaustion') return ok('null')
+    return ok()
+  })
+  if (options.fileModel) {
+    on('env.get', (_, e) => ({ value: e.name === 'HOME' ? '/home/u' : undefined }))
+    on('fs.read', (_, e) => {
+      if (e.path === '/home/u/.claude/agents/team-builder.md') return { value: `---\nname: team-builder\nmodel: ${options.fileModel}\n---\nBuild.\n` }
+      throw new Error('not found')
+    })
+  }
+  on('ui.toast', (_, e) => { toasts.push(e.text); return { value: undefined } })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('tool.call', (_, e) => { const { tool_use_id, ...input } = e; calls.push(input); return { result: { content: [{ type: 'text', text: 'done' }] } } })
+  const launches = () => argvs.filter(argv => argv[2] === 'record-launch')
+  return { calls, toasts, argvs, traces, launches }
+}
+const builderLaunch = { tool: 'Agent', subagent_type: 'team-builder', description: 'build', prompt: 'build it' } as const
+
+for (const fileModel of [undefined, 'opus']) baseTest(`T6b C1: an unrepresentable routed Claude model with an installed kairo-claude launches through the transport, never with the agent file's model (file model: ${fileModel ?? 'none'})`, async ($, on) => {
+  const w = t6bWorld(on, { ...UNREPRESENTABLE, launchTransport: 'kairo-claude' }, { fileModel })
+  await start($)
+  const result = await $.tool.call(builderLaunch)
+  expect(result.deny).toBeUndefined()
+  expect(w.calls).toHaveLength(1)
+  expect(w.calls[0].subagent_type).toBe('kairo-claude')
+  expect(w.calls[0]).not.toHaveProperty('model')
+  expect(String(w.calls[0].prompt)).toMatch(/^kairo-model: claude-foo-1\nkairo-provider: claude\nkairo-effort: high\nkairo-role: Builder\nKairo-Execution-Id: [A-Za-z0-9-]{8,64}\nbuild it$/)
+  // The transport is checked by the core exactly like the plan table does it.
+  expect(w.argvs.some(argv => argv[2] === 'check-agent' && argv.includes('kairo-claude'))).toBe(true)
+  expect(w.toasts.filter(text => /no Agent-tool alias|keeping the agent/.test(text))).toEqual([])
+})
+
+for (const fileModel of [undefined, 'opus']) baseTest(`T6b C1: without an installed kairo-claude an unrepresentable routed Claude model is denied with a reason, never launched with the file model (file model: ${fileModel ?? 'none'})`, async ($, on) => {
+  const w = t6bWorld(on, UNREPRESENTABLE, { fileModel })
+  await start($)
+  const result = await $.tool.call(builderLaunch)
+  expect(result.deny).toContain('claude-foo-1')
+  expect(result.deny).toContain('kairo-claude')
+  expect(result.deny).toContain('Nothing was launched')
+  expect(w.calls).toEqual([])
+  expect(w.launches()).toEqual([])
+  expect(w.toasts.filter(text => /no Agent-tool alias|keeping the agent/.test(text))).toEqual([])
+})
+
+baseTest('T6b C1: the Deliverer never launches through the transport: the core refusal is the reason of the denial', async ($, on) => {
+  const w = t6bWorld(on, { ...UNREPRESENTABLE, role: 'Deliverer', roleAgentName: 'kairo-deliverer', launchTransportRefusal: DELIVERY_REFUSAL })
+  await start($)
+  const result = await $.tool.call({ ...builderLaunch, subagent_type: 'kairo-deliverer' })
+  expect(result.deny).toContain(DELIVERY_REFUSAL)
+  expect(result.deny).toContain('claude-foo-1')
+  expect(w.calls).toEqual([])
+})
+
+baseTest('T6b C1: a transport the core does not allow (check-agent denies kairo-claude) is no authorization: the launch is denied', async ($, on) => {
+  const w = t6bWorld(on, { ...UNREPRESENTABLE, launchTransport: 'kairo-claude' }, { denyAgents: ['kairo-claude'] })
+  await start($)
+  const result = await $.tool.call(builderLaunch)
+  expect(result.deny).toContain('kairo-claude denied for the test')
+  expect(result.deny).toContain('claude-foo-1')
+  expect(w.calls).toEqual([])
+})
+
+baseTest('T6b C1: a launchTransport that names anything but kairo-claude is no transport for a Claude model', async ($, on) => {
+  const w = t6bWorld(on, { ...UNREPRESENTABLE, launchTransport: 'kairo-codex' })
+  await start($)
+  const result = await $.tool.call(builderLaunch)
+  expect(result.deny).toContain('claude-foo-1')
+  expect(w.calls).toEqual([])
+})
+
+baseTest('T6b C2: a launch that names no model never inherits the host model: the routed alias is always sent', async ($, on) => {
+  const w = t6bWorld(on, { ...UNREPRESENTABLE, targetModel: 'claude-opus-5-5' }, { fileModel: 'haiku' })
+  await start($)
+  const result = await $.tool.call(builderLaunch)
+  expect(result.deny).toBeUndefined()
+  expect(w.calls).toHaveLength(1)
+  expect(w.calls[0]).toMatchObject({ subagent_type: 'team-builder', model: 'opus', prompt: 'build it' })
+})
+
+baseTest('T6b C2: a handover replacement the Agent tool cannot name is not launched with the file model (no replacement, original result kept)', async ($, on) => {
+  const w = handoverWorld(on, { initialRoute: { decision: 'ROUTED', provider: 'codex', targetModel: 'gpt-a' }, reroute: { ...UNREPRESENTABLE, containment: null } })
+  const result = await $.tool.call(agent())
+  expect(w.calls).toHaveLength(1)
+  expect(w.toasts.join('\n')).toContain('handover unavailable')
+  expect(w.toasts.join('\n')).toContain('claude-foo-1')
+  expect(result.result).toEqual(exhaustedResult)
+})
+
+// C3: the four identities of one launch, from their own sources. default = the agent file model (core-read, ledger); selected = the route;
+// dispatched = what was sent (alias or transport); reported = only what was observed, never copied from selected.
+baseTest('T6b C3: an alias launch records selected and dispatched apart, and reports nothing that was not observed', async ($, on) => {
+  const w = t6bWorld(on, { ...UNREPRESENTABLE, targetModel: 'claude-sonnet-5-5' }, { fileModel: 'opus' })
+  await start($)
+  await $.tool.call(builderLaunch)
+  const [launch] = w.launches()
+  expect(launch).toEqual(expect.arrayContaining(['--model', 'claude-sonnet-5-5', '--dispatched-alias', 'sonnet', '--track-identity']))
+  expect(launch).not.toContain('--observed-model')
+  const row = w.traces.find(trace => trace.source === 'hook')
+  expect(row.selectedModel).toBe('claude-sonnet-5-5')
+  expect(row.effectiveLaunch).toMatchObject({ model: 'sonnet', authorizedModel: 'claude-sonnet-5-5', dispatchedModel: 'sonnet' })
+  expect(row.effectiveLaunch).not.toHaveProperty('reportedModels')
+})
+
+baseTest('T6b C3: a transport launch records the routed model as selected and as dispatched, with no reported model', async ($, on) => {
+  const w = t6bWorld(on, { ...UNREPRESENTABLE, launchTransport: 'kairo-claude' }, { fileModel: 'opus' })
+  await start($)
+  await $.tool.call(builderLaunch)
+  const [launch] = w.launches()
+  expect(launch).toEqual(expect.arrayContaining(['--agent', 'team-builder', '--adapter', 'claude', '--model', 'claude-foo-1', '--track-identity']))
+  expect(launch).not.toContain('--observed-model')
+  const row = w.traces.find(trace => trace.source === 'hook')
+  expect(row.selectedModel).toBe('claude-foo-1')
+  expect(row.effectiveLaunch).toMatchObject({ authorizedModel: 'claude-foo-1', dispatchedModel: 'claude-foo-1' })
+  expect(row.effectiveLaunch).not.toHaveProperty('reportedModels')
+})
+
+baseTest('T6b C3: a denied unrepresentable launch records the selected model and the denial, and no launch', async ($, on) => {
+  const w = t6bWorld(on, UNREPRESENTABLE)
+  await start($)
+  const result = await $.tool.call(builderLaunch)
+  const row = w.traces.find(trace => trace.routingDecision?.kind === 'denied')
+  expect(row).toMatchObject({ selectedProvider: 'claude', selectedModel: 'claude-foo-1' })
+  expect(row.routingDecision.reason).toBe(result.deny)
+  expect(w.launches()).toEqual([])
+})
+
+// C4: a route whose model has an alias keeps its launch input even when the core also offers the transport, and a non-Claude route is untouched.
+baseTest('T6b C4: a representable Claude model launches natively with its alias even when kairo-claude is installed', async ($, on) => {
+  const w = t6bWorld(on, { ...UNREPRESENTABLE, targetModel: 'claude-haiku-5-5', launchTransport: 'kairo-claude' })
+  await start($)
+  const result = await $.tool.call(builderLaunch)
+  expect(result.deny).toBeUndefined()
+  expect(w.calls).toHaveLength(1)
+  expect(w.calls[0]).toMatchObject({ subagent_type: 'team-builder', model: 'haiku', prompt: 'build it' })
+  expect(w.argvs.some(argv => argv[2] === 'check-agent' && argv.includes('kairo-claude'))).toBe(false)
+})
+
+baseTest('T6b C4: a non-Claude route still launches through its own wrapper, whatever launchTransport says', async ($, on) => {
+  const w = t6bWorld(on, { decision: 'ROUTED', role: 'Builder', provider: 'codex', targetModel: 'gpt-a', containment: null, launchTransport: 'kairo-claude' })
+  await start($)
+  const result = await $.tool.call(builderLaunch)
+  expect(result.deny).toBeUndefined()
+  expect(w.calls[0].subagent_type).toBe('kairo-codex')
 })

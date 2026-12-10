@@ -512,8 +512,10 @@ while that project's launch authority is active the launch is denied with the re
 admission activation; every other call reads no state.
 
 Delegated callers (Claude Code, L2 U5). `"delegated": true` marks a call made by a subagent, and
-`"callerAgent"` carries the agent type the host reports for it (the router plugin sends
-`agentType`, or `agent_type` on a raw hook event). The role is resolved from that name with the
+`"callerAgent"` carries the agent type the host reports for it (the router plugin takes it only from the
+host's own agent list, `$.agent.list()`: exactly one row for the event's `agentId` with a non-empty
+`type`; the event's own fields, the prompt and the environment are never read, and no usable row
+sends no `callerAgent`). The role is resolved from that name with the
 same rule the Codex and OpenCode hooks use; a role field in the call is ignored for a delegated
 caller, and a delegated call with no usable agent type has no role, so it can never deliver.
 `"scope": "delivery"` asks only the delivery question: a call that names no delivery operation and
@@ -2243,7 +2245,13 @@ dropped, and a launch without them keeps its exact old row shape):
 adds `reassignmentCode`. They are declarations by the launcher, never proof; only
 `record-launch` takes them, and an outcome row never carries them.
 
-Model identity is opt-in and additive. `--track-identity` adds `requestedModelId`
+Model identity is opt-in and additive. A launch keeps four identities apart (L2 T6b): the
+default (`defaultModelId`: the model the agent file names, read by the core when
+`--track-identity` is given, project agents before user agents; absent when the file names no
+model, says `inherit` or cannot be parsed; the file model is a record, never the selection), the
+selected one (`modelId`, `requestedModelId`), the dispatched one (`dispatchedModelAlias`) and the
+reported one (`observedModelId`, only from an outcome that observed it; a launch row never carries it
+and nothing copies it from another identity). `--track-identity` adds `requestedModelId`
 and `identityStatus`; `--dispatched-alias ALIAS` adds `dispatchedModelAlias`, the
 alias the host's Agent tool received (`sonnet`, `opus`, `haiku`, `fable`). An alias
 never proves a version, so a launch row is always `identityStatus: "unverified"`
@@ -3215,7 +3223,18 @@ own route (none when it names none) and never inherits the failed attempt's. A
 direct `kairo team exec` with no role and no directive keeps its explicit `--effort`;
 a role launch that wants another effort than its route runs without `--role`. Only
 Claude routes set the Claude subagent's `model`; non-Claude model IDs
-are never placed in that field. Built-in wrapper launches and outcomes are
+are never placed in that field. The model of the agent file is never the selection (L2 T6b): a
+Claude route whose model the Agent tool has no alias for (`claudeModelAlias`) launches through
+`kairo-claude` (model, provider, effort and role as metadata lines, bound again by `team exec`)
+when the route carries `launchTransport: "kairo-claude"` and `check-agent` allows that agent;
+otherwise (not installed, a role excluded from transport such as the Deliverer, a denied
+transport) the launch is denied with the reason and nothing is launched. A Claude launch never
+reaches the Agent tool without a routed alias or the transport, so it never runs the agent file's
+model or the session model, and the same holds for a handover replacement (no replacement, the
+original result stands). The launch's trace row records the route's model as
+`effectiveLaunch.authorizedModel` and what was sent as `effectiveLaunch.dispatchedModel` (the alias,
+or the model handed to the transport); a denial records the selected model and `MODEL_UNREPRESENTABLE`.
+The native Agent tool carries no effort: only a transport launch carries the route's effort. Built-in wrapper launches and outcomes are
 accounted against the original catalog agent, preserving role distribution and
 the existing one-time quota handover.
 No prompt or Agent text skips routing, including a bracketed `no-redirect`;

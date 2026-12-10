@@ -1,4 +1,6 @@
 // Launch and outcome history shares the routing-input cache's project scope.
+import { readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { mkdir, open, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
@@ -7,6 +9,7 @@ import { harnessHomePaths, resolveHomeDir } from '../paths.js';
 import { projectKeyForPath } from '../next/project-key.js';
 import { resolveProjectRoot } from '../architect/architect-store.js';
 import { loadProjectRoleCatalog, agentNameToRole } from '../intelligence/role-catalog.js';
+import { frontmatterModelField } from '../intelligence/effective-model.js';
 import { roleIdsOnRead } from '../intelligence/role-registry.js';
 import { readProjectStrategy } from './project-strategy-store.js';
 import { isCapabilityAcknowledged, isSeatCapabilityVerified } from '../intelligence/role-aptitude-selection.js';
@@ -73,6 +76,8 @@ export async function readTaskOccupancy(homeDir, projectRoot, taskId, { now = Da
 function identityColumns(record) {
   if (!hasIdentity(record)) return {};
   return { ...(record.requestedModelId ? { requestedModelId: record.requestedModelId } : {}),
+    // L2 T6b: the model of the agent file, a different identity from the selected one; only the launch row carries it.
+    ...(typeof record.defaultModelId === 'string' && record.defaultModelId ? { defaultModelId: record.defaultModelId } : {}),
     ...(record.dispatchedModelAlias ? { dispatchedModelAlias: record.dispatchedModelAlias } : {}),
     ...(record.observedModelId ? { observedModelId: record.observedModelId } : {}),
     // 03A L3: where the observed id came from (fixed vocabulary). Without it, or as requested_echo, the id is reported, never served.
@@ -205,10 +210,28 @@ function inheritedMarkers(lines, executionId) {
 }
 
 /** Identity options map to ledger fields only when a caller asks for tracking; the core decides the status. */
-function identityFromOptions(options) {
+function identityFromOptions(options, defaultModelId) {
   const observed = typeof options.observedModel === 'string' ? options.observedModel.split(',').map(v => v.trim()).filter(Boolean) : [];
   if (!options.trackIdentity && !options.dispatchedAlias && !observed.length) return {};
-  return identityFields({ adapterId: options.adapter, modelId: options.model, dispatchedModelAlias: options.dispatchedAlias, observedModels: observed });
+  return identityFields({ adapterId: options.adapter, modelId: options.model, dispatchedModelAlias: options.dispatchedAlias, observedModels: observed, defaultModelId });
+}
+
+/**
+ * L2 T6b (L17): the model the agent FILE names, the "default" identity of a launch. Read by the core, never taken from the caller, with the host's own
+ * lookup order (the project's agents before the user's, by file name) and the one parser of the `model` field (frontmatterModelField). An absent file,
+ * an absent field, `inherit` and an unparseable value name no model: nothing is recorded, never a guess. It is a record of what the file says; the
+ * file model is never the authority of a selection.
+ */
+export function agentFileModel({ agent, projectRoot, userHome }) {
+  if (typeof agent !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(agent)) return null;
+  for (const dir of [projectRoot ? join(projectRoot, '.claude', 'agents') : null, userHome ? join(userHome, '.claude', 'agents') : null]) {
+    if (!dir) continue;
+    let text;
+    try { text = readFileSync(join(dir, `${agent}.md`), 'utf8'); } catch { continue; }
+    const field = frontmatterModelField(/^---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1] ?? '');
+    return field.present && typeof field.value === 'string' && field.value.toLowerCase() !== 'inherit' ? field.value : null;
+  }
+  return null;
 }
 
 /** Serialize prune + append across CLI processes, so compaction cannot lose a launch. */
@@ -427,7 +450,7 @@ export async function runRecordLaunchCli(options, deps = {}) {
     const official = await officialProvisionalLaunch(homeDir, projectRoot, { role, adapterId: options.adapter, modelId: options.model }, deps);
     if (official === true || (official === null && !isOperationalLedgerRow({ launchClass: options.launchClass }))) markers.provisional = true;
     return await appendLaunchRecord(homeDir, projectRoot, {
-      role, agent: options.agent, adapterId: options.adapter, modelId: options.model, ...identityFromOptions(options), ...markers,
+      role, agent: options.agent, adapterId: options.adapter, modelId: options.model, ...identityFromOptions(options, options.trackIdentity ? agentFileModel({ agent: options.agent, projectRoot, userHome: deps.userHome ?? homedir() }) : null), ...markers,
       taskId: options.taskId, executionId: options.executionId,
       launchClass: options.launchClass, requestedProvider: options.requestedProvider, selectedProvider: options.selectedProvider,
       selectionMode: options.selectionMode, recommendedModelId: options.recommendedModel, reassignmentCode: options.reassignmentCode,

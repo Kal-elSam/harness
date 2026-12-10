@@ -4,7 +4,7 @@ import { COVERAGE_INCOMPLETE, judgeSnapshot, snapshotPath } from './reviewer-sna
 import { LAUNCH_DIRECTIVE_V1, CONTAINED_ROUTE_UNAVAILABLE, bridgeMetadata, isNativeClaudeSubagent, admissionRemembered, applyDirective, cachedDirectiveCurrent, claimsDirective, projectKeyFromStatus, rememberAdmission, cachedRestrictions, classifyReply, fileStateFromStatus, launchFacts, learnDirective, newSessionState, restrictionKnown, stage1, stage2, statusAnswered, transportDenial } from './launch-protocol'
 import type { Classified, Directive, Reply, SessionState, Target } from './launch-protocol'
 
-type Route = { containment?: string | null, effort?: string, forwardRole?: string, excludedProviders?: string[], exhaustedProviders?: string[], admissionContract?: string, taskId?: string, priceBandExclusions?: Array<{ provider: string, modelId: string }>, role?: string, decision: string, provider: string, targetAgent?: string, targetModel: string, displayName?: string, distribution?: { targets?: Record<string, number>, deficits?: Record<string, number>, excludedForPressure?: string[] }, admission?: { candidates?: Array<{ provider?: string, modelId?: string, admitted?: boolean }> } }
+type Route = { containment?: string | null, launchTransport?: string | null, launchTransportRefusal?: string, effort?: string, forwardRole?: string, excludedProviders?: string[], exhaustedProviders?: string[], admissionContract?: string, taskId?: string, priceBandExclusions?: Array<{ provider: string, modelId: string }>, role?: string, decision: string, provider: string, targetAgent?: string, targetModel: string, displayName?: string, distribution?: { targets?: Record<string, number>, deficits?: Record<string, number>, excludedForPressure?: string[] }, admission?: { candidates?: Array<{ provider?: string, modelId?: string, admitted?: boolean }> } }
 
 type ProviderPacing = { tier: string | null, expectedDeadTimeMs: number | null, windows: Array<{ name?: string, remainingPercent?: number, resetsAt?: string | null, tier?: string, expectedDeadTimeMs?: number }> }
 type Pacing = { stale?: boolean, generatedAt?: string, quotaObservedAt?: string | null, providers: Record<string, ProviderPacing>, preferredProvider?: string | null, nextWriter: string | null, writerCounts?: { claude: number, codex: number } }
@@ -645,13 +645,37 @@ async function agentDenial($: EngineInterface, agent: string | undefined, cwd?: 
   } catch { return undefined }
 }
 
-/** True only when check-agent answered (exit 0, in time) with a JSON verdict whose `allowed` is explicitly true. Any other outcome is not an allow. */
-async function agentAllowed($: EngineInterface, agent: string, cwd?: string): Promise<boolean> {
+/**
+ * check-agent's verdict on an agent name: allowed only when it answered (exit 0, in time) with a JSON verdict whose `allowed` is explicitly true.
+ * Any other outcome is not an allow; a reason is carried only when the core gave one.
+ */
+async function agentVerdict($: EngineInterface, agent: string, cwd?: string): Promise<{ allowed: boolean, reason?: string }> {
   try {
     const ran = await bounded(() => runKairo($, ['team', 'check-agent', '--agent', agent, ...(cwd ? ['--cwd', cwd] : []), '--json'], { timeoutMs: 2000 }))
-    if (ran.timedOut || ran.exitCode !== 0) return false
-    return JSON.parse(ran.stdout)?.allowed === true
-  } catch { return false }
+    if (ran.timedOut || ran.exitCode !== 0) return { allowed: false }
+    const verdict = JSON.parse(ran.stdout)
+    if (verdict?.allowed === true) return { allowed: true }
+    return { allowed: false, ...(typeof verdict?.reason === 'string' && verdict.reason ? { reason: verdict.reason } : {}) }
+  } catch { return { allowed: false } }
+}
+/** True only when check-agent explicitly allowed the agent. */
+const agentAllowed = async ($: EngineInterface, agent: string, cwd?: string): Promise<boolean> => (await agentVerdict($, agent, cwd)).allowed
+
+/** The transport that launches a routed Claude model the Agent tool cannot name. The core's route says whether it may (`launchTransport`). */
+const CLAUDE_TRANSPORT = 'kairo-claude'
+/**
+ * L2 T6b (L17): a launch the routed model cannot be sent to exactly. The file model of an agent, the host model and a toast are never the answer;
+ * the launch is denied with this reason (`provider` and `model` name the selected route for the trace row).
+ */
+class UnrepresentableModel extends Error {
+  // No parameter properties: the plugin is also loaded by Node's strip-only TypeScript mode, which does not support them.
+  provider: string
+  model: string
+  constructor(provider: string, model: string, why: string) {
+    super(`Kairo cannot launch the routed Claude model ${model}: the Agent tool has no alias for it and ${why}. Nothing was launched, and neither the agent's own model nor the session model was used.`)
+    this.provider = provider
+    this.model = model
+  }
 }
 
 /** One spelling for a path: forward slashes, resolved against `cwd`, with `.`, `..` and repeated separators collapsed. */
@@ -1506,24 +1530,37 @@ export const register: Register = (on, options = {}) => {
     // even when its pinned model equals the routed one: its effort and its output files are its own, so the launch would not be the governed one.
     // Every non-Claude route runs through the transport bridge with the route's model, provider, effort, role and execution id.
     const keepsAgent = (_route: Route, _launched = e.subagent_type) => false
-    let aliasWarned = false
-    const routedInput = (route: Route, executionId: string, prompt = e.prompt, launched = e.subagent_type) => {
+    // L2 T6b (L17): the transport for a routed Claude model the Agent tool cannot name. true = launch through kairo-claude (the core's route names it for
+    // this role, and the core allows the agent); false = the model has an alias or the route is contained (it already runs through the wrapper). Anything
+    // else throws UnrepresentableModel: no path keeps the agent file's model or the session model when the route selected another one.
+    const needsTransport = (route: Route) => route.provider === 'claude' && !(typeof route.containment === 'string' && route.containment.length > 0) && !claudeModelAlias(route.targetModel)
+    const claudeTransportFor = async (route: Route): Promise<boolean> => {
+      if (!needsTransport(route)) return false
+      let why: string
+      if (route.launchTransport === CLAUDE_TRANSPORT) {
+        const verdict = await agentVerdict($, CLAUDE_TRANSPORT, cwd)
+        if (verdict.allowed) return true
+        why = `${CLAUDE_TRANSPORT} is not allowed${verdict.reason ? ` (${oneLineReason(verdict.reason, 160)})` : ' (the core gave no allow verdict)'}`
+      } else if (typeof route.launchTransportRefusal === 'string' && route.launchTransportRefusal.trim()) why = oneLineReason(route.launchTransportRefusal, 160)
+      else why = `the core names no authorized ${CLAUDE_TRANSPORT} transport for this role (it is not installed, or the role may not launch through one)`
+      throw new UnrepresentableModel(route.provider, route.targetModel, why)
+    }
+    const routedInput = (route: Route, executionId: string, prompt = e.prompt, launched = e.subagent_type, viaTransport = false) => {
       // L1: a contained Claude redirect runs through the kairo-claude wrapper (team exec under srt), so the wrapper carries the model in its metadata
-      // and the Agent tool gets no model alias of its own.
+      // and the Agent tool gets no model alias of its own. L2 T6b: so does an uncontained route whose model has no alias (claudeTransportFor decided).
       const contained = route.provider === 'claude' && typeof route.containment === 'string' && route.containment.length > 0
-      const claudeAlias = route.provider === 'claude' && !contained ? claudeModelAlias(route.targetModel) : undefined
-      if (route.provider === 'claude' && !contained && !claudeAlias && !aliasWarned) {
-        aliasWarned = true
-        toast(`routed model ${route.targetModel} has no Agent-tool alias; keeping the agent's own model`)
-      }
+      const throughTransport = contained || (route.provider === 'claude' && viaTransport)
+      const claudeAlias = route.provider === 'claude' && !throughTransport ? claudeModelAlias(route.targetModel) : undefined
+      // Defensive: a Claude route with neither an alias nor the transport never reaches the Agent tool with the file's model.
+      if (route.provider === 'claude' && !throughTransport && !claudeAlias) throw new UnrepresentableModel(route.provider, route.targetModel, 'no transport was resolved for it')
       const { model: _own, ...rest } = e
       const mappedAgent = typeof route.targetAgent === 'string' && route.targetAgent.length > 0
       // A route whose mapped agent is the governed transport bridge itself (an official seat on Codex) is a wrapper launch like any unmapped one.
       const bridgeTarget = mappedAgent && /^kairo-(codex|opencode|opencode-go|opencode-zen|cursor|gemini)$/.test(route.targetAgent as string)
-      const wrapper = contained || (route.provider !== 'claude' && (bridgeTarget || (!mappedAgent && !keepsAgent(route, launched))))
+      const wrapper = throughTransport || (route.provider !== 'claude' && (bridgeTarget || (!mappedAgent && !keepsAgent(route, launched))))
       return {
         ...(route.provider === 'claude' ? rest : e),
-        ...(contained ? { subagent_type: 'kairo-claude' } : mappedAgent ? { subagent_type: route.targetAgent } : wrapper ? { subagent_type: `kairo-${route.provider}` } : {}),
+        ...(throughTransport ? { subagent_type: CLAUDE_TRANSPORT } : mappedAgent ? { subagent_type: route.targetAgent } : wrapper ? { subagent_type: `kairo-${route.provider}` } : {}),
         // A directive redirect for a task-marked launch also names the role the core resolved: team exec decides this launch again and needs it.
         // G1: the governed identity of the launch travels as metadata lines the transport wrapper reads, never as a default of its own: the model,
         // the provider that wrapper serves, the effort the route chose (only a valid token, only when the route names one), the role the route
@@ -1664,12 +1701,18 @@ export const register: Register = (on, options = {}) => {
       intended = selected.provider
       if (selected.excludedProviders?.includes(selected.provider) || selected.exhaustedProviders?.includes(selected.provider)) throw new Error(`route selected ${selected.provider}, which the Router lists as unavailable for this launch`)
       const kept = keepsAgent(selected, e.subagent_type)
-      input = routedInput(selected, launchTraceId)
+      input = routedInput(selected, launchTraceId, undefined, undefined, await claudeTransportFor(selected))
       const downgrade = !e.model && selected.provider === 'claude' && constrained(pacing?.providers.claude) && /opus/i.test(input.model ?? '') ? 'sonnet' : undefined
       if (downgrade) input = { ...input, model: downgrade }
       // A kept hand-built provider agent fixes its own model; record that, not the route's choice.
       route = { ...selected, ...(downgrade ? { targetModel: downgrade } : kept ? { targetModel: ownModels.get(e.subagent_type!) ?? 'agent-own' } : {}) }
     } catch (error) {
+      // L2 T6b (L17): a routed Claude model that cannot be sent exactly is denied here, for every launching name, never launched with the file model or by toast.
+      if (error instanceof UnrepresentableModel) {
+        trace(() => ({ source: 'hook', role: rawRoute?.role, agent: e.subagent_type, taskId, admissionContract: 1, selectedProvider: error.provider, selectedModel: error.model,
+          routingDecision: { kind: 'denied', code: 'MODEL_UNREPRESENTABLE', reason: error.message }, effectiveLaunch: { evidence: 'unknown' }, quotaSnapshot: pacing }))
+        return { deny: error.message }
+      }
       routeError = error instanceof Error ? error.message : String(error)
       const refusal = await admissionRefusal(intended)
       if (refusal) {
@@ -1783,6 +1826,11 @@ export const register: Register = (on, options = {}) => {
     // Keep launch context stable even when the handover refreshes rawRoute.
     const launchPayloads = new Map<string, Record<string, unknown>>()
     const tracedOutcomes = new Set<string>()
+    const claudeLaunchIdentity = (selected: Route | undefined, launched: typeof e): { authorizedModel?: string, dispatchedModel?: string } => {
+      if (!selected || selected.provider !== 'claude' || typeof selected.targetModel !== 'string' || !selected.targetModel || selected.targetModel === 'agent-own') return {}
+      const dispatched = typeof launched.model === 'string' && launched.model ? launched.model : launched.subagent_type === CLAUDE_TRANSPORT ? selected.targetModel : undefined
+      return { authorizedModel: selected.targetModel, ...(dispatched ? { dispatchedModel: dispatched } : {}) }
+    }
     const launchPayload = (traceId: string, decision: any, selected: Route | undefined, launched: typeof e, error?: string) => {
       const name = launched.subagent_type
       const actual = selected ? launchParts(selected, launched, ownModels) : undefined
@@ -1799,7 +1847,9 @@ export const register: Register = (on, options = {}) => {
         rejectionReasons: Array.isArray(decision?.rejections) ? decision.rejections : [], selectionReason: decision?.why, strategyFingerprint: decision?.strategyFingerprint, cell: decision?.cell?.id,
         // A directive of the operational or continuity class is that kind of row (T3.1); it is never recorded as governed or as absent.
         routingDecision: { kind: proto?.kind === 'directive' && (proto.directive.traceClass === 'operational' || proto.directive.traceClass === 'continuity') ? proto.directive.traceClass : error ? (decision ? 'invalid' : 'absent') : 'valid', code: decision?.decision, reason: error },
-        effectiveLaunch: { agent: name, provider, model: actualModel, evidence: provider && actualModel ? 'requested' : 'unknown' },
+        // L2 T6b (L17): for a Claude route the selected model (authorized: the route's) and the dispatched one (the alias the Agent tool received, or the model the
+        // kairo-claude transport was handed) are recorded apart. The reported model is never here: only an observation row carries it, and none means unknown.
+        effectiveLaunch: { agent: name, provider, model: actualModel, evidence: provider && actualModel ? 'requested' : 'unknown', ...claudeLaunchIdentity(selected, launched) },
         quotaSnapshot: pacing, ...directiveBlock(), ...(application ? { application } : {}),
         // T3.4: a launch the known-reviewer snapshot could not cover carries the structured reason (never a denial, never protection).
         ...(proto?.kind === 'unchanged' && proto.coverage ? { coverage: { code: COVERAGE_INCOMPLETE, reason: proto.coverage } } : {}) }
@@ -1939,7 +1989,12 @@ export const register: Register = (on, options = {}) => {
       toast(`${stopped.provider} ${verb}; handover unavailable (${error instanceof Error ? error.message : String(error)}); keeping original result`)
       return original
     }
-    const retry = directiveRetry ?? routedInput(replacement, resumedTraceId, retryPrompt)
+    // L2 T6b: a replacement the Agent tool cannot name (and no authorized transport) is no replacement: the original result stands.
+    let retry: typeof e
+    try { retry = directiveRetry ?? routedInput(replacement, resumedTraceId, retryPrompt, undefined, await claudeTransportFor(replacement)) } catch (error) {
+      toast(`${stopped.provider} ${verb}; handover unavailable (${error instanceof Error ? error.message : String(error)}); keeping original result`)
+      return original
+    }
     // The replacement is a new launch: under an active launch authority it takes its own grant first.
     if (verdict.authorityRequired) {
       const refused = await grantLaunch(retry, replacement, resumedTraceId)

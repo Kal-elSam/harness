@@ -139,11 +139,17 @@ export function identitiesFromEffectiveLaunch(record, ledgerRow) {
   });
 }
 
-/** Ledger fields for one record; every launch is unverified until something observes it. */
-export function identityFields({ adapterId, modelId, dispatchedModelAlias, observedModels }) {
+/**
+ * Ledger fields for one record; every launch is unverified until something observes it. The four identities of L2 T6b (L17) stay apart:
+ * default (`defaultModelId`: the model the agent file names, read by the core, only when known), selected (modelId / requestedModelId), dispatched
+ * (`dispatchedModelAlias`) and reported (`observedModelId`: only what an observation named, never taken from another identity).
+ */
+export function identityFields({ adapterId, modelId, dispatchedModelAlias, observedModels, defaultModelId }) {
   const result = assessModelIdentity({ requestedProvider: adapterId, requestedModel: modelId, dispatchedAlias: dispatchedModelAlias, observedModels });
+  const defaultModel = clean(defaultModelId);
   return {
     requestedModelId: result.requestedModelId,
+    ...(defaultModel ? { defaultModelId: defaultModel } : {}),
     ...(result.dispatchedModelAlias ? { dispatchedModelAlias: result.dispatchedModelAlias } : {}),
     ...(result.observedModelId ? { observedModelId: result.observedModelId } : {}),
     identityStatus: result.identityStatus,
