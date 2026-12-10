@@ -1574,6 +1574,11 @@ export const register: Register = (on, options = {}) => {
     // original role identity so ledger validation and exhaustion handover work.
     const accountingAgent = (_route: Route, launchedName: string) =>
       launchedName.startsWith('kairo-') ? e.subagent_type : launchedName
+    // L2 T6b follow-up (L26): the native Agent tool has no effort field, so an alias launch cannot carry the effort its route named. The request is recorded as
+    // requested and NOT applied (never as applied); the transport carries the effort in its metadata and `team exec` is what binds and records it. Whether an
+    // effort is mandatory (a transport or another route is then required) is a selector decision deferred to L6: no field for it exists here.
+    const requestedNativeEffort = (route: Route | undefined, alias: string | undefined): string | undefined =>
+      route?.provider === 'claude' && alias && typeof route.effort === 'string' && /^[a-z][a-z0-9_-]{0,63}$/.test(route.effort) ? route.effort : undefined
     // The alias the Agent tool received; it never proves a version.
     const aliasOf = (route: Route, launched: { model?: unknown }) => route.provider === 'claude' && typeof launched.model === 'string' && launched.model ? launched.model : undefined
     const recordLaunch = (route: Route, name: string, executionId: string, alias?: string, classArgs: string[] = []) => {
@@ -1591,7 +1596,7 @@ export const register: Register = (on, options = {}) => {
         void bounded(() => runKairo($, [
           'team', 'record-launch', '--agent', accountingAgent(route, name),
           '--adapter', route.provider, '--model', route.targetModel, '--track-identity',
-          ...(alias ? ['--dispatched-alias', alias] : []), ...classArgs, ...taskArgs, '--execution-id', executionId, ...location,
+          ...(alias ? ['--dispatched-alias', alias] : []), ...(requestedNativeEffort(route, alias) ? ['--requested-effort', requestedNativeEffort(route, alias)!, '--effort-applied', 'false'] : []), ...classArgs, ...taskArgs, '--execution-id', executionId, ...location,
         ], { timeoutMs: 2000 })).then(result => { if (result.timedOut || result.exitCode !== 0) lost() }).catch(lost)
       } catch { /* Synchronous process failures must also stay silent. */ }
     }
@@ -1826,10 +1831,11 @@ export const register: Register = (on, options = {}) => {
     // Keep launch context stable even when the handover refreshes rawRoute.
     const launchPayloads = new Map<string, Record<string, unknown>>()
     const tracedOutcomes = new Set<string>()
-    const claudeLaunchIdentity = (selected: Route | undefined, launched: typeof e): { authorizedModel?: string, dispatchedModel?: string } => {
+    const claudeLaunchIdentity = (selected: Route | undefined, launched: typeof e): { authorizedModel?: string, dispatchedModel?: string, requestedEffort?: string, effortApplied?: false } => {
       if (!selected || selected.provider !== 'claude' || typeof selected.targetModel !== 'string' || !selected.targetModel || selected.targetModel === 'agent-own') return {}
       const dispatched = typeof launched.model === 'string' && launched.model ? launched.model : launched.subagent_type === CLAUDE_TRANSPORT ? selected.targetModel : undefined
-      return { authorizedModel: selected.targetModel, ...(dispatched ? { dispatchedModel: dispatched } : {}) }
+      const effort = requestedNativeEffort(selected, typeof launched.model === 'string' && launched.model ? launched.model : undefined)
+      return { authorizedModel: selected.targetModel, ...(dispatched ? { dispatchedModel: dispatched } : {}), ...(effort ? { requestedEffort: effort, effortApplied: false as const } : {}) }
     }
     const launchPayload = (traceId: string, decision: any, selected: Route | undefined, launched: typeof e, error?: string) => {
       const name = launched.subagent_type

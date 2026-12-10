@@ -4226,3 +4226,59 @@ baseTest('T6b C4: a non-Claude route still launches through its own wrapper, wha
   expect(result.deny).toBeUndefined()
   expect(w.calls[0].subagent_type).toBe('kairo-codex')
 })
+
+// ---- L2 T6b follow-up (L26): the native Agent tool carries no effort ----
+// A native (alias) launch whose route names an effort records the effort that was requested and that it was NOT applied; nothing states it as applied.
+// The transport carries the effort in its metadata and `team exec` is what binds (and records) it. A route with no effort records nothing new.
+// Which efforts are mandatory (a transport or another route is required) is a selector decision deferred to L6; there is no such field here.
+baseTest('L26: an alias launch whose route names an effort records the requested effort as not applied, and claims none applied', async ($, on) => {
+  const w = t6bWorld(on, { ...UNREPRESENTABLE, targetModel: 'claude-sonnet-5-5', effort: 'high' })
+  await start($)
+  await $.tool.call(builderLaunch)
+  expect(w.calls[0]).toMatchObject({ subagent_type: 'team-builder', model: 'sonnet' })
+  expect(w.calls[0]).not.toHaveProperty('effort')
+  const [launch] = w.launches()
+  expect(launch).toEqual(expect.arrayContaining(['--requested-effort', 'high', '--effort-applied', 'false']))
+  expect(launch[launch.indexOf('--effort-applied') + 1]).toBe('false')
+  expect(launch).not.toContain('--effort')
+  const row = w.traces.find(trace => trace.source === 'hook')
+  expect(row.effectiveLaunch).toMatchObject({ requestedEffort: 'high', effortApplied: false })
+  expect(JSON.stringify(w.traces)).not.toMatch(/"effortApplied":true/)
+  expect(w.argvs.flat().join(' ')).not.toMatch(/effort-applied true/)
+  expect(w.toasts.join(' ')).not.toMatch(/effort/i)
+})
+
+baseTest('L26: a transport launch carries the effort in its metadata and records no not-applied claim at the hook', async ($, on) => {
+  const w = t6bWorld(on, { ...UNREPRESENTABLE, launchTransport: 'kairo-claude' })
+  await start($)
+  await $.tool.call(builderLaunch)
+  expect(w.calls[0].subagent_type).toBe('kairo-claude')
+  expect(String(w.calls[0].prompt)).toContain('kairo-effort: high\n')
+  const [launch] = w.launches()
+  expect(launch).not.toContain('--effort-applied')
+  expect(launch).not.toContain('--requested-effort')
+  const row = w.traces.find(trace => trace.source === 'hook')
+  expect(row.effectiveLaunch).not.toHaveProperty('effortApplied')
+  expect(row.effectiveLaunch).not.toHaveProperty('requestedEffort')
+})
+
+baseTest('L26: an alias launch whose route names no effort records nothing new', async ($, on) => {
+  const { effort: _effort, ...noEffort } = UNREPRESENTABLE
+  const w = t6bWorld(on, { ...noEffort, targetModel: 'claude-sonnet-5-5' })
+  await start($)
+  await $.tool.call(builderLaunch)
+  const [launch] = w.launches()
+  expect(launch).not.toContain('--requested-effort')
+  expect(launch).not.toContain('--effort-applied')
+  const row = w.traces.find(trace => trace.source === 'hook')
+  expect(row.effectiveLaunch).not.toHaveProperty('requestedEffort')
+  expect(row.effectiveLaunch).not.toHaveProperty('effortApplied')
+})
+
+baseTest('L26: a route effort that is not a valid token is never recorded', async ($, on) => {
+  const w = t6bWorld(on, { ...UNREPRESENTABLE, targetModel: 'claude-sonnet-5-5', effort: 'High Effort!' })
+  await start($)
+  await $.tool.call(builderLaunch)
+  expect(w.launches()[0]).not.toContain('--requested-effort')
+  expect(w.traces.find(trace => trace.source === 'hook').effectiveLaunch).not.toHaveProperty('requestedEffort')
+})

@@ -801,13 +801,16 @@ export async function runTeamExecCli(options, deps = {}) {
       // Keep effort translation at this CLI boundary; ordinary adapter callers and
       // launches without an explicit effort retain their existing argv unchanged.
       const verifying = options.verifyProvider === true && options.provider === 'codex';
-      if (options.effort !== undefined && !verifying) {
+      // L2 T6b follow-up (L26): the effort counts as applied only where it is bound to the argv below, never because it was requested.
+      const effortBound = options.effort !== undefined && !verifying;
+      if (effortBound) {
         if (options.provider === 'codex') launch.args.unshift('-c', `model_reasoning_effort=${JSON.stringify(options.effort)}`);
         // A read-only Claude launch runs under the write-denying sandbox wrapper: the effort belongs to the wrapped claude argv, after the wrapper's own words (-p, the profile and the claude command).
         // A contained launch is `<node> <srt> --settings <file> -- <claude> ...`: the effort belongs after the claude path (index 5), outside the receipt-bound argv.
         else if (options.provider === 'claude') launch.args.splice(containedLaunch ? 5 : 0, 0, '--effort', options.effort);
         else launch.args[launch.args.indexOf('--model') + 1] = `${options.model}#${options.effort}`;
       }
+      if (effortBound) launchIdentity = { ...launchIdentity, effortApplied: true };
       // Opt-in evidence only: the verified launch swaps command and env, never argv; a failed preflight still launches.
       // Verified launches only: `exec` comes first so a concurrent preflight never reads this process as an ambiguous option-first codex command line,
       // then --json, the adapter flags, --model, the optional effort, and `--` before the task so stdin text never parses as an option (`--` is unproven until an authorized real run).
@@ -836,7 +839,7 @@ export async function runTeamExecCli(options, deps = {}) {
       // Markers: P12u (decided above) or, on any other path, the acknowledged seat itself, read here (the same rule the trace row of this launch follows).
       const provisional = seatRoute?.officialTeam?.seat?.tier === 'provisional';
       const seatMarked = Boolean(unverified) || (!seatRoute?.officialTeam && options.role && await acknowledgedSeatLaunch(homeDir, projectRoot, { role: options.role, adapterId: options.provider, modelId: options.model }));
-      record = options.noRecord ? null : { ...taskIdentity, taskIdentity, executionId, timeoutMs, ...(options.effort !== undefined ? { effort: options.effort } : {}), role: options.role ?? 'task', agent: `kairo-${options.provider}`, adapterId: options.provider, modelId: options.model, ...(switchedFrom ? { switchedFrom, reason: switchReason } : {}), ...(unverified ? { launchClass: 'operational' } : {}), ...(provisional ? { provisional: true, launchClass: 'operational', capabilityUsed: 'unverified' } : {}), ...(seatMarked ? { override: true, capabilityUsed: 'unverified' } : {}) };
+      record = options.noRecord ? null : { ...taskIdentity, taskIdentity, executionId, timeoutMs, ...(options.effort !== undefined ? { effort: options.effort } : {}), ...(effortBound ? { effortApplied: true } : {}), role: options.role ?? 'task', agent: `kairo-${options.provider}`, adapterId: options.provider, modelId: options.model, ...(switchedFrom ? { switchedFrom, reason: switchReason } : {}), ...(unverified ? { launchClass: 'operational' } : {}), ...(provisional ? { provisional: true, launchClass: 'operational', capabilityUsed: 'unverified' } : {}), ...(seatMarked ? { override: true, capabilityUsed: 'unverified' } : {}) };
       // The row of a --no-record launch belongs to the router, which records it without any refusal: the per-task model cap is still checked here, before the spawn.
       if (!record && options.role) await assertTaskModelCapRoom(homeDir, projectRoot, { taskIdentity, role: options.role, adapterId: options.provider, modelId: options.model }, { now: deps.now });
       // Stage 02 Unit 6: the launch authority at the effective boundary. A governed launch issues and consumes its grant here, after every

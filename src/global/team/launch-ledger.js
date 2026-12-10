@@ -94,10 +94,15 @@ function identityColumns(record) {
 // launch of an admission-bound task; a row without the field is a legacy row and keeps its old meaning.
 export const LAUNCH_CLASSES = Object.freeze(['evidence', 'operational', 'continuity']);
 export const isOperationalLedgerRow = row => row?.launchClass === 'operational' || row?.launchClass === 'continuity';
+const EFFORT_TOKEN = /^[a-z][a-z0-9_-]{0,63}$/;
 const providerToken = value => typeof value === 'string' && /^[a-z][a-z0-9._-]{0,31}$/.test(value) ? value : null;
 function launchFacts(record) {
   const requestedProvider = providerToken(record.requestedProvider), selectedProvider = providerToken(record.selectedProvider);
   return { ...(typeof record.effort === 'string' && /^[a-z][a-z0-9_-]{0,63}$/.test(record.effort) ? { effort: record.effort } : {}),
+    // L2 T6b follow-up (L26): `effortApplied: true` only beside the effort a launch bound (written by team exec); `false` only beside the effort that was requested and
+    // not applied (a native launch). Neither is ever recorded without its effort, so no row claims an applied effort it does not name.
+    ...(record.effortApplied === true && typeof record.effort === 'string' && EFFORT_TOKEN.test(record.effort) ? { effortApplied: true } : {}),
+    ...(record.effortApplied === false && typeof record.requestedEffort === 'string' && EFFORT_TOKEN.test(record.requestedEffort) ? { requestedEffort: record.requestedEffort, effortApplied: false } : {}),
     ...(LAUNCH_CLASSES.includes(record.launchClass) ? { launchClass: record.launchClass } : {}),
     // Official provisional seats are operational evidence only, even if a caller supplied a conflicting class.
     ...(record.provisional === true ? { provisional: true, launchClass: 'operational', capabilityUsed: 'unverified' } : {}),
@@ -454,6 +459,7 @@ export async function runRecordLaunchCli(options, deps = {}) {
       taskId: options.taskId, executionId: options.executionId,
       launchClass: options.launchClass, requestedProvider: options.requestedProvider, selectedProvider: options.selectedProvider,
       selectionMode: options.selectionMode, recommendedModelId: options.recommendedModel, reassignmentCode: options.reassignmentCode,
+      ...(options.effortApplied === false ? { requestedEffort: options.requestedEffort, effortApplied: false } : {}),
     });
   } catch (error) {
     log(error.message);

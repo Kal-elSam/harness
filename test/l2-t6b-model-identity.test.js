@@ -6,7 +6,12 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { EventEmitter } from 'node:events';
+import { PassThrough, Readable } from 'node:stream';
 import { runRecordLaunchCli, runRecordOutcomeCli, launchLedgerPath } from '../src/global/team/launch-ledger.js';
+import { runTeamExecCli } from '../src/global/team/team-exec.js';
+import { parseArgs } from '../src/cli.js';
+import { sanitizeLaunchFacts } from '../src/global/team/effective-launch.js';
 import { identityFields } from '../src/global/team/model-identity.js';
 
 const EXEC = '22222222-2222-4222-8222-222222222222';
@@ -86,4 +91,93 @@ test('T6b C3: identityFields carries a default only when one is given', () => {
   assert.equal('defaultModelId' in identityFields({ adapterId: 'claude', modelId: 'sonnet' }), false);
   assert.equal(identityFields({ adapterId: 'claude', modelId: 'sonnet', defaultModelId: ' opus ' }).defaultModelId, 'opus');
   assert.equal('defaultModelId' in identityFields({ adapterId: 'claude', modelId: 'sonnet', defaultModelId: '  ' }), false);
+});
+
+// L2 T6b follow-up (L26): the native Agent tool carries no effort. A native launch records the effort the route asked for and that it was NOT applied;
+// only `team exec` (the transport) binds an effort, so only its rows say applied. The distinction preferred/mandatory is the selector's (L6), not here.
+test('L26: a native launch records the requested effort and that it was not applied, never an effort field', async t => {
+  const w = await world(t, { projectModel: 'opus' });
+  await runRecordLaunchCli(launch({ model: 'claude-sonnet-5-5', dispatchedAlias: 'sonnet', requestedEffort: 'high', effortApplied: false }), w.deps);
+  const [row] = await w.rows();
+  assert.equal(row.requestedEffort, 'high');
+  assert.equal(row.effortApplied, false);
+  assert.equal('effort' in row, false);
+  assert.equal(row.dispatchedModelAlias, 'sonnet');
+});
+
+test('L26: record-launch can never claim an applied effort, and a bad effort token is dropped', async t => {
+  const w = await world(t);
+  await runRecordLaunchCli(launch({ requestedEffort: 'high', effortApplied: true }), w.deps);
+  await runRecordLaunchCli(launch({ requestedEffort: 'Not A Token!', effortApplied: false, executionId: '33333333-3333-4333-8333-333333333333' }), w.deps);
+  for (const row of await w.rows()) assert.notEqual(row.effortApplied, true);
+  assert.equal((await w.rows())[1].requestedEffort, undefined);
+  assert.equal('effortApplied' in (await w.rows())[1], false);
+});
+
+test('L26: a launch without the effort flags keeps its previous row shape', async t => {
+  const w = await world(t, { projectModel: 'opus' });
+  await runRecordLaunchCli(launch({ model: 'claude-sonnet-5-5', dispatchedAlias: 'sonnet' }), w.deps);
+  const [row] = await w.rows();
+  for (const key of ['requestedEffort', 'effortApplied', 'effort']) assert.equal(key in row, false, key);
+});
+
+test('L26: record-launch parses --requested-effort and only --effort-applied false', () => {
+  const base = ['team', 'record-launch', '--agent', AGENT, '--adapter', 'claude', '--model', 'claude-sonnet-5-5'];
+  const { options } = parseArgs([...base, '--requested-effort', 'high', '--effort-applied', 'false']);
+  assert.equal(options.requestedEffort, 'high');
+  assert.equal(options.effortApplied, false);
+  assert.throws(() => parseArgs([...base, '--effort-applied', 'true']), /effort-applied/);
+  assert.throws(() => parseArgs([...base, '--requested-effort']), /Missing value for --requested-effort/);
+  assert.equal('requestedEffort' in parseArgs(base).options, false);
+  assert.throws(() => parseArgs(['team', 'record-outcome', '--agent', AGENT, '--adapter', 'claude', '--model', 'm', '--status', 'completed', '--requested-effort', 'high']), /Unknown option/);
+});
+
+test('L26: the trace launch facts keep requestedEffort and effortApplied only when valid', () => {
+  assert.deepEqual(sanitizeLaunchFacts({ requestedEffort: 'high', effortApplied: false }), { requestedEffort: 'high', effortApplied: false });
+  assert.deepEqual(sanitizeLaunchFacts({ effortApplied: true }), { effortApplied: true });
+  assert.deepEqual(sanitizeLaunchFacts({ requestedEffort: 'Bad Token', effortApplied: 'yes' }), {});
+  assert.deepEqual(sanitizeLaunchFacts({}), {});
+});
+
+async function execWorld(t) {
+  const home = await mkdtemp(join(tmpdir(), 'kairo-l26-exec-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const launches = [], traces = [];
+  const deps = {
+    homeDir: home, resolveRoot: async () => home, env: { ...process.env }, stdout: { write: () => {} }, stderr: { write: () => {} },
+    isModelExecutable: async () => true, readCatalogs: async () => [], requireSubscriptionSession: false, readDeclaredEfforts: async () => null,
+    verifyClaudeReadOnlySandbox: async () => ({ verified: true }), verifyCodexReadOnlySandbox: async () => ({ verified: true }),
+    appendLaunchRecord: async (_home, _root, record) => { launches.push(record); }, appendOutcomeRecord: async () => {},
+    spawn: () => {
+      const child = new EventEmitter();
+      child.stdout = new PassThrough(); child.stderr = new PassThrough();
+      queueMicrotask(() => { child.stdout.end('answer\n'); child.stderr.end(''); child.emit('close', 0, null); });
+      return child;
+    },
+  };
+  return { launches, run: options => runTeamExecCli({ cwd: home, ...options }, { ...deps, stdin: Readable.from(['task\n']) }) };
+}
+
+test('L26: team exec records an effort as applied only where it binds it to the launch', async t => {
+  const w = await execWorld(t);
+  assert.equal(await w.run({ provider: 'codex', model: 'gpt-a', effort: 'high' }), 0);
+  assert.equal(w.launches[0].effort, 'high');
+  assert.equal(w.launches[0].effortApplied, true);
+});
+
+test('L26: team exec without an effort records no effort and no applied claim (previous behavior)', async t => {
+  const w = await execWorld(t);
+  assert.equal(await w.run({ provider: 'codex', model: 'gpt-a' }), 0);
+  assert.equal('effort' in w.launches[0], false);
+  assert.equal('effortApplied' in w.launches[0], false);
+});
+
+test('L26: a ledger launch row written by team exec carries the applied effort', async t => {
+  const w = await world(t);
+  const { appendLaunchRecord } = await import('../src/global/team/launch-ledger.js');
+  await appendLaunchRecord(w.deps.homeDir, await w.deps.resolveRoot(), { role: 'Builder', agent: 'kairo-codex', adapterId: 'codex', modelId: 'gpt-a', executionId: EXEC, effort: 'high', effortApplied: true });
+  await appendLaunchRecord(w.deps.homeDir, await w.deps.resolveRoot(), { role: 'Builder', agent: 'kairo-codex', adapterId: 'codex', modelId: 'gpt-a', executionId: '44444444-4444-4444-8444-444444444444', effortApplied: true });
+  const rows = await w.rows();
+  assert.deepEqual([rows[0].effort, rows[0].effortApplied], ['high', true]);
+  assert.equal('effortApplied' in rows[1], false);
 });

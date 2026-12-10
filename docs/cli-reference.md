@@ -3234,7 +3234,17 @@ model or the session model, and the same holds for a handover replacement (no re
 original result stands). The launch's trace row records the route's model as
 `effectiveLaunch.authorizedModel` and what was sent as `effectiveLaunch.dispatchedModel` (the alias,
 or the model handed to the transport); a denial records the selected model and `MODEL_UNREPRESENTABLE`.
-The native Agent tool carries no effort: only a transport launch carries the route's effort. Built-in wrapper launches and outcomes are
+The native Agent tool carries no effort: only a transport launch carries the route's effort.
+Effort limitation (L2 T6b follow-up, L26): a native (alias) Claude launch whose route names an effort
+cannot apply it. The hook records the request, never an application: the ledger launch row gains
+`requestedEffort` and `effortApplied: false` (`team record-launch --requested-effort LEVEL --effort-applied false`;
+`false` is the only value `record-launch` accepts, a caller can never declare an effort applied) and the trace
+row's `effectiveLaunch` gains the same two fields. No row, trace or message states that effort as applied. A
+transport launch carries the effort in its metadata and `team exec` binds it: only an exec launch row and
+its trace row say `effortApplied: true`, beside the `effort` it bound (a `--verify-provider` launch binds none).
+A route with no effort records neither field. The route has no field that tells a preferred effort from a
+mandatory one: dynamic effort selection is therefore not fully met, and routing a mandatory effort through a
+transport (or another authorized route) is pending L6, which owns the selector. Built-in wrapper launches and outcomes are
 accounted against the original catalog agent, preserving role distribution and
 the existing one-time quota handover.
 No prompt or Agent text skips routing, including a bracketed `no-redirect`;

@@ -27,6 +27,7 @@ const CONSTRAINED_TIERS = Object.freeze(['CONSERVE', 'CRITICAL']);
 const str = (value, max = 200) => typeof value === 'string' && value.trim() ? value.trim().slice(0, max) : null;
 const objects = value => Array.isArray(value) ? value.filter(row => row && typeof row === 'object' && !Array.isArray(row)) : [];
 const time = row => { const at = Date.parse(row?.at); return Number.isFinite(at) ? at : 0; };
+const EFFORT_TOKEN = /^[a-z][a-z0-9_-]{0,63}$/;
 const oneOf = (value, list) => list.includes(value) ? value : null;
 const isLaunchRow = row => row?.source === 'hook' || row?.source === 'exec';
 
@@ -163,6 +164,9 @@ export function sanitizeLaunchFacts(value) {
     ...(str(value.authorizedModel) ? { authorizedModel: str(value.authorizedModel) } : {}),
     ...(str(value.dispatchedModel) ? { dispatchedModel: str(value.dispatchedModel) } : {}),
     ...(reported.length ? { reportedModels: reported } : {}),
+    // L2 T6b follow-up (L26): the effort a native launch asked for (a bounded token) and whether the launch applied one. Never a claim without the fact.
+    ...(typeof value.requestedEffort === 'string' && EFFORT_TOKEN.test(value.requestedEffort) ? { requestedEffort: value.requestedEffort } : {}),
+    ...(typeof value.effortApplied === 'boolean' ? { effortApplied: value.effortApplied } : {}),
     ...(authorityFact(value.authority) ? { authority: authorityFact(value.authority) } : {}) };
 }
 
