@@ -3603,8 +3603,9 @@ installs the Claude Code kit: the baseline responsibilities `kairo-builder`, `ka
 The kit registers only the baseline and the responsibilities a project has active (selective registration): it does not
 install an agent for every role in the catalog, so no agent description is loaded for a role you do not use. The other
 role agents (for example `kairo-quality-lead`, `kairo-documenter`) are written by `kairo team roles sync` for the active
-responsibilities of the approved team; the kit does not write a custom responsibility of your own, and setup reports it as routed to
-`kairo team roles sync`. `kairo-architect` and `kairo-test-runner` are legacy names of
+responsibilities of the approved team; the kit does not write a custom responsibility of your own. Setup (preview, `--yes`, and the
+change preview) shows one line per such role, `<role> has no kit agent and is not installed; run: kairo team roles sync --yes`
+(`kairo team roles sync` alone only previews). Nothing is added to the output when the project has no such role. `kairo-architect` and `kairo-test-runner` are legacy names of
 `kairo-technical-lead` and `kairo-test-repro-runner`: they still resolve to those responsibilities where an earlier kit installed them, and the
 kit no longer ships them. Wrappers are transports, never roles. `kairo sync` does not install kit agents: rerun `kairo setup` to receive newly added ones
 between `<!-- kairo:claude-md:start -->` and `<!-- kairo:claude-md:end -->`. Only files

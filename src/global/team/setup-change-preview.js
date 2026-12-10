@@ -31,7 +31,7 @@ import { planSddConfigure } from '../integrations/sdd-plan.js';
 import { SDD_MANAGED_AGENT_IDS } from '../integrations/sdd-destinations.js';
 import { sddBackupPathFor } from '../integrations/sdd-rollback.js';
 import { assertSafePathChain } from '../integrations/sdd-fs-guard.js';
-import { planClaudeKit } from '../hosts/claude-kit.js';
+import { ROUTE_COMMAND, planClaudeKit } from '../hosts/claude-kit.js';
 import { runTeamRolesCli } from '../hosts/roles-cli.js';
 import { initProjectRoles } from './roles-init.js';
 import { userOwnedContent } from '../managed-section.js';
@@ -117,6 +117,7 @@ export async function buildSetupChangePreview({
   const entries = new Map();
   const unknown = [];
   const unavailable = [];
+  const routed = [];
   const scopeOf = path => (projectRoot && (path === projectRoot || path.startsWith(projectRoot + sep)) ? 'project' : 'home');
   const put = entry => {
     const full = { kind: 'file', owner: 'kairo', backup: null, note: null, everyRun: null, steps: [entry.step], scope: scopeOf(entry.path), ...entry };
@@ -233,8 +234,8 @@ export async function buildSetupChangePreview({
       const boundary = join(homeDir, '.claude');
       for (const file of kit.files) {
         const path = file.path;
-        // A routed responsibility writes no kit file (kairo team roles sync installs it): nothing to preview here.
-        if (file.action === 'route') continue;
+        // A routed responsibility writes no kit file (kairo team roles sync installs it): it is listed as guidance, never as a change.
+        if (file.action === 'route') { routed.push({ step: KIT_STEP, role: file.name, text: `${file.name} has no kit agent and is not installed; run: ${ROUTE_COMMAND}` }); continue; }
         if (file.action === 'create') put({ path, step: KIT_STEP, action: 'create', boundary });
         else if (file.action === 'unchanged') put({ path, step: KIT_STEP, action: 'keep', note: 'already current' });
         else if (file.action === 'update') {
@@ -321,7 +322,7 @@ export async function buildSetupChangePreview({
   await addSharedDirectories({ entries, put });
 
   const list = [...entries.values()];
-  return { entries: list, unknown, unavailable, homeDir, projectRoot, counts: countEntries(list) };
+  return { entries: list, unknown, unavailable, ...(routed.length ? { routed } : {}), homeDir, projectRoot, counts: countEntries(list) };
 }
 
 async function addPacing({ plan, adapter, put, addBackup, harnessBackup }) {
@@ -597,6 +598,7 @@ export function formatChangePreview(preview, { full = false, fullHint = 'the ful
     for (const item of written) lines.push(`    ${item.step}: ${item.text}`);
   }
   for (const item of preview.unknown.filter(entry => entry.skipped)) lines.push(`  Not run: ${item.step}: ${item.text}`);
+  for (const item of preview.routed ?? []) lines.push(`  Needs a separate step: ${item.step}: ${item.text}`);
   for (const item of preview.unavailable) lines.push(`  Could not be planned: ${item.step}: ${item.text}. That step would fail when applied.`);
   if (summarized) lines.push(`  Long lists are summarized per directory (${fullHint}).`);
   return lines;
@@ -611,7 +613,8 @@ export function changeSummary(preview) {
       ...(entry.backup ? { backup: displayPath(preview, entry.backup.path) } : {}), ...(entry.everyRun ? { everyRun: entry.everyRun } : {}),
       ...(entry.link ? { linkTarget: shortenPaths(preview, entry.linkTarget), warning: shortenPaths(preview, entry.warning) } : {})
     })),
-    unknown: preview.unknown, unavailable: preview.unavailable
+    unknown: preview.unknown, unavailable: preview.unavailable,
+    ...(preview.routed ? { routed: preview.routed } : {})
   };
 }
 

@@ -313,7 +313,7 @@ export async function planClaudeKit({ homeDir, env = process.env, activeRoles, p
   const kitRoles = new Set(KIT_AGENTS.map(agent => agent.role));
   const routed = (projectRoot ? activeRoles : []).filter(role => !kitRoles.has(role) && !BASELINE_RESPONSIBILITIES.includes(role))
     .map(role => ({ name: role, kind: "role", path: null, content: null, seen: null, action: "route",
-      reason: "active responsibility with no Claude kit agent: run kairo team roles sync to register its agent" }));
+      reason: `active responsibility with no Claude kit agent: run ${ROUTE_COMMAND} to register its agent` }));
   for (const unbound of [...agents, ...wrappers, ...commands]) {
     const entry = { ...unbound, content: bindKitCommands(unbound.content, cliText) };
     const path = join(homeDir, entry.path);
@@ -406,6 +406,9 @@ export async function applyClaudeKit({ yes, now = Date.now, afterPlan, beforeMov
   return { ...plan, applied, files, claudeMd: md };
 }
 
+/** The command that installs the agent of an active responsibility the kit has no agent for (it previews without --yes). */
+export const ROUTE_COMMAND = "kairo team roles sync --yes";
+
 /** One-line summaries for `kairo setup`. */
 export function summarizeClaudeKit(result) {
   const count = action => result.files.filter(file => file.action === action).length;
@@ -415,6 +418,8 @@ export function summarizeClaudeKit(result) {
   const commandPart = commands.length ? ` and ${commands.filter(changed).length} command file(s)` : "";
   return [
     `Claude Code kit: ${result.files.filter(f => f.kind !== "command").filter(changed).length} agent file(s)${commandPart} ${verb}, ${count("unchanged")} unchanged, ${count("skip-foreign")} skipped (not Kairo-owned)${count("skip-changed") ? `, ${count("skip-changed")} skipped (changed during setup)` : ""}.`,
-    `Claude Code kit: CLAUDE.md Kairo section ${result.claudeMd.action}.`
+    `Claude Code kit: CLAUDE.md Kairo section ${result.claudeMd.action}.`,
+    // One line per active responsibility the kit cannot install: its agent is rendered per project by roles sync.
+    ...result.files.filter(file => file.action === "route").map(file => `Claude Code kit: ${file.name} has no kit agent and is not installed; run: ${ROUTE_COMMAND}`)
   ];
 }

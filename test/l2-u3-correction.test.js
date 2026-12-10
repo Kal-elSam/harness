@@ -5,7 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,7 +13,8 @@ import { EventEmitter } from 'node:events';
 import { PassThrough, Readable } from 'node:stream';
 import { loadProjectRoleCatalog, roleAgentName } from '../src/global/intelligence/role-catalog.js';
 import { BASELINE_RESPONSIBILITIES, activeResponsibilities } from '../src/global/intelligence/responsibility-registry.js';
-import { planClaudeKit } from '../src/global/hosts/claude-kit.js';
+import { planClaudeKit, summarizeClaudeKit } from '../src/global/hosts/claude-kit.js';
+import { buildSetupChangePreview, changeSummary, formatChangePreview } from '../src/global/team/setup-change-preview.js';
 import { readActiveRoles } from '../src/global/hosts/active-roles.js';
 import { writeProjectStrategy } from '../src/global/team/project-strategy-store.js';
 import { detectExhaustion } from '../src/global/team/exhaustion.js';
@@ -150,4 +151,61 @@ test('P2-b: setup plans an approved custom responsibility as routed to roles syn
   assert.equal(routed.path, null, 'a routed responsibility writes no kit file');
   assert.deepEqual(agentNames(plan), ['kairo-builder', 'kairo-deliverer', 'kairo-explorer', 'kairo-reviewer', 'kairo-technical-lead', 'kairo-test-repro-runner'].sort());
   assert.equal(roleAgentName('Data Wrangler'), 'kairo-data-wrangler');
+});
+
+// ---------- P2-b (second correction, L12): setup shows the route guidance with the exact actionable command ----------
+
+const ROUTE_COMMAND = 'kairo team roles sync --yes';
+const routeLines = text => text.split('\n').filter(line => line.includes(ROUTE_COMMAND));
+const setupEnv = home => ({ ...process.env, HARNESS_HOME: home, PATH: join(home, 'no-bin') + ':/usr/bin:/bin' });
+async function customProject(t) {
+  const p = await project(t, ['Explorer', 'Data Wrangler', 'Lab Analyst']);
+  await userRoles(p.root, [{ id: 'Data Wrangler', description: 'Cleans data.', capabilities: ['coding'] }, { id: 'Lab Analyst', description: 'Reads labs.', capabilities: ['coding'] }]);
+  return p;
+}
+
+test('P2-b: the kit summary lists one guidance line per routed role with the exact command; no route entry, no extra line', async t => {
+  const p = await customProject(t);
+  const lines = summarizeClaudeKit(await planClaudeKit({ homeDir: p.home, env: NO_WRAPPERS, projectRoot: p.root }));
+  const guidance = lines.filter(line => line.includes(ROUTE_COMMAND));
+  assert.equal(guidance.length, 2, lines.join('\n'));
+  assert.ok(guidance.some(line => line.includes('Data Wrangler')) && guidance.some(line => line.includes('Lab Analyst')));
+  const plain = await project(t, ['Explorer']);
+  const base = summarizeClaudeKit(await planClaudeKit({ homeDir: plain.home, env: NO_WRAPPERS, projectRoot: plain.root }));
+  assert.equal(base.length, 2, base.join('\n'));
+  assert.doesNotMatch(base.join('\n'), /roles sync/);
+});
+
+test('P2-b: kairo setup preview (--dry-run) and --confirm print the route guidance for an approved custom role', async t => {
+  const p = await customProject(t);
+  for (const flag of ['--dry-run', '--confirm']) {
+    const ran = spawnSync(process.execPath, [kairoBin, 'setup', flag, '--agents', 'claude', '--cwd', p.root], { cwd: packageRoot, encoding: 'utf8', env: setupEnv(p.home) });
+    assert.equal(ran.status, 0, ran.stderr);
+    const guidance = routeLines(ran.stdout);
+    assert.equal(guidance.length, 2, `${flag}: ${ran.stdout}`);
+    assert.ok(guidance.some(line => line.includes('Data Wrangler')) && guidance.some(line => line.includes('Lab Analyst')), flag);
+  }
+  assert.equal((await readdir(join(p.home, '.claude', 'agents'))).some(name => /wrangler|analyst/.test(name)), false, 'the kit installs no custom role');
+});
+
+test('P2-b: kairo setup --yes (bootstrap) prints the route guidance too', async t => {
+  const p = await customProject(t);
+  const ran = spawnSync(process.execPath, [kairoBin, 'setup', '--yes', '--cwd', p.root], { cwd: packageRoot, encoding: 'utf8', env: setupEnv(p.home) });
+  const guidance = routeLines(ran.stdout);
+  assert.ok(guidance.some(line => line.includes('Data Wrangler')), `${ran.status} ${ran.stdout}\n${ran.stderr}`);
+});
+
+test('P2-b: the setup change preview lists each routed role with the command; without route entries it has no such line and an unchanged summary shape', async t => {
+  const p = await customProject(t);
+  const input = { packageRoot, packageName: '@kal-elsam/kairo-runtime', agents: ['claude'], claudeEligible: true, env: { PATH: '' } };
+  const preview = await buildSetupChangePreview({ homeDir: p.home, projectRoot: p.root, ...input });
+  const guidance = routeLines(formatChangePreview(preview).join('\n'));
+  assert.equal(guidance.length, 2, formatChangePreview(preview).join('\n'));
+  assert.ok(guidance.some(line => line.includes('Data Wrangler')) && guidance.some(line => line.includes('Lab Analyst')));
+  assert.equal(preview.entries.some(entry => entry.path === null), false);
+  const plain = await project(t, ['Explorer']);
+  const bare = await buildSetupChangePreview({ homeDir: plain.home, projectRoot: plain.root, ...input });
+  assert.equal(routeLines(formatChangePreview(bare).join('\n')).length, 0);
+  assert.deepEqual(Object.keys(bare).sort(), ['counts', 'entries', 'homeDir', 'projectRoot', 'unavailable', 'unknown']);
+  assert.deepEqual(Object.keys(changeSummary(bare)).sort(), ['counts', 'entries', 'unavailable', 'unknown']);
 });
