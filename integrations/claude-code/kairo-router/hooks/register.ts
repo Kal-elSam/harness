@@ -985,17 +985,27 @@ async function runKairo($: EngineInterface, args: string[], init?: any): Promise
 }
 /**
  * The delivery gate (L2 U5, MA55). One decision for every Claude Code path: the core `kairo team guard`, asked with the host facts only.
- * `delegated` is true exactly when the host event carries an agent id (a subagent call); `agent` is the agent type the host reports for that
- * subagent (agentType, or agent_type on a raw hook event). Nothing of the prompt, the tool input or the environment is sent as a role. A
- * subagent whose host event carries no agent type is sent without one: the core then cannot establish its role and denies delivery.
+ * `delegated` is true exactly when the host event carries an agent id (a subagent call). The role comes from the host's own record of that
+ * agent: `$.agent.list()` gives each subagent loop its `id` (the `agentId` its tool.call events carry) and the `type` it was spawned as. A
+ * tool.call event carries `agentId` and no agent type (probed on Claude Code 2.1.341), so no agent type spelled on the event, in the prompt,
+ * in the tool input or in the environment is read: they are caller text. An id the host does not list, lists twice, or cannot list is sent
+ * without a type: the core then cannot establish its role and denies delivery.
  * The core process is asked only for a call that can deliver or touch the authorization store (a loose text prefilter, quotes removed so
  * `pu""sh` still reads) and for every call of a Deliverer-named agent, which the core guards completely. A core that cannot answer denies
  * (a delivery call has no fail-open path). The prefilter only saves a process: the decision, and every denial, belongs to the core.
  */
 const deliverySuspect = /\b(?:git|gh)\b[\s\S]*\b(?:push|send-pack|http-push|api|pr|release)\b|\b(?:eval|base64|xargs)\b|delivery-?auth/
-async function deliveryGate($: EngineInterface, e: { command?: string, agentId?: string, agentType?: string, agent_type?: string, cwd?: string, file_path?: string, notebook_path?: string, tool?: string }, where: string | undefined, paths: string[] = []): Promise<string | undefined> {
+/** The type the host spawned the agent loop `agentId` as, from its own agent list; nothing when the host lists it zero times, twice, or fails. */
+async function hostAgentType($: EngineInterface, agentId: string): Promise<string | undefined> {
+  try {
+    const listed = await bounded(() => $.agent.list(), 2000)
+    const rows = Array.isArray(listed) ? listed.filter(row => row?.id === agentId) : []
+    return rows.length === 1 ? nonEmpty(rows[0].type) : undefined
+  } catch { return undefined }
+}
+async function deliveryGate($: EngineInterface, e: { command?: string, agentId?: string, cwd?: string, file_path?: string, notebook_path?: string, tool?: string }, where: string | undefined, paths: string[] = []): Promise<string | undefined> {
   const delegated = e.agentId !== undefined
-  const agent = nonEmpty(e.agentType) ?? nonEmpty(e.agent_type)
+  const agent = typeof e.agentId === 'string' && e.agentId ? await hostAgentType($, e.agentId) : undefined
   const command = typeof e.command === 'string' ? e.command : undefined
   const flat = (command ?? '').replace(/['"\\]/g, '')
   const names = paths.some(path => /delivery-?auth/.test(path))
