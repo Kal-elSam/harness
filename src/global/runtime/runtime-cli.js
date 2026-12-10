@@ -48,6 +48,12 @@ export function parseRuntimeArgs(args, options) {
   return options;
 }
 
+// The error of a failed transaction as the JSON value and the text: a refused journal lists its violations, an incomplete undo its errors (the
+// journal stays undo-incomplete and the next run retries only the missing undo), a rolled back transaction says so.
+const failureValue = (schema, error) => ({ schema, applied: false, error: error.message, ...(error instanceof ManagedRuntimeError ? { state: error.state } : {}),
+  ...(error.rolledBack ? { rolledBack: true } : {}), ...(error.undoErrors ? { undoErrors: error.undoErrors } : {}), ...(error.violations ? { violations: error.violations, manualRecovery: true } : {}) });
+const failureText = (error, noun) => `${error.message}${error.rolledBack ? ` The ${noun} was rolled back.` : ""}${error.rollbackIncomplete ? ` The ${noun} was NOT fully rolled back: undo errors: ${error.undoErrors.join("; ")}. The journal stays undo-incomplete; run again to retry only the missing undo.` : ""}`;
+
 const absolute = (path, cwd) => (isAbsolute(path) ? path : resolve(cwd, path));
 
 function statusView(homeDir) {
@@ -149,10 +155,9 @@ export async function runRuntimeCli(options, deps = {}) {
         ...(result.journal ? [`  journal ${result.journal}`] : [])].join("\n"));
       return 0;
     } catch (error) {
-      const value = { schema: "kairo.runtime-install/v1", applied: false, error: error.message, ...(error instanceof ManagedRuntimeError ? { state: error.state } : {}),
-        ...(error.rolledBack ? { rolledBack: true } : {}), ...(error.undoErrors ? { undoErrors: error.undoErrors } : {}) };
+      const value = failureValue("kairo.runtime-install/v1", error);
       if (options.json) out(JSON.stringify(value, null, 2));
-      else err(`${error.message}${error.rolledBack ? " The install was rolled back." : ""}`);
+      else err(failureText(error, "install"));
       return 1;
     }
   }
@@ -204,10 +209,9 @@ export async function runRuntimeCli(options, deps = {}) {
         ...(migrated ? [`  ${nextStep}`] : [])].join("\n"));
       return 0;
     } catch (error) {
-      const value = { schema, applied: false, error: error.message, ...(error instanceof ManagedRuntimeError ? { state: error.state } : {}),
-        ...(error.rolledBack ? { rolledBack: true } : {}), ...(error.undoErrors ? { undoErrors: error.undoErrors } : {}) };
+      const value = failureValue(schema, error);
       if (options.json) out(JSON.stringify(value, null, 2));
-      else err(`${error.message}${error.rolledBack ? " The migration was rolled back." : ""}`);
+      else err(failureText(error, "migration"));
       return 1;
     }
   }
@@ -232,10 +236,9 @@ export async function runRuntimeCli(options, deps = {}) {
         : `Kairo is already deactivated in ${projectDir}: nothing to change.`);
       return 0;
     } catch (error) {
-      const value = { schema, applied: false, error: error.message, ...(error instanceof ManagedRuntimeError ? { state: error.state } : {}),
-        ...(error.rolledBack ? { rolledBack: true } : {}), ...(error.undoErrors ? { undoErrors: error.undoErrors } : {}) };
+      const value = failureValue(schema, error);
       if (options.json) out(JSON.stringify(value, null, 2));
-      else err(`${error.message}${error.rolledBack ? " The deactivation was rolled back." : ""}`);
+      else err(failureText(error, "deactivation"));
       return 1;
     }
   }
@@ -251,6 +254,13 @@ export async function runRuntimeCli(options, deps = {}) {
     try {
       const result = await rollbackManagedRuntime({ homeDir, native: await nativeRunner() });
       const value = { schema: "kairo.runtime-rollback/v1", applied: result.action === "rolled-back", ...result };
+      if (result.action === "undo-incomplete") {
+        // Files are restored but a native undo failed: never a clean rollback. The journal stays undo-incomplete and the next run retries only the missing undo.
+        if (options.json) out(JSON.stringify(value, null, 2));
+        else err([`Managed runtime rollback is INCOMPLETE: ${result.undoErrors.length} native undo step(s) failed.`, ...result.undoErrors.map((entry) => `  undo error: ${entry}`),
+          "  The journal stays undo-incomplete; fix the cause and run kairo runtime rollback --yes again to retry only the missing undo."].join("\n"));
+        return 1;
+      }
       print(value, result.action === "rolled-back"
         ? [`Managed runtime rolled back${result.restoredRuntimeRoot ? ` to ${result.restoredRuntimeRoot}` : " (no previous managed runtime)"}.`,
           ...(result.preserved ?? []).map((entry) => `  kept    ${entry.path} (${entry.reason})`),
@@ -259,7 +269,8 @@ export async function runRuntimeCli(options, deps = {}) {
       return result.undoErrors?.length ? 1 : 0;
     } catch (error) {
       const value = { schema: "kairo.runtime-rollback/v1", applied: false, error: error.message,
-        ...(error instanceof ManagedRollbackRefusedError ? { refused: true, state: error.state, recovered: error.recovered, manualRecovery: true } : {}) };
+        ...(error instanceof ManagedRollbackRefusedError ? { refused: true, state: error.state, recovered: error.recovered, manualRecovery: true } : {}),
+        ...(error.undoErrors ? { undoErrors: error.undoErrors, recovered: error.recovered, incomplete: true } : {}), ...(error.violations ? { refused: true, violations: error.violations, manualRecovery: true } : {}) };
       if (options.json) out(JSON.stringify(value, null, 2));
       else err(error.message);
       return 1;

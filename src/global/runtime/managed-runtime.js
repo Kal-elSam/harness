@@ -10,8 +10,8 @@
 //   incompatible the state names another managed-runtime compatibility
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, readdirSync, statSync } from "node:fs";
-import { mkdir, open, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
-import { dirname, isAbsolute, join, relative } from "node:path";
+import { lstat, mkdir, open, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { extractArchive } from "../component-distribution.js";
 import { writeAtomicText } from "./write-atomic-json.js";
 import { buildAdapterContext } from "../adapter-context.js";
@@ -127,42 +127,172 @@ async function restoreFiles(files) {
   }
 }
 
+/** A journal that was refused before anything was restored, removed or run: it names something outside the managed set or through a symlink. */
+export class ManagedJournalViolationError extends Error {
+  constructor(journalPath, violations) {
+    super(`The managed journal ${journalPath} was refused: ${violations.join("; ")}. Nothing was restored, removed or run and the journal stays as it is; manual recovery is required.`);
+    this.name = "ManagedJournalViolationError";
+    this.journalPath = journalPath;
+    this.violations = [...violations];
+    this.manualRecovery = true;
+  }
+}
+
+/** A recovery whose native undo did not complete: the journal stays `undo-incomplete`, the next run retries the missing undo, nothing new is planned. */
+export class ManagedUndoIncompleteError extends Error {
+  constructor(undoErrors, recovered, journalPath) {
+    super(`The undo of an interrupted transaction is incomplete (${undoErrors.join("; ")}). The journal ${journalPath} stays undo-incomplete; fix the cause and run again to retry only the missing undo. Nothing new was planned.`);
+    this.name = "ManagedUndoIncompleteError";
+    this.undoErrors = [...undoErrors];
+    this.recovered = [...recovered];
+    this.journalPath = journalPath;
+  }
+}
+
+// A journal is a file the user's account can write, so what a restore touches is checked against the set this module itself journals: the
+// managed state, the Codex hooks file, the project's local settings and owned wrappers, the legacy kit agents of a migration and the runtime
+// directory it created. Anything else, any path that crosses a symlink and any native undo that is not a `claude plugin` command refuses the
+// WHOLE restore before the first write, removal or command.
+async function symlinkViolation(base, target) {
+  const rel = relative(base, target);
+  if (!rel || rel.startsWith("..") || isAbsolute(rel)) return `${target} is outside ${base}`;
+  let current = await realpath(base).catch(() => base);
+  const parts = rel.split(sep);
+  for (let index = 0; index < parts.length; index += 1) {
+    current = join(current, parts[index]);
+    let stat;
+    try { stat = await lstat(current); } catch (error) { return error?.code === "ENOENT" ? null : `${current} cannot be inspected (${error?.code ?? "error"})`; }
+    if (stat.isSymbolicLink()) return `${current} is a symbolic link`;
+    if (index < parts.length - 1 && !stat.isDirectory()) return `${current} is not a directory`;
+  }
+  return null;
+}
+
+async function journalViolations(journal, { homeDir, paths }) {
+  const violations = [];
+  const { INSTALLED_WRAPPER_COMMANDS } = await import("../hosts/claude-code.js");
+  const { KIT_AGENTS } = await import("../hosts/claude-kit.js");
+  const { LEGACY_KIT_ALIASES } = await import("./legacy-migration.js");
+  const kitNames = new Set([...KIT_AGENTS.map((agent) => agent.name), ...LEGACY_KIT_ALIASES]);
+  const allowed = new Map([[paths.statePath, null], [join(homeDir, ".codex", "hooks.json"), homeDir]]);
+  const projectDir = nonEmpty(journal.projectDir) && isAbsolute(journal.projectDir) ? journal.projectDir : null;
+  if (projectDir) {
+    allowed.set(join(projectDir, ".claude", "settings.local.json"), projectDir);
+    for (const provider of Object.keys(INSTALLED_WRAPPER_COMMANDS)) allowed.set(join(projectDir, ".claude", "agents", `kairo-${provider}.md`), projectDir);
+  }
+  for (const entry of journal.migration?.removed ?? []) {
+    const expected = typeof entry?.name === "string" && kitNames.has(entry.name) ? join(homeDir, ".claude", "agents", `${entry.name}.md`) : null;
+    if (expected && entry.path === expected) allowed.set(expected, homeDir);
+    else violations.push(`${entry?.path} is outside the managed set`);
+  }
+  for (const file of Array.isArray(journal.files) ? journal.files : []) {
+    if (typeof file?.path !== "string" || !allowed.has(file.path)) { violations.push(`${file?.path} is outside the managed set`); continue; }
+    if (file.preImage !== null && typeof file.preImage !== "string") { violations.push(`${file.path} has a malformed pre-image`); continue; }
+    const base = allowed.get(file.path);
+    const problem = base ? await symlinkViolation(base, file.path) : null;
+    if (problem) violations.push(problem);
+  }
+  const created = journal.createdRuntime;
+  if (created !== null && created !== undefined) {
+    const name = typeof created === "string" ? basename(created) : "";
+    if (!name || name === "." || name === ".." || created !== join(paths.runtimesDir, name)) violations.push(`${created} is outside the managed set`);
+    else { const stat = await lstat(created).catch(() => null); if (stat?.isSymbolicLink()) violations.push(`${created} is a symbolic link`); }
+  }
+  for (const step of journal.native?.done ?? []) {
+    for (const argv of step?.undo ?? []) {
+      if (!Array.isArray(argv) || argv.length === 0 || argv[0] !== "plugin" || !argv.every((word) => typeof word === "string")) violations.push(`the native undo ${Array.isArray(argv) ? argv.join(" ") : String(argv)} is not a plugin command`);
+    }
+  }
+  if (journal.native?.done?.length && !projectDir) violations.push("the journal names native steps without an absolute project directory");
+  return [...new Set(violations)];
+}
+
+// A native step is journaled with its undo BEFORE its call (phase "intent") and marked "done" after it; a step whose call failed is marked
+// "failed" and is not undone. A crash leaves the intent entry, so the recovery replays the undo of a call that may have run (its undo may then
+// fail harmlessly: that is a warning, never an error). Every undo that succeeded is recorded, so a retry runs only the ones still missing.
 async function undoNative(journal, run) {
   const errors = [];
-  for (const step of [...(journal.native?.done ?? [])].reverse()) {
-    for (const argv of step.undo ?? []) {
-      try { await run(argv, { cwd: journal.projectDir }); } catch (error) { errors.push(`${argv.join(" ")}: ${error.message}`); }
+  journal.native ??= { done: [] };
+  journal.native.undone ??= [];
+  const steps = journal.native.done ?? [];
+  for (let index = steps.length - 1; index >= 0; index -= 1) {
+    const step = steps[index];
+    if (step.phase === "failed") continue;
+    for (const [position, argv] of (step.undo ?? []).entries()) {
+      const key = `${index}:${position}`;
+      if (journal.native.undone.includes(key)) continue;
+      try {
+        await run(argv, { cwd: journal.projectDir });
+        journal.native.undone.push(key);
+        await writeJournal(journal);
+      } catch (error) {
+        if (step.phase === "intent") { journal.native.undone.push(key); (journal.undoWarnings ??= []).push(`${argv.join(" ")}: ${error.message}`); await writeJournal(journal); }
+        else errors.push(`${argv.join(" ")}: ${error.message}`);
+      }
     }
   }
   return errors;
 }
 
-/**
- * Undoes one journaled transaction: native steps in reverse, then every file back to its pre-image, then a runtime it created.
- * `preserved` lists files that must stay as they are now (a file the user created at a path the transaction had removed); the journal
- * keeps their pre-images as history and records which ones were kept.
- */
-async function undoTransaction(journal, run, status, preserved = []) {
-  const errors = await undoNative(journal, run);
-  const kept = new Set(preserved.map((entry) => entry.path));
-  await restoreFiles(journal.files.filter((file) => !kept.has(file.path)));
-  if (journal.createdRuntime) {
-    await rm(journal.createdRuntime, { recursive: true, force: true });
-    await rm(`${journal.createdRuntime}.receipt.json`, { force: true });
+/** The removed legacy paths that now hold a file Kairo does not own (a user file created or swapped in since): never overwritten. */
+async function preservedRemovals(journal) {
+  const preserved = [];
+  if (!journal.migration?.removed?.length) return preserved;
+  const { isOurs } = await import("../hosts/plan.js");
+  for (const { path, name } of journal.migration.removed) {
+    const current = await readOrNull(path);
+    if (current !== null && !isOurs(current, "claude-code", name)) preserved.push({ path, name, reason: "a file Kairo does not own was created here after the migration; kept as is" });
   }
-  journal.status = status;
-  if (errors.length) journal.undoErrors = errors;
-  if (preserved.length) journal.preserved = preserved;
-  await writeJournal(journal);
-  return errors;
+  return preserved;
 }
 
-/** Recovers interrupted transactions (status pending): every file back to its pre-image, native steps undone. */
+/**
+ * Undoes one journaled transaction: validate the journal, native steps in reverse, then every file back to its pre-image, then a runtime it
+ * created. A file a user created or swapped in at a path the transaction had removed is kept (reported, the pre-image stays as history).
+ * When a native undo fails the journal ends `undo-incomplete` (never a terminal status) and keeps the terminal status it will take once
+ * the missing undo succeeds in `pendingStatus`; the files are restored once, never again on a retry. Returns `{ errors, preserved }`.
+ */
+async function undoTransaction(journal, run, status, ctx) {
+  const violations = await journalViolations(journal, ctx);
+  if (violations.length) throw new ManagedJournalViolationError(journal.path, violations);
+  const errors = await undoNative(journal, run);
+  let preserved = journal.preserved ?? [];
+  if (!journal.filesRestored) {
+    preserved = await preservedRemovals(journal);
+    const again = await journalViolations(journal, ctx);
+    if (again.length) throw new ManagedJournalViolationError(journal.path, again);
+    const kept = new Set(preserved.map((entry) => entry.path));
+    await restoreFiles(journal.files.filter((file) => !kept.has(file.path)));
+    if (journal.createdRuntime) {
+      await rm(journal.createdRuntime, { recursive: true, force: true });
+      await rm(`${journal.createdRuntime}.receipt.json`, { force: true });
+    }
+    journal.filesRestored = true;
+    if (preserved.length) journal.preserved = preserved;
+  }
+  if (errors.length) {
+    journal.pendingStatus ??= status;
+    journal.status = "undo-incomplete";
+    journal.undoErrors = errors;
+  } else {
+    if (journal.undoErrors) { journal.earlierUndoErrors = journal.undoErrors; delete journal.undoErrors; }
+    journal.status = journal.pendingStatus ?? status;
+    delete journal.pendingStatus;
+  }
+  await writeJournal(journal);
+  return { errors, preserved };
+}
+
+/**
+ * Recovers interrupted transactions (status pending) and finishes the undo of an `undo-incomplete` one: every file back to its pre-image,
+ * native steps undone. When an undo still fails it throws ManagedUndoIncompleteError: nothing newer is recovered or planned until it succeeds.
+ */
 export async function recoverManagedRuntime({ homeDir, native }) {
   const paths = managedPaths(homeDir);
   const recovered = [];
-  for (const journal of (await readJournals(paths)).filter((entry) => entry.status === "pending")) {
-    await undoTransaction(journal, native, "recovered");
+  for (const journal of (await readJournals(paths)).filter((entry) => entry.status === "pending" || entry.status === "undo-incomplete")) {
+    const { errors } = await undoTransaction(journal, native, "recovered", { homeDir, paths });
+    if (errors.length) throw new ManagedUndoIncompleteError(errors, recovered, journal.path);
     recovered.push(journal.path);
   }
   return recovered;
@@ -225,11 +355,48 @@ export async function previewManagedInstall({ homeDir, receipt, receiptSha256, p
   return { runtimeRoot: plan.runtimeRoot, changes, nativeSteps: plan.steps.map((step) => step.argv.join(" ")), changed: plan.changed };
 }
 
+// Runs the native steps of a transaction: each is journaled (with its undo) before its call and marked after it (see undoNative).
+// `faultInjection.crashDuringNative: N` stops, as a dead process would, right after the N-th call ran and before it is marked done.
+async function runNativeSteps({ journal, steps, native, projectDir, faultInjection = {} }) {
+  let ran = 0;
+  for (const entry of steps) {
+    const record = { ...entry, phase: "intent" };
+    journal.native.done.push(record);
+    await writeJournal(journal);
+    try { await native(entry.argv, { cwd: projectDir }); } catch (error) {
+      if (error.crash) throw error;
+      record.phase = "failed";
+      await writeJournal(journal);
+      throw error;
+    }
+    ran += 1;
+    if (faultInjection.crashDuringNative === ran) { const crash = new Error(`simulated crash after native call ${ran}`); crash.crash = true; throw crash; }
+    record.phase = "done";
+    await writeJournal(journal);
+  }
+}
+
+// A runtime directory with no managed state and no journal (the window of a process that died before it was journaled) is Kairo's own, and
+// is adopted, only when it is the very runtime being installed: the only managed evidence is that directory (and its receipt file) and it
+// matches the receipt file for file. Anything else stays corrupt and is refused.
+async function isOwnOrphanRuntime({ before, runtimeRoot, receipt }) {
+  const allowed = new Set([runtimeRoot, `${runtimeRoot}.receipt.json`]);
+  if (!Array.isArray(before.evidence) || !before.evidence.length || !before.evidence.every((path) => allowed.has(path)) || !before.evidence.includes(runtimeRoot)) return false;
+  try {
+    const stat = await lstat(runtimeRoot);
+    if (!stat.isDirectory()) return false;
+    await verifyRuntimeFiles(runtimeRoot, receipt);
+    return true;
+  } catch { return false; }
+}
+
 /**
  * Installs or updates the managed runtime from a packed archive and its detached receipt, for one project.
  * `native(argv, { cwd })` runs one claude CLI command (createClaudeCliRunner by default).
  * `faultInjection` is a test seam: { failAt: STEP } throws a step failure, { crashAt: STEP } stops without rollback
- * (an interrupted process) so recovery can be proven.
+ * (an interrupted process) so recovery can be proven, { crashDuringNative: N } stops after the N-th native call ran, and
+ * { beforeLegacyRemoval } runs right before the legacy removals (a test swaps a file there). Steps, in order: runtime, state, codex, wrappers,
+ * native, then for a migration validate, legacy (the removals) and revalidate: the legacy agents are retired only after the migration validated.
  */
 export async function installManagedRuntime({ homeDir, archivePath, receiptPath, projectDir, native, nodePath = process.execPath, faultInjection = {}, migration = null }) {
   if (!projectDir || !isAbsolute(projectDir)) throw new Error("installManagedRuntime needs an absolute projectDir.");
@@ -238,7 +405,10 @@ export async function installManagedRuntime({ homeDir, archivePath, receiptPath,
   const { receipt, receiptSha256 } = await verifyManagedDistribution({ archivePath, receiptPath });
   return withLock(paths, async () => {
     const recovered = await recoverManagedRuntime({ homeDir, native });
-    const before = inspectManagedRuntime({ homeDir });
+    const { id, runtimeRoot } = runtimeIdentity(paths, receipt);
+    let before = inspectManagedRuntime({ homeDir });
+    let adopted = false;
+    if (before.state === "corrupt" && before.cause === "lost" && await isOwnOrphanRuntime({ before, runtimeRoot, receipt })) { adopted = true; before = { state: "absent" }; }
     if (before.state === "corrupt" || before.state === "incompatible") throw new ManagedRuntimeError(before.state, before.reason);
     const previous = before.state === "valid" ? before.runtime : null;
 
@@ -254,12 +424,21 @@ export async function installManagedRuntime({ homeDir, archivePath, receiptPath,
       removals.push({ path: entry.path, name: entry.name, preImage: current });
     }
 
-    // Verified runtime directory: reuse an identical one, else extract to staging, verify, then move into place.
-    const { id, runtimeRoot } = runtimeIdentity(paths, receipt);
-    let createdRuntime = null;
-    if (existsSync(runtimeRoot)) await verifyRuntimeFiles(runtimeRoot, receipt);
+    const step = async (name, run) => {
+      if (faultInjection.crashAt === name) { const crash = new Error(`simulated crash at ${name}`); crash.crash = true; throw crash; }
+      if (faultInjection.failAt === name) throw new Error(`simulated failure at ${name}`);
+      await run();
+    };
+    const receiptFile = join(paths.runtimesDir, `${id}.receipt.json`);
+    const receiptText = `${JSON.stringify(receipt, null, 2)}\n`;
+
+    // Verified runtime directory: reuse an identical one, else extract to staging and verify. The staged runtime is moved into place only after
+    // the pending journal that names it is on disk, so a process that dies at any point leaves a journal the recovery can act on.
+    const present = existsSync(runtimeRoot);
+    let staging = null;
+    if (present) await verifyRuntimeFiles(runtimeRoot, receipt);
     else {
-      const staging = join(paths.root, `staging-${randomBytes(6).toString("hex")}`);
+      staging = join(paths.root, `staging-${randomBytes(6).toString("hex")}`);
       await mkdir(staging, { recursive: true });
       try {
         await extractArchive(archivePath, staging);
@@ -267,68 +446,75 @@ export async function installManagedRuntime({ homeDir, archivePath, receiptPath,
         if (top.length !== 1 || top[0] !== receipt.root) throw new Error("The archive root does not match its receipt.");
         await verifyRuntimeFiles(join(staging, receipt.root), receipt);
         await mkdir(paths.runtimesDir, { recursive: true });
-        await rename(join(staging, receipt.root), runtimeRoot);
-        createdRuntime = runtimeRoot;
-      } finally { await rm(staging, { recursive: true, force: true }); }
+      } catch (error) { await rm(staging, { recursive: true, force: true }); throw error; }
     }
-    await writeFile(join(paths.runtimesDir, `${id}.receipt.json`), `${JSON.stringify(receipt, null, 2)}\n`);
-
-    const { applyCodexPacing } = await import("../hosts/codex-pacing-config.js");
-    const { applyOwnedWrappers } = await import("../hosts/claude-managed-router.js");
-    const { nextText, context, codexPlan, wrapperPlans, steps, settingsPath, stateBefore, changed: planned } = await planManagedChanges({ homeDir, paths, receipt, receiptSha256, projectDir, nodePath, previous });
-    const changed = planned || removals.length > 0;
-    if (!changed) return { action: "unchanged", runtimeRoot, previousRuntimeRoot: previous?.runtimeRoot ?? null, recovered, journal: null };
-
-    const files = [{ path: paths.statePath, preImage: stateBefore }];
-    if (codexPlan?.changed) files.push({ path: codexPlan.path, preImage: existsSync(codexPlan.path) ? codexPlan.current : null });
-    for (const plan of wrapperPlans.filter((entry) => entry.changed)) files.push({ path: plan.path, preImage: plan.current });
-    if (steps.length) files.push({ path: settingsPath, preImage: await readOrNull(settingsPath) });
-    for (const removal of removals) files.push({ path: removal.path, preImage: removal.preImage });
-    await mkdir(paths.journalDir, { recursive: true });
-    const journal = {
-      path: join(paths.journalDir, `${new Date().toISOString().replace(/[:.]/g, "-")}-${randomBytes(4).toString("hex")}.json`),
-      schema: MANAGED_JOURNAL_SCHEMA, status: "pending", action: migration ? "migrate" : previous ? "update" : "install", projectDir,
-      previousRuntimeRoot: previous?.runtimeRoot ?? null, runtimeRoot, createdRuntime, stateAfterSha256: sha256(nextText), files, native: { done: [] },
-      ...(migration ? { migration: { removed: removals.map(({ path, name }) => ({ path, name })) } } : {})
-    };
-    await writeJournal(journal);
-
-    const step = async (name, run) => {
-      if (faultInjection.crashAt === name) { const crash = new Error(`simulated crash at ${name}`); crash.crash = true; throw crash; }
-      if (faultInjection.failAt === name) throw new Error(`simulated failure at ${name}`);
-      await run();
-    };
     try {
-      await step("state", async () => { await mkdir(paths.root, { recursive: true }); await writeAtomicText(paths.statePath, nextText); });
-      await step("legacy", async () => { for (const removal of removals) await rm(removal.path, { force: true }); });
-      await step("codex", async () => { if (codexPlan?.changed) await applyCodexPacing(context, codexPlan); });
-      await step("wrappers", () => applyOwnedWrappers(wrapperPlans));
-      await step("native", async () => {
-        for (const entry of steps) {
-          await native(entry.argv, { cwd: projectDir });
-          journal.native.done.push(entry);
-          await writeJournal(journal);
-        }
-      });
-      // A migration is committed only when the home now resolves to the managed runtime and every legacy file is gone (L5: no PATH fallback after it).
-      if (migration) {
-        await step("validate", async () => {
-          const inspected = inspectManagedRuntime({ homeDir });
-          if (inspected.state !== "valid" || inspected.runtime.runtimeRoot !== runtimeRoot) throw new Error("The migration did not leave a valid managed runtime.");
-          for (const removal of removals) if (existsSync(removal.path)) throw new Error(`The migration did not remove ${removal.path}.`);
-        });
+      if (present) await writeFile(receiptFile, receiptText);
+      const createdRuntime = !present || adopted ? runtimeRoot : null;
+
+      const { applyCodexPacing } = await import("../hosts/codex-pacing-config.js");
+      const { applyOwnedWrappers } = await import("../hosts/claude-managed-router.js");
+      const { nextText, context, codexPlan, wrapperPlans, steps, settingsPath, stateBefore, changed: planned } = await planManagedChanges({ homeDir, paths, receipt, receiptSha256, projectDir, nodePath, previous });
+      const changed = planned || removals.length > 0 || createdRuntime !== null;
+      if (!changed) return { action: "unchanged", runtimeRoot, previousRuntimeRoot: previous?.runtimeRoot ?? null, recovered, journal: null };
+
+      const files = [{ path: paths.statePath, preImage: stateBefore }];
+      if (codexPlan?.changed) files.push({ path: codexPlan.path, preImage: existsSync(codexPlan.path) ? codexPlan.current : null });
+      for (const plan of wrapperPlans.filter((entry) => entry.changed)) files.push({ path: plan.path, preImage: plan.current });
+      if (steps.length) files.push({ path: settingsPath, preImage: await readOrNull(settingsPath) });
+      for (const removal of removals) files.push({ path: removal.path, preImage: removal.preImage });
+      await mkdir(paths.journalDir, { recursive: true });
+      const journal = {
+        path: join(paths.journalDir, `${new Date().toISOString().replace(/[:.]/g, "-")}-${randomBytes(4).toString("hex")}.json`),
+        schema: MANAGED_JOURNAL_SCHEMA, status: "pending", action: migration ? "migrate" : previous ? "update" : "install", projectDir,
+        previousRuntimeRoot: previous?.runtimeRoot ?? null, runtimeRoot, createdRuntime, stateAfterSha256: sha256(nextText), files, native: { done: [] },
+        ...(migration ? { migration: { removed: removals.map(({ path, name }) => ({ path, name })) } } : {})
+      };
+      await writeJournal(journal);
+
+      if (!present) {
+        try { await rename(join(staging, receipt.root), runtimeRoot); } catch (error) { await rm(journal.path, { force: true }); throw error; }
       }
-    } catch (error) {
-      if (error.crash) throw error;
-      const undoErrors = await undoTransaction(journal, native, "rolled-back");
-      error.rolledBack = true;
-      if (undoErrors.length) error.undoErrors = undoErrors;
-      throw error;
-    }
-    journal.status = "committed";
-    await writeJournal(journal);
-    return { action: journal.action, runtimeRoot, previousRuntimeRoot: journal.previousRuntimeRoot, recovered, journal: journal.path,
-      ...(migration ? { removed: removals.map(({ name, path }) => ({ name, path })) } : {}) };
+      try {
+        await step("runtime", async () => { if (!present) await writeFile(receiptFile, receiptText); });
+        await step("state", async () => { await mkdir(paths.root, { recursive: true }); await writeAtomicText(paths.statePath, nextText); });
+        await step("codex", async () => { if (codexPlan?.changed) await applyCodexPacing(context, codexPlan); });
+        await step("wrappers", () => applyOwnedWrappers(wrapperPlans));
+        await step("native", () => runNativeSteps({ journal, steps, native, projectDir, faultInjection }));
+        // A migration is committed only when the home now resolves to the managed runtime (L5: no PATH fallback after it). The legacy agents are
+        // retired AFTER that validation, each one only while it still holds the bytes that were planned, and the home is validated again.
+        if (migration) {
+          await step("validate", async () => {
+            const inspected = inspectManagedRuntime({ homeDir });
+            if (inspected.state !== "valid" || inspected.runtime.runtimeRoot !== runtimeRoot) throw new Error("The migration did not leave a valid managed runtime.");
+          });
+          await step("legacy", async () => {
+            await faultInjection.beforeLegacyRemoval?.();
+            const unchanged = async (removal) => (await readOrNull(removal.path)) === removal.preImage;
+            for (const removal of removals) if (!await unchanged(removal)) throw new Error(`${removal.path} changed after planning; retry.`);
+            for (const removal of removals) {
+              if (!await unchanged(removal)) throw new Error(`${removal.path} changed after planning; retry.`);
+              await rm(removal.path, { force: true });
+            }
+          });
+          await step("revalidate", async () => {
+            const inspected = inspectManagedRuntime({ homeDir });
+            if (inspected.state !== "valid" || inspected.runtime.runtimeRoot !== runtimeRoot) throw new Error("The migration did not leave a valid managed runtime.");
+            for (const removal of removals) if (existsSync(removal.path)) throw new Error(`The migration did not remove ${removal.path}.`);
+          });
+        }
+      } catch (error) {
+        if (error.crash) throw error;
+        const { errors } = await undoTransaction(journal, native, "rolled-back", { homeDir, paths });
+        error.rolledBack = errors.length === 0;
+        if (errors.length) { error.rollbackIncomplete = true; error.undoErrors = errors; }
+        throw error;
+      }
+      journal.status = "committed";
+      await writeJournal(journal);
+      return { action: journal.action, runtimeRoot, previousRuntimeRoot: journal.previousRuntimeRoot, recovered, journal: journal.path,
+        ...(migration ? { removed: removals.map(({ name, path }) => ({ name, path })) } : {}) };
+    } finally { if (staging) await rm(staging, { recursive: true, force: true }); }
   });
 }
 
@@ -336,9 +522,9 @@ export async function installManagedRuntime({ homeDir, archivePath, receiptPath,
  * Deactivates Kairo in ONE project with the native per-project mechanism (claude plugin disable --scope local), as one journaled transaction
  * (action "deactivate"): `rollbackManagedRuntime` re-enables it and a failed step undoes itself. The managed state, the other projects and the
  * hosts are not touched. Needs a valid managed runtime and a project where Kairo is active; a project already deactivated answers "unchanged".
- * With `preview` it only reports the plan: no lock, no journal, no command.
+ * With `preview` it only reports the plan: no lock, no journal, no command. `faultInjection` is the same test seam as the install's.
  */
-export async function deactivateManagedProject({ homeDir, projectDir, native, preview = false }) {
+export async function deactivateManagedProject({ homeDir, projectDir, native, preview = false, faultInjection = {} }) {
   if (!projectDir || !isAbsolute(projectDir)) throw new Error("deactivateManagedProject needs an absolute projectDir.");
   if (!preview && typeof native !== "function") throw new Error("deactivateManagedProject needs a native claude runner.");
   const paths = managedPaths(homeDir);
@@ -367,15 +553,12 @@ export async function deactivateManagedProject({ homeDir, projectDir, native, pr
     };
     await writeJournal(journal);
     try {
-      for (const entry of deactivation.steps) {
-        await native(entry.argv, { cwd: projectDir });
-        journal.native.done.push(entry);
-        await writeJournal(journal);
-      }
+      await runNativeSteps({ journal, steps: deactivation.steps, native, projectDir, faultInjection });
     } catch (error) {
-      const undoErrors = await undoTransaction(journal, native, "rolled-back");
-      error.rolledBack = true;
-      if (undoErrors.length) error.undoErrors = undoErrors;
+      if (error.crash) throw error;
+      const { errors } = await undoTransaction(journal, native, "rolled-back", { homeDir, paths });
+      error.rolledBack = errors.length === 0;
+      if (errors.length) { error.rollbackIncomplete = true; error.undoErrors = errors; }
       throw error;
     }
     journal.status = "committed";
@@ -415,7 +598,11 @@ export class ManagedRollbackRefusedError extends Error {
 export async function rollbackManagedRuntime({ homeDir, native }) {
   const paths = managedPaths(homeDir);
   return withLock(paths, async () => {
+    // A rollback request whose native undo did not complete is finished by the recovery below (it retries only the missing undo); it never
+    // continues with the transaction before it.
+    const resumed = (await readJournals(paths)).filter((entry) => entry.status === "undo-incomplete" && entry.pendingStatus === "rolled-back-by-request").at(-1) ?? null;
     const recovered = await recoverManagedRuntime({ homeDir, native });
+    if (resumed) return { action: "rolled-back", restoredRuntimeRoot: resumed.previousRuntimeRoot, journal: resumed.path, recovered, undoErrors: [], ...(resumed.preserved?.length ? { preserved: resumed.preserved } : {}) };
     const journal = (await readJournals(paths)).filter((entry) => entry.status === "committed").at(-1);
     if (!journal) return { action: "nothing-to-roll-back", recovered };
     const stateText = await readOrNull(paths.statePath);
@@ -429,15 +616,7 @@ export async function rollbackManagedRuntime({ homeDir, native }) {
     }
     // A file the user created after a migration at a path the migration had removed is not Kairo's: it stays (reported), never overwritten.
     // A Kairo-marked file there (for example the same kit agent written again by `kairo setup`) is restored to its pre-migration bytes.
-    const preserved = [];
-    if (journal.migration?.removed?.length) {
-      const { isOurs } = await import("../hosts/plan.js");
-      for (const { path, name } of journal.migration.removed) {
-        const current = await readOrNull(path);
-        if (current !== null && !isOurs(current, "claude-code", name)) preserved.push({ path, name, reason: "a file Kairo does not own was created here after the migration; kept as is" });
-      }
-    }
-    const errors = await undoTransaction(journal, native, "rolled-back-by-request", preserved);
-    return { action: "rolled-back", restoredRuntimeRoot: journal.previousRuntimeRoot, journal: journal.path, recovered, undoErrors: errors, ...(preserved.length ? { preserved } : {}) };
+    const { errors, preserved } = await undoTransaction(journal, native, "rolled-back-by-request", { homeDir, paths });
+    return { action: errors.length ? "undo-incomplete" : "rolled-back", restoredRuntimeRoot: journal.previousRuntimeRoot, journal: journal.path, recovered, undoErrors: errors, ...(preserved.length ? { preserved } : {}) };
   });
 }

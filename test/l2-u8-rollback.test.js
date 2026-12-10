@@ -95,7 +95,13 @@ function world() {
     return installManagedRuntime({ homeDir: home, archivePath: dist.archivePath, receiptPath: dist.receiptPath, projectDir: project, native, faultInjection,
       migration: { removals: detected.agents.remove, owned: ownsLegacyAgent } });
   };
-  return { home, project, other, env, files, kairo, snapshot, calls, migrate, migrateApi };
+  // The fake claude CLI itself as the in-process runner: a crash in the API is then recovered through the CLI against the same registry (a no-op
+  // runner would leave an undo the fake cannot perform, which the recovery now reports instead of swallowing).
+  const fakeNative = (argv, { cwd }) => {
+    const ran = spawnSync(join(bin, 'claude'), argv, { cwd, env, encoding: 'utf8' });
+    if (ran.status !== 0) throw new Error(ran.stderr.trim() || `claude exited ${ran.status}`);
+  };
+  return { home, project, other, env, files, kairo, snapshot, calls, migrate, migrateApi, fakeNative };
 }
 const resolution = home => { try { return resolveKairoCli({ homeDir: home, allowAbsent: true }).state; } catch (error) { return `throws:${error.state}`; } };
 const journalFiles = home => readdirSync(managedPaths(home).journalDir).sort();
@@ -231,7 +237,7 @@ test('R3 a crash between steps is recovered by the existing recovery path (runti
   for (const crashAt of ['state', 'legacy', 'codex', 'wrappers', 'native', 'validate']) {
     const w = world();
     const before = w.snapshot();
-    await assert.rejects(w.migrateApi({ crashAt }), error => error.crash === true);
+    await assert.rejects(w.migrateApi({ crashAt }, w.fakeNative), error => error.crash === true);
     // Before the state is written the home has managed files and no state: it fails closed (L5), never falls back silently.
     assert.equal(resolution(w.home), crashAt === 'state' ? 'throws:lost' : 'valid', `crash at ${crashAt}`);
     const recovered = w.kairo('runtime', 'rollback', '--yes', '--json');
@@ -243,7 +249,7 @@ test('R3 a crash between steps is recovered by the existing recovery path (runti
   }
   for (const crashAt of ['state', 'legacy', 'codex', 'wrappers', 'native', 'validate']) {
     const w = world();
-    await assert.rejects(w.migrateApi({ crashAt }), error => error.crash === true);
+    await assert.rejects(w.migrateApi({ crashAt }, w.fakeNative), error => error.crash === true);
     const retried = w.migrate('--yes', '--json');
     assert.equal(retried.status, 0, retried.stderr);
     assert.equal(retried.json.recovered.length, 1, `retry after a crash at ${crashAt} recovers first`);

@@ -4408,6 +4408,26 @@ These commands are thin wrappers over `src/global/runtime/managed-runtime.js`
   `runtime rollback --yes` or `runtime migrate --yes` (the retry plans its
   removals after that recovery); until then a crash before the managed state is
   written fails closed (`lost`), it never falls back silently.
+  Recovery and rollback are safe against a tampered or damaged journal and an
+  incomplete undo: (1) the legacy agents of a migration are removed only after
+  the managed runtime validated, each one only while it still holds the bytes
+  that were planned (a file swapped in since is kept, the migration fails and
+  rolls back); (2) the journal is written before the runtime is published, so a
+  crash at any point is recovered, and a runtime directory with no journal and
+  no state that is exactly the one being installed (it matches its receipt) is
+  adopted by the retry, anything else stays corrupt; (3) every native step is
+  journaled with its undo before its call, so a crash after the call is
+  undone; (4) before any write, removal or command the whole journal is checked
+  and refused (exit 1, `violations` and `manualRecovery: true`, the journal
+  stays as it is) when it names a path outside the managed set (the managed
+  state, `~/.codex/hooks.json`, the project's `.claude/settings.local.json` and
+  owned wrappers, the legacy kit agents it removed, the runtime it created),
+  a path that crosses a symbolic link, or a native undo that is not a
+  `claude plugin` command; (5) a native undo that fails never ends as a clean
+  rollback: the journal becomes `undo-incomplete`, the command exits 1 with
+  the undo errors (`action: undo-incomplete`), and the next `rollback`,
+  `install`, `migrate` or `deactivate` retries only the undo that is still
+  missing before planning anything new.
 
 Never run `install` or `rollback` against a real home to try them: they change
 the Claude plugin registration, the project's `.claude/settings.local.json`,
