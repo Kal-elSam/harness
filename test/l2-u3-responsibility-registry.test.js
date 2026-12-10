@@ -101,13 +101,13 @@ test('the kit stops shipping kairo-architect and kairo-test-runner; the managed 
 
 // ---------- rule 3: selective registration ----------
 
-test('active responsibilities: the approved project team and the user roles, never legacy ids, gentle-ai actors or a transport-named role', async t => {
+test('active responsibilities: exactly the approved project team (custom roles included), never legacy ids, gentle-ai actors or a transport-named role', async t => {
   const { activeResponsibilities } = await registry();
   const cwd = await scratch(t);
   await userRoles(cwd, [{ id: 'Data Wrangler', description: 'Cleans data.', capabilities: ['coding'] }, { id: 'Claude', description: 'Transport name.', capabilities: ['coding'] }]);
   const catalog = loadProjectRoleCatalog({ projectRoot: cwd });
-  assert.deepEqual(activeResponsibilities({ catalog, projectTeam: null }), ['Data Wrangler']);
-  const team = [{ role: 'Explorer' }, { role: 'Quality Lead' }, { role: 'Architect' }, { role: 'odd-worker' }, { role: 'Unknown Role' }];
+  assert.deepEqual(activeResponsibilities({ catalog, projectTeam: null }), [], 'no approved team: no custom role is active either');
+  const team = [{ role: 'Explorer' }, { role: 'Quality Lead' }, { role: 'Data Wrangler' }, { role: 'Architect' }, { role: 'odd-worker' }, { role: 'Unknown Role' }];
   assert.deepEqual(activeResponsibilities({ catalog, projectTeam: team }).sort(), ['Data Wrangler', 'Explorer', 'Quality Lead']);
   assert.deepEqual(activeResponsibilities({ catalog: loadProjectRoleCatalog({ projectRoot: null }), projectTeam: [] }), []);
 });
@@ -241,15 +241,15 @@ test('previous behavior: without activeRoles roles sync writes a file for every 
   assert.deepEqual(preview.registrations.map(entry => entry.role).sort(), ['Backend Builder', 'Documenter', 'Explorer']);
 });
 
-test('previous behavior: kairo team roles sync with no approved project team gates nothing', async t => {
+test('kairo team roles sync with no approved project team gates to the baseline, never every role', async t => {
   const home = await scratch(t);
   const projectRoot = join(home, 'project');
   await mkdir(projectRoot);
   const deps = { homeDir: home, env: {}, resolveRoot: async () => projectRoot, readRoute: async () => ({ decision: 'ROUTED', provider: 'claude', model: { modelId: 'claude-haiku-1-1' } }), log: () => {} };
   const preview = await runTeamRolesCli({ rolesAction: 'sync', roleHost: 'claude-code' }, deps);
   const actions = new Set(preview.hosts[0].roles.map(entry => entry.action));
-  assert.equal(actions.has('inactive'), false);
-  assert.equal(preview.hosts[0].roles.find(entry => entry.role === 'Documenter').action, 'create');
+  assert.equal(preview.hosts[0].roles.find(entry => entry.role === 'Documenter').action, 'inactive', 'a non-baseline role gets no file');
+  assert.equal(preview.hosts[0].roles.find(entry => entry.role === 'Explorer').action, 'create', 'the baseline is still planned');
 });
 
 test('previous behavior: the kit with every responsibility active still plans every responsibility agent, byte for byte as rendered', async t => {

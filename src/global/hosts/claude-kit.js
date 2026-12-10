@@ -180,19 +180,13 @@ const routeNote = role => `Model and effort come from \`kairo team route --role 
 const roleKey = role => String(role ?? "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 
 /**
- * Claude-native Kairo agent of a role: the exact role first, then a unique longest
- * role-name suffix ("Frontend Builder" -> Builder). Null when nothing matches, so a
- * fallback never substitutes a different role.
+ * Claude-native kit agent of exactly this role, or null. Exact only (L11): a role-name suffix ("Mobile Builder" -> Builder) is a different
+ * responsibility, so it never resolves to another role's agent.
  */
 export function kitAgentForRole(role) {
   const wanted = roleKey(role);
   if (!wanted) return null;
-  const exact = KIT_AGENTS.find(agent => roleKey(agent.role) === wanted);
-  if (exact) return exact.name;
-  const suffixed = KIT_AGENTS.filter(agent => wanted.endsWith(` ${roleKey(agent.role)}`));
-  const longest = Math.max(0, ...suffixed.map(agent => roleKey(agent.role).length));
-  const best = suffixed.filter(agent => roleKey(agent.role).length === longest);
-  return best.length === 1 ? best[0].name : null;
+  return KIT_AGENTS.find(agent => roleKey(agent.role) === wanted)?.name ?? null;
 }
 
 /**
@@ -315,6 +309,11 @@ export async function planClaudeKit({ homeDir, env = process.env, activeRoles, p
   const wrappers = (claudeCode.renderWrapperAgents?.({ env }) ?? []).map(entry => ({ name: entry.role, kind: "wrapper", ...entry }));
   const agents = kitAgentsFor({ activeRoles }).map(agent => ({ name: agent.name, kind: "agent", ...renderKitAgent(agent.name) }));
   const commands = [{ name: "kairo-continue", kind: "command", ...renderKitCommand() }];
+  // An active responsibility with no kit agent (the user's own role) is not rendered here: `team roles sync` renders and registers it per project.
+  const kitRoles = new Set(KIT_AGENTS.map(agent => agent.role));
+  const routed = (projectRoot ? activeRoles : []).filter(role => !kitRoles.has(role) && !BASELINE_RESPONSIBILITIES.includes(role))
+    .map(role => ({ name: role, kind: "role", path: null, content: null, seen: null, action: "route",
+      reason: "active responsibility with no Claude kit agent: run kairo team roles sync to register its agent" }));
   for (const unbound of [...agents, ...wrappers, ...commands]) {
     const entry = { ...unbound, content: bindKitCommands(unbound.content, cliText) };
     const path = join(homeDir, entry.path);
@@ -322,6 +321,7 @@ export async function planClaudeKit({ homeDir, env = process.env, activeRoles, p
     files.push({ name: entry.name, kind: entry.kind, path, content: entry.content, seen: existing,
       action: actionFor(existing, entry.content, isOurs(existing, "claude-code", entry.name)) });
   }
+  files.push(...routed);
   const mdPath = join(homeDir, ".claude", "CLAUDE.md");
   const existing = await readIfExists(mdPath);
   const section = bindKitCommands(renderClaudeMdSection(), cliText);

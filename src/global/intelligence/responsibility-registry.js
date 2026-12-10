@@ -39,11 +39,11 @@ export function responsibilityOfAgent(catalog, name) {
 }
 
 /**
- * The responsibilities a project has active, in catalog order: those its approved team names plus the roles the user defined in
- * `.kairo/roles.json`. Anything else in the team document (a legacy id, a gentle-ai actor, an unknown name) is ignored. No approved team
- * (`projectTeam` null) leaves only the user's roles active.
+ * The responsibilities a project has active, in catalog order: exactly those its approved team names. A custom role (the user's own, from
+ * `.kairo/roles.json`) is active only when the team names it, like any other role. Anything else in the team document (a legacy id, a
+ * gentle-ai actor, an unknown name) is ignored. No approved team (`projectTeam` null) leaves no responsibility active.
  */
 export function activeResponsibilities({ catalog, projectTeam = null } = {}) {
   const named = new Set((Array.isArray(projectTeam) ? projectTeam : []).map(entry => typeof entry === "string" ? entry : entry?.role).filter(Boolean));
-  return listResponsibilities(catalog).filter(entry => named.has(entry.role) || entry.owner === "user").map(entry => entry.role);
+  return listResponsibilities(catalog).filter(entry => named.has(entry.role)).map(entry => entry.role);
 }

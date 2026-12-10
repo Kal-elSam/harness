@@ -5,7 +5,7 @@ import { resolveTaskIdentity, extractTaskMarker } from './task-identity.js';
 import { spawn } from 'node:child_process';
 import { rmSync } from 'node:fs';
 import { mkdtemp, readFile, realpath, stat } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { resolveExecutionAdapter } from '../runtime/execution-adapters/index.js';
 import { claudeReportedModels } from '../runtime/execution-adapters/claude.js';
 import gemini from '../runtime/execution-adapters/gemini.js';
@@ -41,7 +41,6 @@ import { ROLE_REGISTRY } from '../intelligence/role-registry.js';
 import { EXECUTION_ID_ENV, SCRATCH_DIR_ENV, createScratchRoot, removeScratchRoot } from './scratch-root.js';
 import { listRunRecords } from '../runtime/run-store.js';
 import { resolveActiveHost, hostTransport, HOST_TRANSPORTS, GOVERNED_EXEC_PROVIDERS } from '../hosts/active-host.js';
-import { KIT_AGENTS, kitAgentForRole } from '../hosts/claude-kit.js';
 import { loadProjectRoleCatalog } from '../intelligence/role-catalog.js';
 import { readUserAgentNames, resolveRoleLaunch } from './claude-hooks.js';
 import { readCodexModels } from '../observability/codex-models.js';
@@ -93,16 +92,26 @@ export async function isCatalogModelExecutable({ provider, model, cwd, readCatal
 }
 
 /**
- * The Claude-native agent that can take over `role` after an exhaustion: an INSTALLED agent under an accepted name (resolveRoleLaunch), never one that
- * only derives from the role. Null when the role has no kit agent (unknown role: no fallback line); `agent: null` when none is installed.
+ * The Claude-native agent that can take over `role` after an exhaustion: an INSTALLED agent that resolves to this very role under an accepted name
+ * (resolveRoleLaunch). `registered` is false for a role the catalog does not know; `agent` is null when none is installed. Claude's user agent
+ * directory is `userHome` (the Claude home), never the Kairo runtime home; the project's own agents come from `projectRoot`.
  */
-async function installedFallbackAgent({ role, homeDir, projectRoot }) {
-  const kitName = kitAgentForRole(role);
-  const resolved = kitName ? KIT_AGENTS.find(agent => agent.name === kitName)?.role : null;
-  if (!resolved) return null;
+async function installedFallbackAgent({ role, projectRoot, userHome }) {
   const catalog = loadProjectRoleCatalog({ projectRoot });
-  const known = await readUserAgentNames([join(homeDir, '.claude', 'agents'), join(projectRoot, '.claude', 'agents')]);
-  return { role: resolved, agent: resolveRoleLaunch({ role: resolved, catalog, known }) };
+  if (!Object.hasOwn(catalog.registry, role)) return { registered: false, agent: null };
+  const known = await readUserAgentNames([join(userHome, '.claude', 'agents'), join(projectRoot, '.claude', 'agents')]);
+  return { registered: true, agent: resolveRoleLaunch({ role, catalog, known }) };
+}
+
+/**
+ * The `fallback:` line of an exhausted run. It is always present, because detectExhaustion (behind `kairo team detect-exhaustion`, which the
+ * kairo-router reads) recognises an exhausted block by this line. It names an installed agent, or `none` with the reason; it never names an agent
+ * that is not installed.
+ */
+export function exhaustedFallbackLine({ registered, agent, role }) {
+  if (agent) return `fallback: ${agent}\n`;
+  if (!registered) return 'fallback: none (no Kairo agent is registered for this role)\n';
+  return `fallback: none (no installed agent runs ${role}; run kairo team roles sync to install agents)\n`;
 }
 
 /** Cached executability only: never probes a provider or substitutes a model. */
@@ -986,10 +995,8 @@ export async function runTeamExecCli(options, deps = {}) {
     const stdout = deps.stdout ?? process.stdout;
     if (exhaustion) {
       // Same contract as the hand-built agents; the fallback is the Claude-native Kairo agent of the role.
-      const fallback = await installedFallbackAgent({ role: options.role, homeDir, projectRoot });
-      const fallbackLine = !fallback ? '' : fallback.agent ? `fallback: ${fallback.agent}\n`
-        : `fallback-unavailable: no installed agent runs ${fallback.role} (run kairo team roles sync to install agents)\n`;
-      stdout.write(`status: blocked\nreason: ${exhaustion.reason}\n${fallbackLine}`);
+      const fallback = await installedFallbackAgent({ role: options.role, projectRoot, userHome: deps.userHome ?? homedir() });
+      stdout.write(`status: blocked\nreason: ${exhaustion.reason}\n${exhaustedFallbackLine({ ...fallback, role: options.role })}`);
     } else if (options.provider === 'codex') {
       const message = lastCodexAgentMessage(childResult.stdout);
       stdout.write(message === null ? withoutCodexThreadLines(childResult.stdout) : `${message}\n`);

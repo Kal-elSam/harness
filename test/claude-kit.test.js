@@ -90,12 +90,12 @@ test('unchanged core agents retain bytes; test runner uses the split-role name',
   });
 });
 
-test('kitAgentForRole keeps the role: exact, unique suffix, otherwise none', () => {
+test('kitAgentForRole is exact: the role own kit agent, otherwise none (L11: no suffix match)', () => {
   assert.equal(kitAgentForRole('Debugger (fix)'), 'kairo-debugger-fix');
   assert.equal(kitAgentForRole('Backend Builder'), 'kairo-backend-builder');
   assert.equal(kitAgentForRole('builder'), 'kairo-builder');
-  assert.equal(kitAgentForRole('Mobile Builder'), 'kairo-builder');
-  assert.equal(kitAgentForRole('Senior Security Reviewer'), 'kairo-security-reviewer');
+  assert.equal(kitAgentForRole('Mobile Builder'), null);
+  assert.equal(kitAgentForRole('Senior Security Reviewer'), null);
   assert.equal(kitAgentForRole('Astronomer'), null);
   assert.equal(kitAgentForRole(undefined), null);
 });

@@ -233,6 +233,8 @@ export async function buildSetupChangePreview({
       const boundary = join(homeDir, '.claude');
       for (const file of kit.files) {
         const path = file.path;
+        // A routed responsibility writes no kit file (kairo team roles sync installs it): nothing to preview here.
+        if (file.action === 'route') continue;
         if (file.action === 'create') put({ path, step: KIT_STEP, action: 'create', boundary });
         else if (file.action === 'unchanged') put({ path, step: KIT_STEP, action: 'keep', note: 'already current' });
         else if (file.action === 'update') {

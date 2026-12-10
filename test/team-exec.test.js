@@ -233,7 +233,7 @@ test('exec with noRecord leaves the ledger to the router: no launch or outcome r
   assert.deepEqual(rows.map(r => r[0]), ['launch', 'outcome']);
 });
 
-for (const [role, fallback] of [['Debugger (fix)', 'kairo-debugger-fix'], ['Backend Builder', 'kairo-backend-builder'], ['Frontend Builder', 'kairo-frontend-builder'], ['Mobile Builder', 'kairo-builder']]) {
+for (const [role, fallback] of [['Debugger (fix)', 'kairo-debugger-fix'], ['Backend Builder', 'kairo-backend-builder'], ['Frontend Builder', 'kairo-frontend-builder']]) {
   test(`exec exhaustion keeps the role: ${role} falls back to ${fallback}`, async t => {
     const runTeamExecCli = seatedExec;
     const f = await setup(t, { stderr: 'Error: usage_limit_reached\n', code: 1 });
@@ -242,11 +242,18 @@ for (const [role, fallback] of [['Debugger (fix)', 'kairo-debugger-fix'], ['Back
     assert.match(f.output.join(''), new RegExp(`\\nfallback: ${fallback}\\n$`));
   });
 }
-test('exec exhaustion of an unknown role is blocked with no fallback line', async t => {
+test('exec exhaustion of an unknown role is blocked with a fallback line that names no agent (L11)', async t => {
   const runTeamExecCli = seatedExec;
   const f = await setup(t, { stderr: 'Error: usage_limit_reached\n', code: 1 });
   assert.equal(await runTeamExecCli({ provider: 'codex', model: 'test', role: 'Astronomer' }, f.deps), 1);
-  assert.equal(f.output.join(''), 'status: blocked\nreason: Error: usage_limit_reached\n');
+  assert.equal(f.output.join(''), 'status: blocked\nreason: Error: usage_limit_reached\nfallback: none (no Kairo agent is registered for this role)\n');
+});
+test('exec exhaustion of Mobile Builder never names kairo-builder: the suffix is not the role (L11)', async t => {
+  const runTeamExecCli = seatedExec;
+  const f = await setup(t, { stderr: 'Error: usage_limit_reached\n', code: 1 });
+  await installAgents(f, 'kairo-builder');
+  assert.equal(await runTeamExecCli({ provider: 'codex', model: 'test', role: 'Mobile Builder' }, f.deps), 1);
+  assert.doesNotMatch(f.output.join(''), /fallback: kairo-builder/);
 });
 
 for (const [provider, model, expected] of [

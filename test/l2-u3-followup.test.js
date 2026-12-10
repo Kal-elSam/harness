@@ -136,9 +136,8 @@ test('the exec fallback names an installed accepted-name agent of the role', asy
 
 test('the exec fallback never names an uninstalled role agent: it states it is unavailable', async t => {
   const out = await execFallback(t, { installed: ['kairo-explorer'] });
-  assert.doesNotMatch(out, /\nfallback: /);
-  assert.match(out, /\nfallback-unavailable: no installed agent runs Builder/);
-  assert.match(out, /kairo team roles sync/);
+  assert.doesNotMatch(out, /\nfallback: (?!none)/);
+  assert.match(out, /\nfallback: none \(no installed agent runs Builder; run kairo team roles sync to install agents\)\n$/);
   const none = await execFallback(t, { role: 'Astronomer' });
-  assert.equal(none, 'status: blocked\nreason: Error: usage_limit_reached\n', 'an unknown role keeps its previous output');
+  assert.equal(none, 'status: blocked\nreason: Error: usage_limit_reached\nfallback: none (no Kairo agent is registered for this role)\n', 'an unknown role states that no agent exists');
 });

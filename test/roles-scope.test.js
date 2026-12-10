@@ -63,9 +63,9 @@ test('work aliases map at init and route; approved work roles get sync plans', a
     assert.equal(f.cli('route', '--agent', name).decision, 'STALE');
   }
   const sync = f.cli('roles', 'sync', '--host', 'claude-code');
-  for (const role of ['Builder', 'odd-worker', 'Test Repro Runner', 'Explorer']) { // S4: specialties are Builder skills, not sync seats
-    assert.ok(['create', 'needs-wrapper'].includes(sync.hosts[0].roles.find(row => row.role === role).action), role);
-  }
+  for (const role of ['Builder', 'Test Repro Runner', 'Explorer']) assert.ok(['create', 'needs-wrapper'].includes(sync.hosts[0].roles.find(row => row.role === role).action), role);
+  // S4: specialties are Builder skills, not sync seats; L2 U3: a role the approved team does not name gets no file.
+  assert.equal(sync.hosts[0].roles.find(row => row.role === 'odd-worker').action, 'inactive');
   f.strategy.projectTeam = [{ role: 'Builder', model: f.model }];
   await writeProjectStrategy(f.home, f.cwd, f.strategy);
   assert.equal(f.cli('route', '--agent', 'team-builder').decision, 'STALE');
