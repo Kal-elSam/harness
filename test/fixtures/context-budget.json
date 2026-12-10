@@ -16,18 +16,25 @@
       "input": "Rendered by buildManagedBody for the bundled catalog (5 components) and the claude adapter, with homeDir /home/budget and packageName @kal-elsam/kairo-runtime."
     },
     "claude-md-block": {
+      "command": ["/opt/homebrew/opt/node@22/bin/node", "/Users/kairo/Library/Application Support/Kairo/managed/runtimes/0.10.0-0123456789abcdef/bin/kairo.js"],
       "baselineBytes": 785,
       "baselineChars": 785,
-      "budgetBytes": 796,
+      "budgetBytes": 957,
       "measuredAt": "2026-11-10",
       "measuredAtCommit": "202f5a1ca5101efd707dff809e30fc09978e2830",
-      "input": "Block written between the kairo:claude-md markers, rendered by renderClaudeMdSection (no inputs).",
+      "input": "Full kit block rendered by renderClaudeMdSection with the two command words above, shell-quoted by cliWords. The fixed long CLI path contains a space.",
       "increases": [
         {
           "date": "2026-12-09",
           "fromBytes": 785,
           "toBytes": 796,
           "reason": "L2 U3 owner decision (Derived names): the delegation list names the canonical kairo-test-repro-runner and kairo-technical-lead instead of the legacy aliases kairo-test-runner and kairo-architect; the longer names add 11 bytes."
+        },
+        {
+          "date": "2026-12-10",
+          "fromBytes": 796,
+          "toBytes": 957,
+          "reason": "L2 T9: measure the managed block with a fixed long command instead of bare kairo; the command appears once, with command arguments listed separately."
         }
       ]
     },
@@ -759,8 +766,7 @@
       },
       "claudeMdBlocks": {
         "count": 2,
-        "budgetNormalizedBytes": 1404,
-        "pinnedCommandOccurrences": 4
+        "budgetNormalizedBytes": 1565
       },
       "slashCommands": {
         "count": 1,
@@ -774,7 +780,7 @@
       "settingsHooks": 0,
       "skills": 0,
       "claudeContext": {
-        "note": "claude -p /context (Claude Code 2.1.341, no model call), same isolated homes; identical after /clear",
+        "note": "Historical, before the T9 fixes: claude -p /context (Claude Code 2.1.341, no model call), same isolated homes; identical after /clear. Not remeasured after deduplicating the command.",
         "customAgentsTokens": "466",
         "memoryFilesTokens": "618",
         "totalTokens": "14.3k"

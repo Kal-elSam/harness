@@ -13,13 +13,15 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { packManagedDistribution } from '../scripts/pack-managed-distribution.mjs';
-import { CLAUDE_MD_END, CLAUDE_MD_START, KIT_AGENTS, renderClaudeMdSection } from '../src/global/hosts/claude-kit.js';
-import { WRAPPER_COMMANDS } from '../src/global/hosts/claude-code.js';
+import { CLAUDE_MD_END, CLAUDE_MD_START, KIT_AGENTS, applyClaudeKit, renderClaudeMdSection } from '../src/global/hosts/claude-kit.js';
+import { WRAPPER_COMMANDS, cliWords } from '../src/global/hosts/claude-code.js';
 import { resolveKairoCli } from '../src/global/runtime/managed-runtime.js';
 import { markerText } from '../src/global/hosts/render.js';
 
 const repoRoot = fileURLToPath(new URL('../', import.meta.url));
-const budget = JSON.parse(readFileSync(new URL('./fixtures/context-budget.json', import.meta.url), 'utf8')).occupancy;
+const fixture = JSON.parse(readFileSync(new URL('./fixtures/context-budget.json', import.meta.url), 'utf8'));
+const budget = fixture.occupancy;
+const budgetCommand = cliWords(fixture.components['claude-md-block'].command);
 const scratch = await mkdtemp(join(tmpdir(), 'kairo-l2-t9-'));
 console.log(`l2 t9 scratch: ${scratch}`);
 test.after(() => rm(scratch, { recursive: true, force: true }));
@@ -95,14 +97,14 @@ const home = process.env.HOME;
 const read = p => existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) : null;
 const write = (p, v) => { mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, JSON.stringify(v, null, 2) + '\\n'); };
 const argv = process.argv.slice(2);
-appendFileSync(join(home, 'claude-calls.log'), argv.join(' ') + '\\n');
+if (argv[0] === 'plugin') appendFileSync(join(home, 'claude-calls.log'), argv.join(' ') + '\\n');
 const known = join(home, '.claude/plugins/known_marketplaces.json'), installed = join(home, '.claude/plugins/installed_plugins.json');
 const k = read(known) ?? {}, i = read(installed) ?? { version: 2, plugins: {} };
 const settingsPath = join(process.cwd(), '.claude/settings.local.json');
 const settings = read(settingsPath) ?? {};
 const [, verb, a, b] = argv;
 const fail = m => { process.stderr.write(m + '\\n'); process.exit(1); };
-if (verb === 'marketplace' && a === 'add') { const name = read(join(b, '.claude-plugin/marketplace.json')).name; if (k[name]) fail('exists'); k[name] = { source: { source: 'directory', path: b } }; write(known, k); }
+if (verb === 'marketplace' && a === 'add') { const github = b === 'Kal-elSam/harness'; const name = github ? 'kairo' : read(join(b, '.claude-plugin/marketplace.json')).name; if (k[name]) fail('exists'); k[name] = { source: github ? { source: 'github', repo: b } : { source: 'directory', path: b } }; write(known, k); }
 else if (verb === 'marketplace' && a === 'remove') { if (!k[b]) fail('none'); delete k[b]; for (const id of Object.keys(i.plugins)) if (id.endsWith('@' + b)) delete i.plugins[id]; write(known, k); write(installed, i); }
 else if (verb === 'install') { const rows = i.plugins[a] ?? []; i.plugins[a] = [...rows, { scope: 'local', projectPath: process.cwd() }]; write(installed, i); write(settingsPath, { ...settings, enabledPlugins: { ...settings.enabledPlugins, [a]: true } }); }
 else if (verb === 'uninstall') { i.plugins[a] = (i.plugins[a] ?? []).filter(r => r.projectPath !== process.cwd()); if (!i.plugins[a].length) delete i.plugins[a]; write(installed, i); const { [a]: _d, ...rest } = settings.enabledPlugins ?? {}; write(settingsPath, { ...settings, enabledPlugins: rest }); }
@@ -117,7 +119,7 @@ const markedLegacy = name => `---\nname: ${name}\ndescription: legacy kit agent\
 
 // One migrated home: the user's CLAUDE.md, the legacy blanket kit, then runtime migrate --yes and kairo setup --yes.
 const dist = await packManagedDistribution({ repoRoot, ref: 'HEAD', outDir: join(scratch, 'dist') });
-const home = join(scratch, 'home'), project = join(scratch, 'project'), bin = join(scratch, 'bin');
+const home = join(scratch, 'managed home'), project = join(scratch, 'project'), bin = join(scratch, 'bin');
 for (const dir of [home, project, bin]) mkdirSync(dir, { recursive: true });
 put(join(bin, 'claude'), FAKE_CLAUDE); chmodSync(join(bin, 'claude'), 0o755);
 // A wrapper agent is installed only for a provider CLI found on PATH; stubs make the wrapper set the same on every machine.
@@ -160,22 +162,21 @@ test('AFTER agent list: the baseline kit plus the wrappers, every legacy role ag
   }
 });
 
-test('AFTER CLAUDE.md: each Kairo block once; the only growth over the plain block is the pinned managed-runtime command', () => {
+test('AFTER CLAUDE.md: setup persists one quoted managed command in the kit block', () => {
+  assert.equal(setup.status, 0, setup.stderr + setup.stdout);
+  assert.match(setup.stdout, /Claude Code kit/);
   assert.deepEqual(after.blocks.map(block => block.marker), [MANAGED_BLOCK[0], CLAUDE_MD_START], 'one managed block and one kit block, none duplicated');
   const { command } = resolveKairoCli({ homeDir: home });
-  const pinned = `"${command[0]}" "${command[1]}"`;
+  assert.match(command[1], /managed home/, 'the managed CLI path includes a space');
+  const pinned = cliWords(command);
   const kit = after.blocks[1].text;
-  const occurrences = kit.split(pinned).length - 1;
-  assert.equal(occurrences, budget.after.claudeMdBlocks.pinnedCommandOccurrences, 'pinned runtime commands in the always-loaded kit block');
-  // Path independent: with each pinned command written back as plain `kairo`, the block is the one the budget already measures.
-  assert.equal(bytes(kit.replaceAll(pinned, 'kairo')), bytes(renderClaudeMdSection().trimEnd()), 'no growth other than the pinned command');
-  // The managed block names paths under the home; measured with the budget's fixed home, like the claude-md-block budget.
-  const normalized = bytes(after.blocks[0].text.replaceAll(realpathSync(home), '/home/budget').replaceAll(home, '/home/budget')) + bytes(kit.replaceAll(pinned, 'kairo'));
+  assert.equal(kit.split(pinned).length - 1, 1, 'pinned runtime commands in the always-loaded kit block');
+  assert.ok(kit.includes(`Kairo CLI: \`${pinned}\``), 'the exact quoted command is named on one line');
+  assert.doesNotMatch(kit, /`kairo team /, 'managed setup does not leave bare PATH commands');
+  const managed = after.blocks[0].text.replaceAll(realpathSync(home), '/home/budget').replaceAll(home, '/home/budget');
+  const normalized = bytes(managed) + bytes(kit.replace(pinned, budgetCommand));
+  console.log(`l2 t9 normalized CLAUDE.md Kairo blocks: ${normalized} bytes (~${estimateTokens(normalized)} tokens); actual: ${bytes(after.blocks[0].text) + bytes(kit)} bytes`);
   assert.ok(normalized <= budget.after.claudeMdBlocks.budgetNormalizedBytes, `normalized CLAUDE.md Kairo blocks ${normalized} bytes exceed ${budget.after.claudeMdBlocks.budgetNormalizedBytes}`);
-  const overhead = bytes(kit) - bytes(kit.replaceAll(pinned, 'kairo'));
-  assert.equal(overhead, occurrences * (bytes(pinned) - bytes('kairo')), 'the pinned-command overhead is exactly occurrences x (pinned length - 5)');
-  console.log(`l2 t9 normalized CLAUDE.md Kairo blocks: ${normalized} bytes (~${estimateTokens(normalized)} tokens)`);
-  console.log(`l2 t9 CLAUDE.md pinned-command overhead in this home: ${overhead} bytes (~${estimateTokens(overhead)} tokens), ${bytes(pinned)} byte command x ${occurrences}`);
 });
 
 test('AFTER slash command, plugin, MCP, hooks and skills: one short command, one enabled plugin, nothing else Kairo-owned', () => {
@@ -198,18 +199,74 @@ test('the occupancy record is complete: the BEFORE measurement names its commit 
   assert.equal(estimateTokens(budget.after.agentListEntries.budgetBytes), 353);
 });
 
-// FINDING (T9, reported, not fixed here: src/global/team/setup-bootstrap.js installRouter and routerInstalled in setup-change-preview.js
-// look only for the legacy plugin id kairo-router@kairo). On a home that has the managed runtime but not the legacy plugin, setup also
-// installs the legacy plugin from GitHub, so two Kairo plugins (two sets of hooks) are enabled in one project. The migrated home above
-// avoids it only because the legacy plugin was already installed. Pinned as a todo until setup treats the managed plugin as installed.
-test('setup on a home with the managed runtime does not install a second, legacy Kairo plugin', { todo: 'setup installs the legacy kairo-router@kairo next to kairo-router@kairo-managed' }, () => {
-  const cleanHome = join(scratch, 'clean-home'), cleanProject = join(scratch, 'clean-project');
-  for (const dir of [cleanHome, cleanProject]) mkdirSync(dir, { recursive: true });
-  put(join(cleanHome, '.claude', 'CLAUDE.md'), '# My rules\n');
-  const cleanEnv = { ...env, HOME: cleanHome };
-  const run = (...args) => spawnSync(process.execPath, [resolve(repoRoot, 'bin/kairo.js'), ...args], { cwd: cleanProject, env: cleanEnv, encoding: 'utf8' });
-  assert.equal(run('runtime', 'install', '--archive', dist.archivePath, '--receipt', dist.receiptPath, '--yes').status, 0);
-  run('setup', '--yes');
-  const calls = readText(join(cleanHome, 'claude-calls.log')) ?? '';
-  assert.ok(!calls.includes('Kal-elSam/harness') && !calls.includes('install kairo-router@kairo\n'), `setup ran the legacy plugin install:\n${calls}`);
+function setupFixture(name) {
+  const homeDir = join(scratch, `${name}-home`), projectDir = join(scratch, `${name}-project`);
+  mkdirSync(projectDir, { recursive: true });
+  put(join(homeDir, '.claude', 'CLAUDE.md'), '# My rules\n');
+  const run = (...args) => spawnSync(process.execPath, [resolve(repoRoot, 'bin/kairo.js'), ...args], {
+    cwd: projectDir, env: { ...env, HOME: homeDir }, encoding: 'utf8'
+  });
+  return { homeDir, run, log: join(homeDir, 'claude-calls.log'),
+    installed: join(homeDir, '.claude', 'plugins', 'installed_plugins.json'),
+    settings: join(projectDir, '.claude', 'settings.local.json') };
+}
+
+test('setup on a home with the managed runtime does not install a second, legacy Kairo plugin', () => {
+  const { run, log, installed, settings } = setupFixture('managed-only');
+  const install = run('runtime', 'install', '--archive', dist.archivePath, '--receipt', dist.receiptPath, '--yes');
+  assert.equal(install.status, 0, install.stderr + install.stdout);
+  const before = [log, installed, settings].map(readText);
+  assert.deepEqual(Object.keys(readJson(installed).plugins), ['kairo-router@kairo-managed']);
+
+  const preview = run('setup', '--dry-run');
+  assert.equal(preview.status, 0, preview.stderr + preview.stdout);
+  assert.deepEqual([log, installed, settings].map(readText), before, 'preview writes nothing to plugin state');
+  const apply = run('setup', '--yes');
+  assert.equal(apply.status, 0, apply.stderr + apply.stdout);
+  assert.deepEqual({
+    preview: /Not run: kairo-router: already installed; nothing changes/.test(preview.stdout),
+    announcesLegacy: /plugin install kairo-router@kairo\b/.test(preview.stdout),
+    apply: /kairo-router: already installed/.test(apply.stdout),
+    pluginState: [log, installed, settings].map(readText)
+  }, { preview: true, announcesLegacy: false, apply: true, pluginState: before });
+});
+
+test('setup on a legacy-only home keeps the installed GitHub router', () => {
+  const { run, log, installed } = setupFixture('legacy-only');
+  const state = JSON.stringify({ version: 2, plugins: { 'kairo-router@kairo': [{ scope: 'user' }] } });
+  put(installed, state);
+  const preview = run('setup', '--dry-run');
+  assert.equal(preview.status, 0, preview.stderr + preview.stdout);
+  assert.match(preview.stdout, /Not run: kairo-router: already installed; nothing changes/);
+  const apply = run('setup', '--yes');
+  assert.equal(apply.status, 0, apply.stderr + apply.stdout);
+  assert.match(apply.stdout, /kairo-router: already installed/);
+  assert.equal(readText(log), null);
+  assert.equal(readText(installed), state);
+});
+
+test('setup on a fresh home previews and installs the GitHub router', () => {
+  const { run, log, installed, settings } = setupFixture('fresh');
+  const preview = run('setup', '--dry-run');
+  assert.equal(preview.status, 0, preview.stderr + preview.stdout);
+  assert.match(preview.stdout, /plugin install kairo-router@kairo/);
+  assert.deepEqual([log, installed, settings].map(readText), [null, null, null]);
+  const apply = run('setup', '--yes');
+  assert.equal(apply.status, 0, apply.stderr + apply.stdout);
+  assert.match(apply.stdout, /kairo-router: installed/);
+  assert.equal(readText(log), 'plugin marketplace add Kal-elSam/harness\nplugin install kairo-router@kairo\n');
+  assert.deepEqual(Object.keys(readJson(installed).plugins), ['kairo-router@kairo']);
+  assert.deepEqual(readJson(settings).enabledPlugins, { 'kairo-router@kairo': true });
+});
+
+test('the kit still persists PATH command guidance on a home without a managed runtime', async () => {
+  const { homeDir } = setupFixture('legacy-kit');
+  const report = await applyClaudeKit({ homeDir, env, yes: true });
+  assert.equal(report.ok, true);
+  const text = readText(join(homeDir, '.claude', 'CLAUDE.md'));
+  assert.equal(text, `# My rules\n\n${renderClaudeMdSection()}`);
+  for (const args of ['team show', 'team route --role ROLE', 'team pacing', 'team verdict --agent NAME --result pass|fail']) {
+    assert.ok(text.includes(`\`kairo ${args}\``), args);
+  }
+  assert.doesNotMatch(text, /Kairo CLI:/);
 });

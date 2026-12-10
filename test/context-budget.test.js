@@ -6,7 +6,7 @@ import { buildAdapterContext } from "../src/global/adapter-context.js";
 import claudeAdapter from "../src/global/adapters/claude.js";
 import { loadComponentCatalog } from "../src/global/load-component-catalog.js";
 import { buildManagedBody } from "../src/global/managed-body.js";
-import { INSTALLED_WRAPPER_COMMANDS, WRAPPER_COMMANDS, renderWrapperAgent } from "../src/global/hosts/claude-code.js";
+import { INSTALLED_WRAPPER_COMMANDS, WRAPPER_COMMANDS, cliWords, renderWrapperAgent } from "../src/global/hosts/claude-code.js";
 import { CLAUDE_MD_END, CLAUDE_MD_START, KIT_AGENTS, renderClaudeMdSection, renderKitAgent } from "../src/global/hosts/claude-kit.js";
 import { filterCodegraphContext } from "../src/global/team/claude-hooks.js";
 import { asks } from "../src/global/team/onboarding.js";
@@ -37,7 +37,10 @@ function codegraphAddition() {
 }
 
 function renderedComponents() {
-  const components = { "managed-block": renderManagedBody(), "claude-md-block": renderClaudeMdSection() };
+  const components = {
+    "managed-block": renderManagedBody(),
+    "claude-md-block": renderClaudeMdSection(cliWords(budget.components["claude-md-block"].command))
+  };
   for (const provider of providers) {
     const { content } = renderWrapperAgent(provider);
     components[`agent-description:kairo-${provider}`] = descriptionOf(content);
@@ -128,8 +131,11 @@ test("each component still carries the content routing, admission, review and co
     [CLAUDE_MD_START, "identification: marker that lets setup find and replace the block"],
     [CLAUDE_MD_END, "identification: marker that lets setup find and replace the block"],
     ["Kairo picks the provider and model per launch", "routing: models are chosen per launch, never hard-coded"],
-    ["`kairo team route --role ROLE`", "route lookup entry point"],
-    ["`kairo team verdict --agent NAME --result pass|fail`", "review continuity: verdict after verifying delegated work"],
+    [`Kairo CLI: \`${cliWords(budget.components["claude-md-block"].command)}\``, "quoted managed command; does not rely on PATH"],
+    ["`team show`", "team lookup entry point"],
+    ["`team route --role ROLE`", "route lookup entry point"],
+    ["`team pacing`", "quota lookup entry point"],
+    ["`team verdict --agent NAME --result pass|fail`", "review continuity: verdict after verifying delegated work"],
     ["gentle-ai actors (review-*, jd-*) keep their own launch contract; Kairo never reroutes them.", "review actors stay outside Kairo routing"]
   ]);
   for (const provider of providers) {

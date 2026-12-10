@@ -7,7 +7,7 @@ Kairo puts several kinds of text into an agent host session. This budget measure
 | Component | Source | Measured as |
 | --- | --- | --- |
 | `managed-block` | `buildManagedBody` in `src/global/managed-body.js` | Body between `<!-- harness:managed:start -->` and `<!-- harness:managed:end -->`, rendered from the repository's bundled component catalog for the claude adapter. A fixed fake home (`/home/budget`) keeps paths deterministic. Your installed `~/.claude/CLAUDE.md` is not read. |
-| `claude-md-block` | `renderClaudeMdSection` in `src/global/hosts/claude-kit.js` | The block `kairo setup` writes between the `kairo:claude-md` markers, markers included. |
+| `claude-md-block` | `renderClaudeMdSection` in `src/global/hosts/claude-kit.js` | The block `kairo setup` writes, including markers and a fixed shell-quoted managed command. The fixture uses a long CLI path with a space. |
 | `agent-description:kairo-<provider>` | `renderWrapperAgent` in `src/global/hosts/claude-code.js` | The `description:` value of each installed wrapper agent (the provider wrappers and, since L2 U4, the contained Claude transport `kairo-claude`), which is what a session lists. |
 | `agent-file:kairo-<provider>` | same | The full wrapper agent definition file. |
 | `kit-agent-description:<name>` | `renderKitAgent` over every entry of `KIT_AGENTS` in `src/global/hosts/claude-kit.js` | The `description:` value of each native Kairo agent (the six core agents and every catalog role that has a kit agent), including its quotes. `KIT_AGENTS` is the pool of renderable agents, not what setup installs: setup registers the six baseline agents plus the project's active responsibilities (L2 U3), so a session lists fewer descriptions than this table. |
@@ -47,7 +47,7 @@ L2 U5 (2026-12-09, MA55): the `kit-agent-file:kairo-deliverer` entry grows from 
 | Component | Bytes | Characters |
 | --- | ---: | ---: |
 | `managed-block` | 3145 | 3143 |
-| `claude-md-block` | 796 | 796 |
+| `claude-md-block` | 957 | 957 |
 | `agent-description:kairo-codex` | 54 | 54 |
 | `agent-file:kairo-codex` | 3104 | 3104 |
 | `agent-description:kairo-opencode` | 57 | 57 |
@@ -128,6 +128,7 @@ Budgets above their baseline (each has an `increases` record in the budget recor
 
 | Component | Baseline bytes | Budget bytes | Date | Reason |
 | --- | ---: | ---: | --- | --- |
+| `claude-md-block` | 785 | 957 | 2026-12-10 | Includes the 11-byte canonical-name increase and measures the single resolved command instead of a bare `kairo`. |
 | `router-pacing-line` | 211 | 231 | 2026-11-10 | M17 increment 2: the word `left` after each quota percentage (5 bytes each, four in the fixed input), so remaining quota is not read as used. |
 | `router-pacing-line-degraded` | 144 | 151 | 2026-11-10 | M17 final adjustment (Sam, OD-MVP-M17 FINAL_ACCEPTANCE_SCOPE): a window with no reset time says `Reset time unavailable` instead of `resets unknown` (+8 bytes) and no selected writer says `No writer selected` instead of `next writer unknown` (-1 byte). The baseline is the previous text for the same input; complete data is unchanged. |
 
@@ -143,18 +144,18 @@ Method. BEFORE: a `git archive` of the L2 base commit `fc2d6b69677ce774e6237103c
 | --- | ---: | ---: | ---: | --- |
 | Agent list entries (31 before, 13 after) | 4110 | 1409 | -2701 | 1028, 353 |
 | of which description values only | 3503 | 1188 | -2315 | 876, 297 |
-| `CLAUDE.md` Kairo blocks (managed block + kit block) | 1406 | 1921 | +515 | 352, 481 |
+| `CLAUDE.md` Kairo blocks (managed block + kit block) | 1406 | 1704 | +298 | 352, 426 |
 | Slash command description (`/kairo-continue`) | 75 | 75 | 0 | 19, 19 |
 | Enabled plugin: `plugin.json` + `hooks/hooks.json` | 1303 | 1303 | 0 | 326, 326 |
 | Kairo MCP entries, settings hooks, skills | 0 | 0 | 0 | 0, 0 |
 | On demand only: agent files | 52411 | 32141 | -20270 | not loaded at start |
 | On demand only: `/kairo-continue` file | 497 | 749 | +252 | not loaded at start |
 
-What changed. The agent list shrinks because the migration removes the 19 Kairo-marked legacy kit agents (the blanket kit, `kairo-architect`, `kairo-test-runner`); the six baseline agents stay, the contained Claude transport `kairo-claude` joins (L2 U4). The descriptions of the surviving agents are byte-identical except `kairo-technical-lead` and `kairo-test-repro-runner`, which L2 U3 rewrote (the same names at the L2 base held different text). The `CLAUDE.md` blocks grow by 515 bytes: 11 bytes for the canonical names `kairo-technical-lead` and `kairo-test-repro-runner` (L2 U3, owner decision) and 504 bytes because the kit block now pins the managed runtime command, `"<node>" "<runtime>/bin/kairo.js"`, four times instead of `kairo`. That command is 131 bytes in the measured home; its length depends on the node path and the home, so the growth is `4 x (command length - 5)` bytes (812 bytes in the test home). The per-prompt router additions are unchanged: no `router-*` entry of the component budget differs between the L2 base and this branch.
+What changed. The agent list shrinks because the migration removes the 19 Kairo-marked legacy kit agents (the blanket kit, `kairo-architect`, `kairo-test-runner`); the six baseline agents stay, the contained Claude transport `kairo-claude` joins (L2 U4). The descriptions of the surviving agents are byte-identical except `kairo-technical-lead` and `kairo-test-repro-runner`, which L2 U3 rewrote (the same names at the L2 base held different text). The managed kit block names the resolved, quoted Kairo command once; the rules list only its arguments. The AFTER row is the measured isolated-test output; its byte count depends on the scratch and Node paths. Normalizing the managed block home to `/home/budget` and substituting the component fixture’s quoted command gives 1565 bytes (~392 tokens), which the occupancy test enforces. The per-prompt router additions are unchanged: no `router-*` entry of the component budget differs between the L2 base and this branch.
 
-Claude Code's own count, `claude -p` with the `/context` slash command (Claude Code 2.1.341, no model call, `HOME` and the project in scratch): custom agents 1.4k to 466 tokens, memory files (`CLAUDE.md`) 446 to 618 tokens, total 15.0k to 14.3k of 400k. The isolated homes contain only Kairo-owned files, so this is Kairo's part of a session, not the full occupancy of a real session (other plugins, MCP servers, skills, the owner's instructions).
+Historical count (before deduplicating the managed command; not remeasured): `claude -p` with the `/context` slash command (Claude Code 2.1.341, no model call, `HOME` and the project in scratch): custom agents 1.4k to 466 tokens, memory files (`CLAUDE.md`) 446 to 618 tokens, total 15.0k to 14.3k of 400k. The isolated homes contain only Kairo-owned files, so this is Kairo's part of a session, not the full occupancy of a real session (other plugins, MCP servers, skills, the owner's instructions).
 
-Behaviour after `/clear`. One headless session ran `/context`, `/clear` and `/context` again (stream-json input; the output carries a `conversation_reset` event with `trigger: clear` and a new session id). Every startup category is identical before and after `/clear` in both homes (custom agents, memory files, skills, system prompt and tools); the second report adds only a `Messages` row of 132 tokens, the transcript of the two local commands. So `/clear` reloads the same Kairo-owned startup context: the migration shortens the agent list and lengthens `CLAUDE.md`, and the result is stable across `/clear`. The earlier whole-environment diagnosis (post-`/clear` HUD about 70%, Engram #15941) cannot be reproduced in an isolated home; it needs the supervised check below.
+Historical behaviour after `/clear` (same pre-fix run). One headless session ran `/context`, `/clear` and `/context` again (stream-json input; the output carries a `conversation_reset` event with `trigger: clear` and a new session id). Every startup category is identical before and after `/clear` in both homes (custom agents, memory files, skills, system prompt and tools); the second report adds only a `Messages` row of 132 tokens, the transcript of the two local commands. So `/clear` reloads the same Kairo-owned startup context: the migration shortens the agent list and lengthens `CLAUDE.md`, and the result is stable across `/clear`. The earlier whole-environment diagnosis (post-`/clear` HUD about 70%, Engram #15941) cannot be reproduced in an isolated home; it needs the supervised check below.
 
 Supervised check on the real environment (read-only for Kairo files, no model call; it reads the real `~/.claude`, so run it yourself, once per installation state):
 

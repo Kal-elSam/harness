@@ -32,10 +32,12 @@ import { SDD_MANAGED_AGENT_IDS } from '../integrations/sdd-destinations.js';
 import { sddBackupPathFor } from '../integrations/sdd-rollback.js';
 import { assertSafePathChain } from '../integrations/sdd-fs-guard.js';
 import { planClaudeKit, routedItem } from '../hosts/claude-kit.js';
+import { LEGACY_PLUGIN_ID, MANAGED_PLUGIN_ID } from '../hosts/claude-managed-router.js';
 import { runTeamRolesCli } from '../hosts/roles-cli.js';
 import { initProjectRoles } from './roles-init.js';
 import { userOwnedContent } from '../managed-section.js';
 import { aaKeyPaths } from '../observability/artificial-analysis-key.js';
+import { inspectManagedRuntime } from '../runtime/managed-state.js';
 import { HOST_ADAPTER, findOnPath } from './setup-detect.js';
 
 export const TIMESTAMP = '<timestamp>';
@@ -50,8 +52,10 @@ const ASSET_REASON = 'it is rewritten with identical bytes on every run';
 export async function routerInstalled({ homeDir, cwd, env }) {
   try {
     const installed = JSON.parse(await readFile(join(env.CLAUDE_CONFIG_DIR ?? join(env.HOME ?? homeDir, '.claude'), 'plugins/installed_plugins.json'), 'utf8'));
-    return Boolean(installed.plugins?.['kairo-router@kairo']?.some(entry =>
+    const hasPlugin = id => Boolean(installed.plugins?.[id]?.some(entry =>
       entry.scope === 'user' || (['project', 'local'].includes(entry.scope) && entry.projectPath === cwd)));
+    return hasPlugin(LEGACY_PLUGIN_ID)
+      || (hasPlugin(MANAGED_PLUGIN_ID) && inspectManagedRuntime({ homeDir }).state === 'valid');
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
     return false;
