@@ -441,6 +441,8 @@ export async function runRecordLaunchCli(options, deps = {}) {
     for (const key of ['agent', 'adapter', 'model']) {
       if (typeof options[key] !== 'string' || !options[key].trim()) throw new Error(`Missing --${key}. Use kairo team record-launch --agent NAME --adapter ID --model ID.`);
     }
+    // L26: an applied effort is recorded only by team exec, where it is bound to the launch; a caller can never declare one here (the CLI parser refuses it too).
+    if (options.effortApplied !== undefined && options.effortApplied !== false) throw new Error('--effort-applied only accepts false on record-launch: an applied effort is recorded by team exec, where it is bound to the launch.');
     const projectRoot = await (deps.resolveRoot ?? resolveProjectRoot)(options.cwd);
     const role = agentNameToRole(loadProjectRoleCatalog({ projectRoot })).byAgent.get(options.agent);
     if (!role) throw new Error(`Unknown agent "${options.agent}" in the project role catalog.`);

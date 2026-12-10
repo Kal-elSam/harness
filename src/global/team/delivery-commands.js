@@ -6,9 +6,8 @@
 // (write-guard.js, delivery-authorization.js) denies every delivery operation it cannot prove authorized, and it reports a command it cannot
 // read (an interpreter whose code text names git and a delivery verb) as `opaque`, which is denied as well. What it cannot see (code that
 // builds the command at run time, a configured git alias, a program that pushes by itself) is a residual risk named in docs/cli-reference.md.
-import { shellTokens } from './shell-words.js';
+import { shellTokens, unshell } from './shell-words.js';
 
-const word = token => token.replace(/'([^']*)'|"((?:\\.|[^"\\])*)"/g, (_, single, double) => single ?? double);
 const base = token => token.split('/').pop();
 
 /** The delivery authorization store file name (delivery-authorization.js owns the store). The guard refuses any write that names it, for every role. */
@@ -49,9 +48,18 @@ const GH_API_VALUE_FLAGS = new Set(['-X', '--method', '-f', '--raw-field', '-F',
 // Commands that only print or read: the words after them are data, never a command (`echo git push`).
 const INERT = new Set(['echo', 'printf', 'cat', 'grep', 'egrep', 'fgrep', 'rg', 'ls', 'head', 'tail', 'wc', 'sort', 'uniq', 'cut', 'diff', 'stat', 'file', 'which', 'type', 'pwd', 'true', 'false', 'test', 'tee']);
 const INTERPRETERS = /^(?:python[0-9.]*|node|nodejs|deno|bun|ruby|perl|php|lua|osascript|tclsh|awk|gawk)$/;
-const looksLikeDelivery = command => /\b(?:git|gh)\b/.test(command) && /\b(?:push|send-pack|http-push|pr|release|api)\b/.test(command);
+// Text that names a git or gh word and a delivery verb, as written and with quotes and backslashes removed (`g\it`, `pu""sh`).
+const looksLikeDelivery = command => [command, command.replace(/['"\\]/g, '')]
+  .some(text => /\b(?:git|gh)\b/.test(text) && /\b(?:push|send-pack|http-push|pr|release|api)\b/.test(text));
+// Programs that run a command text they are given as an argument (a remote shell, a terminal multiplexer, a watcher): the text is not read as a command.
+const COMMAND_TEXT_RUNNERS = new Set(['ssh', 'rsh', 'slogin', 'mosh', 'su', 'runuser', 'doas', 'pkexec', 'tmux', 'screen', 'watch', 'script', 'at', 'parallel']);
+// Words after which the next word is a command again (a wrapper, a shell keyword): `env $X push`, `timeout 30 $X`, `do $X`.
+const COMMAND_PREFIXES = new Set(['env', 'sudo', 'command', 'exec', 'nohup', 'nice', 'ionice', 'time', 'timeout', 'xargs', 'builtin', 'stdbuf', 'setsid', 'unbuffer', 'caffeinate', 'rtk',
+  'if', 'then', 'else', 'elif', 'while', 'until', 'do', '!', '{']);
+const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
+const WRAPPER_ARGUMENT = /^(?:-.*|\d+(?:\.\d+)?[smhd]?)$/;
 
-function parseGit(args) {
+function parseGit(args, infos) {
   const out = { redirected: false };
   let n = 0;
   while (n < args.length && args[n].startsWith('-')) {
@@ -62,6 +70,7 @@ function parseGit(args) {
     if (option === '--') break;
   }
   const verb = args[n];
+  if (infos[n]?.dynamic) return { opaque: 'git verb built at run time' };
   const rest = args.slice(n + 1);
   if (verb === 'send-pack' || verb === 'http-push') return { ...out, operation: 'send-pack' };
   if (verb !== 'push') return null;
@@ -93,7 +102,7 @@ function parseGit(args) {
   return { ...out, operation: del ? 'push-delete' : force ? 'push-force' : 'push', remote: positionals[0] ?? null, refspecs, unsupported };
 }
 
-function parseGh(args) {
+function parseGh(args, infos) {
   const out = { redirected: false };
   let n = 0;
   while (n < args.length && args[n].startsWith('-')) {
@@ -103,6 +112,7 @@ function parseGh(args) {
     if (option === '--') break;
   }
   const noun = args[n], action = args[n + 1];
+  if (infos[n]?.dynamic || (['pr', 'release'].includes(noun) && infos[n + 1]?.dynamic)) return { opaque: 'gh command built at run time' };
   const rest = args.slice(n + 2);
   const flagValue = names => {
     for (let i = 0; i < rest.length; i++) {
@@ -161,14 +171,29 @@ export function classifyDelivery(command, depth = 0) {
   let cwdChanged = false;
   const found = [];
   for (const tokens of parts.filter(part => part.length)) {
-    const words = tokens.map(word);
+    const infos = tokens.map(unshell);
+    const words = infos.map(info => info.text);
     if (words.some(item => ['cd', 'pushd', 'popd'].includes(item))) cwdChanged = true;
+    // The command word is the first word that is no assignment, and the word after a wrapper or shell keyword. When the shell resolves it at run
+    // time (substitution, expansion, glob, brace expansion) the program that runs cannot be read from the text: the command is opaque.
+    let expectCommand = true, afterPrefix = false;
     for (let i = 0; i < words.length; i++) {
+      if (expectCommand && (ASSIGNMENT.test(words[i]) || (afterPrefix && WRAPPER_ARGUMENT.test(words[i])))) continue;
+      if (expectCommand) {
+        const info = infos[i];
+        if (info.dynamicBase || (info.glob && words[i] !== '{' && words[i] !== '}' && /[/{]/.test(words[i]))) {
+          result.opaque.push('command word built at run time (substitution, expansion, glob or brace expansion)');
+          break;
+        }
+        afterPrefix = COMMAND_PREFIXES.has(base(words[i]));
+        expectCommand = afterPrefix;
+      }
       const executable = base(words[i]);
       if (INERT.has(executable)) break;
       if (executable === 'git' || executable === 'gh') {
-        const parsed = executable === 'git' ? parseGit(words.slice(i + 1)) : parseGh(words.slice(i + 1));
-        if (parsed) found.push(parsed);
+        const parsed = executable === 'git' ? parseGit(words.slice(i + 1), infos.slice(i + 1)) : parseGh(words.slice(i + 1), infos.slice(i + 1));
+        if (parsed?.opaque) result.opaque.push(parsed.opaque);
+        else if (parsed) found.push(parsed);
         break;
       }
       if (['sh', 'bash', 'zsh', 'dash', 'ksh'].includes(executable)) {
@@ -178,6 +203,8 @@ export function classifyDelivery(command, depth = 0) {
           const nested = classifyDelivery(args[flagC + 1], depth + 1);
           found.push(...nested.operations);
           result.opaque.push(...nested.opaque);
+          // The outer shell expands the text before the inner shell reads it as code: a delivery can be spliced into it.
+          if (infos[i + 1 + flagC + 1].dynamic) result.opaque.push('shell command text built at run time');
         } else if (looksLikeDelivery(command)) result.opaque.push('shell script that names a delivery command');
         break;
       }
@@ -185,6 +212,11 @@ export function classifyDelivery(command, depth = 0) {
         const nested = classifyDelivery(words.slice(i + 1).join(' '), depth + 1);
         found.push(...nested.operations);
         result.opaque.push(...nested.opaque);
+        if (infos.slice(i + 1).some(info => info.dynamic)) result.opaque.push('eval of a text built at run time');
+        break;
+      }
+      if (COMMAND_TEXT_RUNNERS.has(executable) && looksLikeDelivery(tokens.join(' ')) || executable === 'env' && words.slice(i + 1).some(arg => /^(?:-[A-Za-z]*S|--split-string)/.test(arg)) && looksLikeDelivery(words.join(' '))) {
+        result.opaque.push(`${executable} runs a command text that names a delivery command`);
         break;
       }
       if (INTERPRETERS.test(executable) && looksLikeDelivery(command)) {

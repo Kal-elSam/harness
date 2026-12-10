@@ -107,11 +107,17 @@ test('L26: a native launch records the requested effort and that it was not appl
 
 test('L26: record-launch can never claim an applied effort, and a bad effort token is dropped', async t => {
   const w = await world(t);
-  await runRecordLaunchCli(launch({ requestedEffort: 'high', effortApplied: true }), w.deps);
+  // L31 (B4): the refusal is the function's own (exit 1, no row), not only the CLI parser's.
+  const saved = process.exitCode; process.exitCode = undefined;
+  try {
+    assert.equal(await runRecordLaunchCli(launch({ requestedEffort: 'high', effortApplied: true }), w.deps), null);
+    assert.equal(process.exitCode, 1);
+  } finally { process.exitCode = saved; }
   await runRecordLaunchCli(launch({ requestedEffort: 'Not A Token!', effortApplied: false, executionId: '33333333-3333-4333-8333-333333333333' }), w.deps);
+  assert.equal((await w.rows()).length, 1);
   for (const row of await w.rows()) assert.notEqual(row.effortApplied, true);
-  assert.equal((await w.rows())[1].requestedEffort, undefined);
-  assert.equal('effortApplied' in (await w.rows())[1], false);
+  assert.equal((await w.rows())[0].requestedEffort, undefined);
+  assert.equal('effortApplied' in (await w.rows())[0], false);
 });
 
 test('L26: a launch without the effort flags keeps its previous row shape', async t => {

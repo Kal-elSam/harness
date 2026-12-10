@@ -1564,6 +1564,48 @@ test('MA55 G4: the main session reaches the same decision for variants the text 
   expect(w.calls).toEqual([])
 })
 
+// L31 (R5, S3): the prefilter and the orchestrator text guard never decide alone. Any command the core could classify as delivery or opaque (a
+// backslash, a substitution or expansion, a glob or brace in a path, eval, a remote command text) reaches the core, which decides; the text guard
+// reads a backslash inside a word like the shell does.
+const FAIL_CLOSED_VARIANTS = ["ssh host 'git push origin x'", 'g\\it push origin x', '\\git push origin x', '$(echo git) push origin x', 'X="git push origin x"; eval "$X"',
+  'X=g; Y=it; $X$Y push origin x', '$X$Y $Z origin x', '${G}it $V origin x', '/usr/bin/g?t push origin x', '/usr/bin/g[i]t $V origin x', '{git,push,origin,x}', 'sh -c "$CMD"', 'tmux send-keys "git push" Enter']
+test('MA55 L31: the main session reaches the core for every variant the core could read as delivery or opaque', async ($, on) => {
+  const w = hookWorld(on, { guard: deny('Delivery cannot be established from this command (core).') })
+  for (const command of FAIL_CLOSED_VARIANTS) {
+    const result = await $.tool.call({ tool: 'Bash', command } as never)
+    expect(result.deny, command).toBeDefined()
+    if (!/orchestrator does not deliver/.test(String(result.deny))) expect(guardPayload(guardCalls(w).at(-1)!), command).toEqual({ host: 'claude-code', tool: 'Bash', command, delegated: false, scope: 'delivery' })
+  }
+  expect(w.calls).toEqual([])
+})
+
+test('MA55 L31: a delegated agent reaches the core for the same variants, with the type the host recorded', async ($, on) => {
+  const w = hookWorld(on, { guard: deny('Delivery cannot be established from this command (core).') })
+  hostAgents(on, { 'b-1': 'kairo-builder' })
+  for (const command of FAIL_CLOSED_VARIANTS) {
+    expect((await $.tool.call({ tool: 'Bash', command, agentId: 'b-1' } as never)).deny, command).toBe('Delivery cannot be established from this command (core).')
+    expect(guardPayload(guardCalls(w).at(-1)!), command).toEqual({ host: 'claude-code', tool: 'Bash', command, delegated: true, callerAgent: 'kairo-builder', scope: 'delivery' })
+  }
+  expect(w.calls).toEqual([])
+})
+
+test('MA55 L31: the orchestrator text guard reads a backslash inside a word, so a backslash spelling gets the orchestrator message even before the core answers', async ($, on) => {
+  const w = hookWorld(on, {})
+  for (const command of ['g\\it push origin x', '\\git push origin x', 'git pu\\sh origin x', 'gh pr cr\\eate --title T', 'env g\\it push origin x']) {
+    expect((await $.tool.call({ tool: 'Bash', command } as never)).deny, command).toBe(deliveryDeny)
+  }
+  expect(w.calls).toEqual([])
+})
+
+test('MA55 L31: ordinary commands still do not start the core guard', async ($, on) => {
+  const w = hookWorld(on, { guard: deny('never asked') })
+  hostAgents(on, { 'b-1': 'kairo-builder' })
+  for (const input of [{ tool: 'Bash', command: 'make build' }, { tool: 'Bash', command: 'git log --oneline -5', agentId: 'b-1' }, { tool: 'Bash', command: 'npm test -- --watch=false' }, { tool: 'Bash', command: 'ls -la src', agentId: 'b-1' }]) {
+    expect((await $.tool.call(input as never)).deny).toBeUndefined()
+  }
+  expect(guardCalls(w)).toHaveLength(0)
+})
+
 test('MA55: a call that cannot deliver does not start the core guard at all', async ($, on) => {
   const w = hookWorld(on, { guard: deny('never asked') })
   hostAgents(on, { 'b-1': 'kairo-builder' })

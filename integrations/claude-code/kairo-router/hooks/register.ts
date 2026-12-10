@@ -147,7 +147,8 @@ function bashMatchesGuard(command: string, guard: 'write' | 'delivery' | 'admiss
     else segments[segments.length - 1].push(token)
   }
   for (const segment of segments) {
-    const words = segment.map(word)
+    // A backslash inside a word is removed by the shell (`g\it` is `git`): the delivery guard reads the word the shell runs.
+    const words = segment.map(word).map(item => guard === 'delivery' ? item.replace(/\\(.)/g, '$1') : item)
     // Also recognizes executable paths and common wrappers such as env or sudo.
     for (let i = 0; i < words.length; i++) {
       const executable = words[i].split('/').pop()
@@ -1015,10 +1016,14 @@ async function runKairo($: EngineInterface, args: string[], init?: any): Promise
  * in the tool input or in the environment is read: they are caller text. An id the host does not list, lists twice, or cannot list is sent
  * without a type: the core then cannot establish its role and denies delivery.
  * The core process is asked only for a call that can deliver or touch the authorization store (a loose text prefilter, quotes removed so
- * `pu""sh` still reads) and for every call of a Deliverer-named agent, which the core guards completely. A core that cannot answer denies
+ * `pu""sh` still reads, plus every text it cannot read as a command: substitution, expansion, backslash, glob or brace in a path) and for every
+ * call of a Deliverer-named agent, which the core guards completely. A core that cannot answer denies
  * (a delivery call has no fail-open path). The prefilter only saves a process: the decision, and every denial, belongs to the core.
  */
 const deliverySuspect = /\b(?:git|gh)\b[\s\S]*\b(?:push|send-pack|http-push|api|pr|release)\b|\b(?:eval|base64|xargs)\b|delivery-?auth/
+// A text no regex can read as a command: a substitution or expansion, a backslash, a glob or brace in a path word. The core classifier decides these (opaque
+// delivery when the command word is built at run time), so the prefilter only has to let them through.
+const deliveryUnreadable = /[`$\\]|\/\S*[*?[{]|\{[^\s{}]*[,.][^\s{}]*\}/
 /** The type the host spawned the agent loop `agentId` as, from its own agent list; nothing when the host lists it zero times, twice, or fails. */
 async function hostAgentType($: EngineInterface, agentId: string): Promise<string | undefined> {
   try {
@@ -1034,7 +1039,7 @@ async function deliveryGate($: EngineInterface, e: { command?: string, agentId?:
   const flat = (command ?? '').replace(/['"\\]/g, '')
   const names = paths.some(path => /delivery-?auth/.test(path))
   const deliverer = delegated && /deliverer/i.test(agent ?? '')
-  if (!deliverer && !names && !(command !== undefined && deliverySuspect.test(flat))) return undefined
+  if (!deliverer && !names && !(command !== undefined && (deliverySuspect.test(flat) || deliveryUnreadable.test(command)))) return undefined
   const payload = { host: 'claude-code', tool: e.tool ?? 'Bash', ...(command !== undefined ? { command } : {}), ...(paths.length ? { paths } : {}), delegated,
     ...(agent ? { callerAgent: agent } : {}), ...(deliverer ? {} : { scope: 'delivery' }) }
   const place = nonEmpty(e.cwd) ?? where

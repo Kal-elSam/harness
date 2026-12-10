@@ -136,7 +136,9 @@ export async function verifyDeliveryAuthorization({ classified, homeDir, cwd }, 
     if (result.error) return decision(false, `Delivery is not authorized: ${result.error}.`);
     bound.push({ op: op.operation, ...result });
   }
-  if (!bound.length) return decision(true, 'No delivery operation');
+  // Fail closed: this function authorizes delivery operations. A command with none to bind (nothing established) is never authorized here; a caller that
+  // found no delivery answers 'No delivery operation' itself (write-guard.js) without reaching this point.
+  if (!bound.length) return decision(false, 'Delivery is not authorized: the command names no delivery operation that a record can bind.');
   const failures = [];
   for (const record of store.records) {
     const reasons = [];

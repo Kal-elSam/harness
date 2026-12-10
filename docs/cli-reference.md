@@ -522,7 +522,9 @@ caller, and a delegated call with no usable agent type has no role, so it can ne
 does not touch the authorization store is allowed (the host decides everything else); anything
 else is decided as below. The router plugin asks the core for a Bash call that can deliver
 (`git`/`gh` with `push`, `api`, `pr`, `release`, `send-pack`, `eval`, `xargs`, `base64`), for a
-write tool whose path names the authorization store, and for every call of a Deliverer-named
+Bash call whose text no regex can read as a command (a `$` expansion or substitution, a backtick,
+a backslash, a glob or brace in a path word: the core classifier decides, never the prefilter),
+for a write tool whose path names the authorization store, and for every call of a Deliverer-named
 agent (complete guard, no scope). A core that cannot answer denies: a delivery call has no
 fail-open path. `--cwd PATH` selects the working directory of the call (default: the process
 directory).
@@ -574,10 +576,23 @@ contract, outside the repository, mode 0600.
   main session, which never delivers). The Deliverer launches only through its role agent
   (`kairo-deliverer`), whose model and effort come from Kairo routing (Claude or Codex only).
 
+Fail closed (R5). A command whose delivery status cannot be established is opaque delivery: denied
+for every role, never authorized by a record. Opaque are a command word the shell resolves at run
+time (a `$VAR` or `${..}` or `$(..)` or backtick in the program name, a glob or brace expansion in a
+path word, for example `$(echo git) push`, `$X push`, `/usr/bin/g?t push`), a git verb or gh noun
+built at run time (`git $V origin x`), `eval` and `sh -c` of a text built by the outer shell
+(`eval "$X"`, `sh -c "$CMD"`, `bash -c "cd $DIR && npm test"`: use single quotes or write the text
+literally), and a remote or command-text runner (`ssh`, `su -c`, `tmux`, `screen`, `watch`, `script`,
+`at`, `parallel`, `env -S`) whose text names git or gh with a delivery verb. A backslash inside a
+word is removed like the shell does, so `g\it push` and `\git push` are the plain push. Ordinary
+commands (`git status`, `git log`, `gh pr view`, `npm test`, `make build`, a `$HOME/bin/tool` path)
+are not opaque. The router plugin text guard reads backslashes the same way.
+
 Residual risk (the guard is a pre-check on a tool call, not a sandbox, R5): the recognizer reads
 the command text, so a program that builds or runs a push itself (code assembled at run time, a
 git alias, a hook, a script that calls git) is not seen unless its command text names git or gh
-and a delivery verb (an interpreter command that does is denied as unreadable). A role with the
+and a delivery verb (an interpreter command that does is denied as unreadable); `make publish`,
+`npm run release` and a git alias are not seen. A role with the
 `scoped-write` permission and ambient git credentials can therefore still push through such a
 path; the same holds for a process of the same user that writes the record file directly, and for
 the Claude Code tool paths no hook sees (an MCP server that pushes, a tool that does not pass
