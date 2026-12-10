@@ -2775,7 +2775,9 @@ carries `launchTransport: "kairo-claude"`: the core adds that optional field onl
 the Claude Code host, a responsibility whose permission allows a transport launch and an
 installed `kairo-claude` (user or project agents), and the router still asks `check-agent`
 about the transport; a route-named agent, a missing `roleAgentName` or a denied transport
-keep the denial above. A delivering role (Deliverer) never gets the field until the
+keep the denial above. The route carries the optional field `launchTransportRefusal` (the refusal reason) only when
+the host is Claude Code, the provider is Claude, the responsibility is excluded from transport launch and `kairo-claude` is installed; it never appears together with `launchTransport`.
+A delivering role (Deliverer) never gets `launchTransport` until the
 delivery authorization of L2 T6 (MA55) is bound to the launch. Routing a Deliverer role does
 not authorize push or publish; existing delivery permissions still apply.
 
@@ -3626,8 +3628,10 @@ The kit registers only the baseline and the responsibilities a project has activ
 install an agent for every role in the catalog, so no agent description is loaded for a role you do not use. The other
 role agents (for example `kairo-quality-lead`, `kairo-documenter`) are written by `kairo team roles sync` for the active
 responsibilities of the approved team; the kit does not write a custom responsibility of your own. Setup (preview, `--yes`, and the
-change preview) shows one line per such role, `<role> has no kit agent and is not installed; run: kairo team roles sync --yes`
-(`kairo team roles sync` alone only previews). Nothing is added to the output when the project has no such role. `kairo-architect` and `kairo-test-runner` are legacy names of
+change preview) shows one line per such role, `<role> has no kit agent and is not installed; run: kairo team roles sync --yes --cwd <project root> --host claude-code`
+(`kairo team roles sync` alone only previews; the command names the project setup ran in and the Claude Code host, and fixes no model).
+`kairo setup --json` carries the same items as `routed` (`step`, `role`, `command`, `text`; also under `changes.routed` in a preview).
+Nothing is added to the output when the project has no such role. `kairo-architect` and `kairo-test-runner` are legacy names of
 `kairo-technical-lead` and `kairo-test-repro-runner`: they still resolve to those responsibilities where an earlier kit installed them, and the
 kit no longer ships them. Wrappers are transports, never roles. `kairo sync` does not install kit agents: rerun `kairo setup` to receive newly added ones
 between `<!-- kairo:claude-md:start -->` and `<!-- kairo:claude-md:end -->`. Only files

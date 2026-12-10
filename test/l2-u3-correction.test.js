@@ -209,3 +209,72 @@ test('P2-b: the setup change preview lists each routed role with the command; wi
   assert.deepEqual(Object.keys(bare).sort(), ['counts', 'entries', 'homeDir', 'projectRoot', 'unavailable', 'unknown']);
   assert.deepEqual(Object.keys(changeSummary(bare)).sort(), ['counts', 'entries', 'unavailable', 'unknown']);
 });
+
+// ---------- P2-b (third correction, L16): JSON parity, project and host in the suggested command, no model fixed by registration ----------
+
+const jsonReport = stdout => JSON.parse(stdout.trim().split('\n').at(-1));
+const runKairo = (args, { home, cwd = packageRoot }) => spawnSync(process.execPath, [kairoBin, ...args], { cwd, encoding: 'utf8', env: setupEnv(home) });
+
+test('P2-b third (a): setup --yes --json carries the same routed-role guidance the text output prints, with no model', async t => {
+  const p = await customProject(t);
+  const json = runKairo(['setup', '--yes', '--json', '--cwd', p.root], p);
+  assert.equal(json.status, 0, json.stderr);
+  const report = jsonReport(json.stdout);
+  assert.equal(report.mode, 'run');
+  assert.equal(report.routed?.length, 2, JSON.stringify(report));
+  const text = runKairo(['setup', '--yes', '--cwd', p.root], p);
+  const printed = routeLines(text.stdout);
+  assert.deepEqual(report.routed.map(item => `${item.step}: ${item.text}`).sort(), printed.sort(), 'the JSON guidance is the printed guidance');
+  assert.deepEqual(report.routed.map(item => item.role).sort(), ['Data Wrangler', 'Lab Analyst']);
+  for (const item of report.routed) assert.equal(Object.keys(item).some(key => /model/i.test(key)), false, 'registration fixes no execution model');
+  assert.equal(jsonReport(runKairo(['setup', '--yes', '--json', '--cwd', (await project(t, ['Explorer'])).root], p).stdout).routed, undefined, 'no routed role, no routed key');
+});
+
+test('P2-b third (a): the preview JSON report exposes the routed roles at the same key', async t => {
+  const p = await customProject(t);
+  const ran = runKairo(['setup', '--json', '--cwd', p.root], p);
+  const report = jsonReport(ran.stdout);
+  assert.equal(report.routed?.length, 2, ran.stdout);
+  assert.deepEqual(report.routed, report.changes.routed);
+});
+
+test('P2-b third (b): the suggested command names the project root and the Claude Code host and runs against them', async t => {
+  const p = await customProject(t);
+  const other = await scratch(t, 'l2-u3c-elsewhere-');
+  const ran = runKairo(['setup', '--yes', '--cwd', p.root], p);
+  const line = routeLines(ran.stdout).find(entry => entry.includes('Data Wrangler'));
+  const command = line.slice(line.indexOf('run: ') + 5).split(' ');
+  assert.deepEqual(command.slice(0, 5), ['kairo', 'team', 'roles', 'sync', '--yes'], line);
+  assert.equal(command[command.indexOf('--cwd') + 1], p.root, line);
+  assert.equal(command[command.indexOf('--host') + 1], 'claude-code', line);
+  // The instruction runs from another directory and resolves the named project and host, not the working directory.
+  const sync = runKairo([...command.slice(1), '--json'], { home: p.home, cwd: other });
+  assert.equal(sync.status, 0, sync.stderr);
+  const result = JSON.parse(sync.stdout);
+  assert.equal(result.projectRoot, p.root);
+  assert.deepEqual(result.hosts.map(host => host.host), ['claude-code']);
+  assert.equal(result.hosts[0].roles.find(role => role.role === 'Data Wrangler')?.action, 'no-route', 'with no routed seat there is no model to render, so nothing is written');
+  assert.equal((await readdir(other)).length, 0, 'nothing is written in the working directory');
+});
+
+test('P2-b third (b): roles sync honors --cwd and --host, and writes the routed role file under the named project', async t => {
+  const { runTeamRolesCli } = await import('../src/global/hosts/roles-cli.js');
+  const p = await customProject(t);
+  const logs = [];
+  const readRoute = async ({ role }) => ({ decision: 'ROUTED', provider: 'claude', model: { modelId: 'claude-sonnet-5-5', adapterId: 'claude' }, role });
+  const result = await runTeamRolesCli({ rolesAction: 'sync', cwd: p.root, roleHost: 'claude-code', yes: true, json: true },
+    { homeDir: p.home, env: { PATH: '' }, readRoute, log: line => logs.push(line) });
+  assert.equal(result.projectRoot, p.root);
+  assert.deepEqual(result.hosts.map(host => host.host), ['claude-code']);
+  assert.ok((await readdir(join(p.root, '.claude', 'agents'))).includes('kairo-data-wrangler.md'));
+});
+
+test('P2-b third: previous behavior holds (roles sync without --cwd and --host resolves the working directory; setup text keeps its guidance prefix)', async t => {
+  const p = await customProject(t);
+  const sync = runKairo(['team', 'roles', 'sync', '--json'], { home: p.home, cwd: p.root });
+  assert.equal(sync.status, 0, sync.stderr);
+  assert.equal(JSON.parse(sync.stdout).projectRoot, p.root);
+  const lines = summarizeClaudeKit(await planClaudeKit({ homeDir: p.home, env: NO_WRAPPERS, projectRoot: p.root }));
+  assert.equal(lines.filter(line => line.includes(ROUTE_COMMAND)).length, 2);
+  assert.equal(lines.length, 4);
+});

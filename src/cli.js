@@ -88,6 +88,7 @@ async function runClaudeKitStep(options, { strict = false } = {}) {
     try { projectRoot = await resolveProjectRoot(options.cwd); } catch { /* Global setup is valid outside Git. */ }
     const result = await applyClaudeKit({ homeDir, projectRoot, yes: options.dryRun !== true });
     if (!options.json) for (const line of summarizeClaudeKit(result)) console.log(line);
+    return result;
   } catch (error) {
     if (strict) throw error;
     if (!options.json) console.log(`Claude Code kit skipped: ${error.message}`);

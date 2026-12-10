@@ -313,7 +313,8 @@ export async function planClaudeKit({ homeDir, env = process.env, activeRoles, p
   const kitRoles = new Set(KIT_AGENTS.map(agent => agent.role));
   const routed = (projectRoot ? activeRoles : []).filter(role => !kitRoles.has(role) && !BASELINE_RESPONSIBILITIES.includes(role))
     .map(role => ({ name: role, kind: "role", path: null, content: null, seen: null, action: "route",
-      reason: `active responsibility with no Claude kit agent: run ${ROUTE_COMMAND} to register its agent` }));
+      command: routeCommand({ projectRoot }),
+      reason: `active responsibility with no Claude kit agent: run ${routeCommand({ projectRoot })} to register its agent` }));
   for (const unbound of [...agents, ...wrappers, ...commands]) {
     const entry = { ...unbound, content: bindKitCommands(unbound.content, cliText) };
     const path = join(homeDir, entry.path);
@@ -409,6 +410,24 @@ export async function applyClaudeKit({ yes, now = Date.now, afterPlan, beforeMov
 /** The command that installs the agent of an active responsibility the kit has no agent for (it previews without --yes). */
 export const ROUTE_COMMAND = "kairo team roles sync --yes";
 
+const shellWord = value => (/^[\w@%+=:,./-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`);
+
+/**
+ * The route command for one project and host: `kairo team roles sync` resolves its project from --cwd and its host from --host
+ * (roles-cli.js), so the instruction names both. The kit's host is Claude Code. It names no model: the agent's model is picked
+ * by the route when the file is written and at launch.
+ */
+export function routeCommand({ projectRoot, host = claudeCode.id }) {
+  return `${ROUTE_COMMAND} --cwd ${shellWord(projectRoot)} --host ${host}`;
+}
+
+/** The routed responsibilities of a kit result as plain data, the one source of the printed lines, the change preview and the JSON reports. */
+export function routedItem(file) {
+  return { step: "Claude Code kit", role: file.name, command: file.command,
+    text: `${file.name} has no kit agent and is not installed; run: ${file.command}` };
+}
+export const routedItems = result => (result?.files ?? []).filter(file => file.action === "route").map(routedItem);
+
 /** One-line summaries for `kairo setup`. */
 export function summarizeClaudeKit(result) {
   const count = action => result.files.filter(file => file.action === action).length;
@@ -420,6 +439,6 @@ export function summarizeClaudeKit(result) {
     `Claude Code kit: ${result.files.filter(f => f.kind !== "command").filter(changed).length} agent file(s)${commandPart} ${verb}, ${count("unchanged")} unchanged, ${count("skip-foreign")} skipped (not Kairo-owned)${count("skip-changed") ? `, ${count("skip-changed")} skipped (changed during setup)` : ""}.`,
     `Claude Code kit: CLAUDE.md Kairo section ${result.claudeMd.action}.`,
     // One line per active responsibility the kit cannot install: its agent is rendered per project by roles sync.
-    ...result.files.filter(file => file.action === "route").map(file => `Claude Code kit: ${file.name} has no kit agent and is not installed; run: ${ROUTE_COMMAND}`)
+    ...routedItems(result).map(item => `${item.step}: ${item.text}`)
   ];
 }

@@ -31,7 +31,7 @@ import { planSddConfigure } from '../integrations/sdd-plan.js';
 import { SDD_MANAGED_AGENT_IDS } from '../integrations/sdd-destinations.js';
 import { sddBackupPathFor } from '../integrations/sdd-rollback.js';
 import { assertSafePathChain } from '../integrations/sdd-fs-guard.js';
-import { ROUTE_COMMAND, planClaudeKit } from '../hosts/claude-kit.js';
+import { planClaudeKit, routedItem } from '../hosts/claude-kit.js';
 import { runTeamRolesCli } from '../hosts/roles-cli.js';
 import { initProjectRoles } from './roles-init.js';
 import { userOwnedContent } from '../managed-section.js';
@@ -235,7 +235,7 @@ export async function buildSetupChangePreview({
       for (const file of kit.files) {
         const path = file.path;
         // A routed responsibility writes no kit file (kairo team roles sync installs it): it is listed as guidance, never as a change.
-        if (file.action === 'route') { routed.push({ step: KIT_STEP, role: file.name, text: `${file.name} has no kit agent and is not installed; run: ${ROUTE_COMMAND}` }); continue; }
+        if (file.action === 'route') { routed.push(routedItem(file)); continue; }
         if (file.action === 'create') put({ path, step: KIT_STEP, action: 'create', boundary });
         else if (file.action === 'unchanged') put({ path, step: KIT_STEP, action: 'keep', note: 'already current' });
         else if (file.action === 'update') {

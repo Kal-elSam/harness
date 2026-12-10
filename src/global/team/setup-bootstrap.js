@@ -11,6 +11,7 @@ import { runTeamProvidersCli } from './providers-cli.js';
 import { runTeamRolesInitCli } from './roles-init.js';
 import { runTeamRolesCli } from '../hosts/roles-cli.js';
 import { listHosts } from '../hosts/registry.js';
+import { routedItems } from '../hosts/claude-kit.js';
 import { AaKeyError, describeKeyStatus, formatSetupKeyLine, readKeyFromInput } from '../observability/artificial-analysis-key.js';
 import { createReadlinePrompt } from '../apply-confirmation.js';
 import { InstallFailedError, collectInstallFailures, describeInstallEffects, findHarnessLinkConflicts, installGlobalHarness, installRecoveryLines } from '../global-installer.js';
@@ -370,7 +371,9 @@ export async function runSetupBootstrap(options, {
       if (failures.length > 0) throw new InstallFailedError(failures, outcome);
       if (!track || decision.claudeEligible) {
         try {
-          await setupClaudeKit(runOptions);
+          // The kit result carries the routed responsibilities: the JSON report lists them as the text output prints them.
+          const routed = routedItems(await setupClaudeKit(runOptions));
+          if (routed.length) report.routed = routed;
         } catch (error) {
           failedStep('Claude Code kit', 'failed part way; files it had already written stay in place');
           throw error;
@@ -499,6 +502,7 @@ export async function runSetupBootstrap(options, {
           decision: decide(options), approved, keyPending: false, filterHosts: false
         });
         report.changes = changeSummary(changes);
+        if (report.changes.routed) report.routed = report.changes.routed;
         for (const line of formatChangePreview(changes, { full: options.verbose === true })) say(line);
       } catch (error) {
         say(`Files and directories: the preview could not be built (${error.message}).`);
