@@ -4299,7 +4299,9 @@ PATH or a working tree. It is validated in isolated temporary homes only.
 
 ```bash
 kairo runtime status [--json]
+kairo runtime detect [--json]
 kairo runtime install --archive PATH --receipt PATH [--project PATH] [--yes] [--json]
+kairo runtime migrate --archive PATH --receipt PATH [--project PATH] [--yes] [--json]
 kairo runtime rollback [--yes] [--json]
 ```
 
@@ -4324,6 +4326,36 @@ These commands are thin wrappers over `src/global/runtime/managed-runtime.js`
   back (exit 1, `rolledBack: true`). A repeated install answers
   `action: unchanged`. A tampered archive, a receipt mismatch or a corrupt or
   incompatible current state is refused with exit 1.
+- `runtime detect` is read-only: the facts of a legacy install (JSON schema
+  `kairo.legacy-detect/v1`): the global `kairo` found on PATH (and its resolved
+  target and npm prefix), the legacy `kairo-router@kairo` plugin with its
+  installed version against the loaded CLI version (`mismatch`), the user-scope
+  kit agents of the old blanket kit under `~/.claude/agents` split into `remove`
+  (Kairo marker, legacy alias `kairo-architect` or `kairo-test-runner`, or a role
+  agent the project does not use), `keep` (Kairo marker, baseline or active
+  responsibility) and `foreign` (a same-named file without the Kairo marker,
+  never touched), and the managed state. `legacyUnmigrated` is true while no
+  managed runtime is installed; `legacyInstall` also requires a legacy trace. It
+  writes nothing and runs nothing; exit 1 when the managed state is `corrupt` or
+  `incompatible`.
+- `runtime migrate` moves a legacy install to the managed runtime. Without
+  `--yes` it verifies the archive and lists every change (`add`, `rewrite`,
+  `remove`, plus the `claude` plugin steps and the files kept because they are
+  not Kairo-marked); nothing is written and no command runs. With `--yes` it
+  runs `installManagedRuntime` with the legacy removals in the same journaled
+  transaction: the managed state, the Codex hook, the owned wrappers and the
+  plugin registration as `install`, and the removal of only the Kairo-marked
+  legacy kit agents (the journal keeps each pre-image, so `runtime rollback`
+  restores them byte for byte). The transaction commits only after a validation
+  (the home resolves to the managed runtime and every legacy file is gone); a
+  failure at any step rolls everything back. Files and sections Kairo does not
+  own (user agents, same-named agents without the marker, Gentle AI sections,
+  other settings) are never touched. After a committed migration the home has a
+  managed state, so `resolveKairoCli` never returns the legacy PATH fallback for
+  it, even if `runtime.json` is lost later (it fails closed instead); a home that
+  was not migrated keeps the fallback. A repeat answers `action: unchanged`. The
+  baseline kit is then registered under its canonical names, bound to the
+  managed runtime, with `kairo setup --yes`.
 - `runtime rollback` undoes the last committed transaction with
   `rollbackManagedRuntime`. Without `--yes` it prints the current state and
   changes nothing. With `--yes` it answers `rolled-back` (with the restored

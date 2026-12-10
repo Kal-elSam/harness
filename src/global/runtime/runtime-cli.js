@@ -6,25 +6,31 @@
 //   install   installManagedRuntime from a packed archive and its detached receipt, for one project. Without --yes it only verifies
 //             the distribution against its receipt and prints what would be installed; nothing is written and nothing runs.
 //   rollback  rollbackManagedRuntime of the last committed transaction. Without --yes it prints the current state; nothing changes.
+//   detect    read-only facts of a legacy install (L2 U7): the global CLI on PATH, the legacy router plugin against the loaded version, the
+//             Kairo-marked legacy kit agents and the managed state. Writes nothing and runs nothing.
+//   migrate   (L2 U7) installManagedRuntime plus the removal of the Kairo-marked legacy kit agents in ONE journaled transaction, so `rollback`
+//             restores every change. Without --yes it verifies the distribution and prints every add, rewrite and removal; nothing is written.
 // install and rollback recover interrupted (pending) transactions first, as the API does, and run the claude CLI (plugin
 // registration) through createClaudeCliRunner unless a runner is injected (tests only).
+import { readFileSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import { resolveHomeDir } from "../paths.js";
 import {
   classifyInstallation, inspectManagedRuntime, installManagedRuntime, ManagedRollbackRefusedError, ManagedRuntimeError,
-  rollbackManagedRuntime, verifyManagedDistribution
+  previewManagedInstall, rollbackManagedRuntime, verifyManagedDistribution
 } from "./managed-runtime.js";
+import { detectLegacyInstall, ownsLegacyAgent } from "./legacy-migration.js";
 
-export const RUNTIME_ACTIONS = Object.freeze(["status", "install", "rollback"]);
-export const RUNTIME_USAGE = "Use kairo runtime status [--json] | install --archive PATH --receipt PATH [--project PATH] [--yes] [--json] | rollback [--yes] [--json].";
+export const RUNTIME_ACTIONS = Object.freeze(["status", "detect", "install", "migrate", "rollback"]);
+export const RUNTIME_USAGE = "Use kairo runtime status [--json] | detect [--json] | install --archive PATH --receipt PATH [--project PATH] [--yes] [--json] | migrate --archive PATH --receipt PATH [--project PATH] [--yes] [--json] | rollback [--yes] [--json].";
 
 /** Strictly scoped flags for `kairo runtime`: none leak into the shared parser of other commands. */
 export function parseRuntimeArgs(args, options) {
   const action = args.shift();
   if (!RUNTIME_ACTIONS.includes(action)) throw new Error(RUNTIME_USAGE);
   options.runtimeAction = action;
-  const fields = action === "install" ? { "--archive": "runtimeArchive", "--receipt": "runtimeReceipt", "--project": "runtimeProject" } : {};
-  const switches = action === "status" ? ["--json"] : ["--json", "--yes"];
+  const fields = action === "install" || action === "migrate" ? { "--archive": "runtimeArchive", "--receipt": "runtimeReceipt", "--project": "runtimeProject" } : {};
+  const switches = action === "status" || action === "detect" ? ["--json"] : ["--json", "--yes"];
   for (let index = 0; index < args.length; index += 1) {
     const token = args[index];
     if (token === "--help" || token === "-h") { options.help = true; continue; }
@@ -54,6 +60,28 @@ function statusView(homeDir) {
       sourceCommit: runtime.sourceCommit, archiveSha256: runtime.archiveSha256, runtimeRoot: runtime.runtimeRoot, cliPath: runtime.cliPath,
       nodePath: runtime.nodePath, projectDir: runtime.claude?.projectDir ?? null } } : {})
   };
+}
+
+const packageVersionOf = () => { try { return JSON.parse(readFileSync(new URL("../../../package.json", import.meta.url), "utf8")).version ?? null; } catch { return null; } };
+
+/** The detect facts plus `legacyInstall`: an unmigrated home that shows at least one legacy trace. */
+function detectView(detected) {
+  const traces = Boolean(detected.cli.onPath || detected.plugin.installed || detected.agents.remove.length || detected.agents.keep.length || detected.agents.foreign.length
+    || detected.managed.installation === "legacy");
+  return { ...detected, legacyInstall: detected.legacyUnmigrated && traces };
+}
+
+function detectText(view) {
+  const agentLine = (label, list) => (list.length ? [`${label}: ${list.map((entry) => entry.name).join(", ")}`] : []);
+  return [
+    `Legacy install: ${view.legacyInstall ? "yes" : "no"}`,
+    `Global CLI: ${view.cli.onPath ? `${view.cli.onPath}${view.cli.resolved && view.cli.resolved !== view.cli.onPath ? ` -> ${view.cli.resolved}` : ""}` : "none on PATH"}`,
+    `Legacy plugin ${view.plugin.id}: ${view.plugin.installed ? `installed ${view.plugin.installedVersion ?? "unknown version"}, loaded CLI ${view.plugin.loadedVersion ?? "unknown"}${view.plugin.mismatch ? " (version mismatch)" : ""}` : "not installed"}`,
+    `Managed runtime: ${view.managed.state} (installation: ${view.managed.installation})`,
+    ...agentLine("Legacy kit agents to remove", view.agents.remove),
+    ...agentLine("Kit agents kept", view.agents.keep),
+    ...agentLine("Not Kairo-marked, kept as is", view.agents.foreign)
+  ].join("\n");
 }
 
 function statusText(view) {
@@ -122,6 +150,59 @@ export async function runRuntimeCli(options, deps = {}) {
         ...(error.rolledBack ? { rolledBack: true } : {}), ...(error.undoErrors ? { undoErrors: error.undoErrors } : {}) };
       if (options.json) out(JSON.stringify(value, null, 2));
       else err(`${error.message}${error.rolledBack ? " The install was rolled back." : ""}`);
+      return 1;
+    }
+  }
+
+  if (action === "detect") {
+    const view = detectView(await detectLegacyInstall({ homeDir, projectDir: absolute(options.runtimeProject ?? cwd, cwd), env: deps.env ?? process.env, packageVersion: deps.packageVersion ?? packageVersionOf() }));
+    print(view, detectText(view));
+    return view.managed.state === "valid" || view.managed.state === "absent" ? 0 : 1;
+  }
+
+  if (action === "migrate") {
+    if (!options.runtimeArchive || !options.runtimeReceipt) { err(`runtime migrate needs --archive and --receipt. ${RUNTIME_USAGE}`); return 1; }
+    const archivePath = absolute(options.runtimeArchive, cwd);
+    const receiptPath = absolute(options.runtimeReceipt, cwd);
+    const projectDir = absolute(options.runtimeProject ?? cwd, cwd);
+    const schema = "kairo.runtime-migrate/v1";
+    const detected = await detectLegacyInstall({ homeDir, projectDir, env: deps.env ?? process.env, packageVersion: deps.packageVersion ?? packageVersionOf() });
+    const report = { removed: detected.agents.remove.map(({ name, path }) => ({ name, path })), kept: detected.agents.keep.map(({ name }) => ({ name })),
+      preserved: detected.agents.foreign.map(({ name, path, reason }) => ({ name, path, reason })) };
+    const nextStep = "Next: run kairo setup --yes to register the baseline kit under its canonical names, bound to the managed runtime.";
+    if (options.yes !== true) {
+      try {
+        const { receipt, receiptSha256 } = await verifyManagedDistribution({ archivePath, receiptPath });
+        const plan = await previewManagedInstall({ homeDir, receipt, receiptSha256, projectDir });
+        const changes = [...plan.changes, ...detected.agents.remove.map(({ name, path, reason }) => ({ path, change: "remove", kind: "legacy-agent", name, reason }))];
+        const value = { schema, action: "preview", applied: false, archivePath, receiptPath, projectDir, changes, nativeSteps: plan.nativeSteps, ...report,
+          distribution: { packageName: receipt.packageName, packageVersion: receipt.packageVersion, pluginVersion: receipt.plugin?.version ?? null, sourceCommit: receipt.sourceCommit },
+          current: { state: detected.managed.state, installation: detected.managed.installation } };
+        print(value, [`Preview: migrate to ${receipt.packageName} ${receipt.packageVersion} (plugin ${receipt.plugin?.version ?? "unknown"}) for ${projectDir}.`,
+          ...changes.map((entry) => `  ${entry.change.padEnd(7)} ${entry.path}`),
+          ...plan.nativeSteps.map((step) => `  claude  ${step}`),
+          ...report.preserved.map((entry) => `  kept    ${entry.path} (${entry.reason})`),
+          "  Nothing was written. Run again with --yes to migrate in one journaled transaction (kairo runtime rollback --yes restores every change)."].join("\n"));
+        return 0;
+      } catch (error) { err(error.message); return 1; }
+    }
+    try {
+      const result = await installManagedRuntime({ homeDir, archivePath, receiptPath, projectDir, native: await nativeRunner(),
+        migration: { removals: detected.agents.remove, owned: ownsLegacyAgent } });
+      const migrated = result.action === "migrate";
+      const value = { schema, applied: migrated, ...result, ...report, ...(migrated ? {} : { removed: [] }) };
+      print(value, [migrated ? `Legacy install migrated: ${result.runtimeRoot}` : "Already migrated: nothing to change.",
+        ...(migrated ? value.removed.map((entry) => `  removed ${entry.path}`) : []),
+        ...value.preserved.map((entry) => `  kept    ${entry.path} (${entry.reason})`),
+        ...(result.recovered?.length ? [`  recovered ${result.recovered.length} interrupted transaction(s) first`] : []),
+        ...(result.journal ? [`  journal ${result.journal}`] : []),
+        ...(migrated ? [`  ${nextStep}`] : [])].join("\n"));
+      return 0;
+    } catch (error) {
+      const value = { schema, applied: false, error: error.message, ...(error instanceof ManagedRuntimeError ? { state: error.state } : {}),
+        ...(error.rolledBack ? { rolledBack: true } : {}), ...(error.undoErrors ? { undoErrors: error.undoErrors } : {}) };
+      if (options.json) out(JSON.stringify(value, null, 2));
+      else err(`${error.message}${error.rolledBack ? " The migration was rolled back." : ""}`);
       return 1;
     }
   }

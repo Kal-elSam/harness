@@ -166,13 +166,66 @@ function claudeState(state) {
   return state?.claude && typeof state.claude === "object" ? state.claude : null;
 }
 
+const runtimeIdentity = (paths, receipt) => { const id = `${receipt.packageVersion}-${receipt.archive.sha256.slice(0, 12)}`; return { id, runtimeRoot: join(paths.runtimesDir, id) }; };
+
+/**
+ * Plans every change of an install or update of `receipt` for `projectDir` without writing anything: the managed state, the Codex hook,
+ * the owned wrappers and the native plugin steps. One planner for the install (which applies it) and for the migration preview (which
+ * lists it), so the preview is exactly what the install does. The runtime need not be extracted: only its paths are used.
+ */
+async function planManagedChanges({ homeDir, paths, receipt, receiptSha256, projectDir, nodePath, previous }) {
+  const { id, runtimeRoot } = runtimeIdentity(paths, receipt);
+  const next = {
+    schema: MANAGED_STATE_SCHEMA, compatibility: receipt.compatibility, packageName: receipt.packageName, packageVersion: receipt.packageVersion,
+    pluginVersion: receipt.plugin.version, sourceCommit: receipt.sourceCommit, archiveSha256: receipt.archive.sha256, receiptSha256,
+    runtimeRoot, nodePath, cliPath: join(runtimeRoot, "bin", "kairo.js"),
+    claude: { projectDir, marketplaceSource: runtimeRoot }
+  };
+  const nextText = `${JSON.stringify(next, null, 2)}\n`;
+  const runtime = { ...next, command: [next.nodePath, next.cliPath] };
+
+  // Plan every change before the first write.
+  const { planCodexGuard } = await import("../hosts/codex-guard-hook.js");
+  const { planNativePluginSteps, planOwnedWrappers } = await import("../hosts/claude-managed-router.js");
+  const context = managedAdapterContext({ homeDir, runtime, timestamp: id });
+  const codexPlan = existsSync(join(homeDir, ".codex")) ? planCodexGuard(context) : null;
+  const wrapperPlans = planOwnedWrappers({ projectDir, runtime });
+  const previousClaude = previous ? claudeState(JSON.parse(readFileSync(paths.statePath, "utf8"))) : null;
+  const steps = planNativePluginSteps({ homeDir, projectDir, runtimeRoot, previous: previousClaude });
+  const settingsPath = join(projectDir, ".claude", "settings.local.json");
+  const stateBefore = await readOrNull(paths.statePath);
+  const changed = stateBefore !== nextText || codexPlan?.changed || wrapperPlans.some((plan) => plan.changed) || steps.length > 0;
+  return { id, runtimeRoot, nextText, context, codexPlan, wrapperPlans, steps, settingsPath, stateBefore, changed };
+}
+
+/**
+ * Every file change an install of `receipt` would make, as `{ path, change: add|rewrite }`, plus the native plugin steps; writes nothing.
+ * Refuses (throws ManagedRuntimeError) when the managed state is corrupt or incompatible, exactly like the install.
+ */
+export async function previewManagedInstall({ homeDir, receipt, receiptSha256, projectDir, nodePath = process.execPath }) {
+  const paths = managedPaths(homeDir);
+  const before = inspectManagedRuntime({ homeDir });
+  if (before.state === "corrupt" || before.state === "incompatible") throw new ManagedRuntimeError(before.state, before.reason);
+  const plan = await planManagedChanges({ homeDir, paths, receipt, receiptSha256, projectDir, nodePath, previous: before.state === "valid" ? before.runtime : null });
+  const kind = (path) => (existsSync(path) ? "rewrite" : "add");
+  const changes = [];
+  if (!existsSync(plan.runtimeRoot)) changes.push({ path: plan.runtimeRoot, change: "add", kind: "runtime" });
+  const receiptPath = join(paths.runtimesDir, `${plan.id}.receipt.json`);
+  if (await readOrNull(receiptPath) !== `${JSON.stringify(receipt, null, 2)}\n`) changes.push({ path: receiptPath, change: kind(receiptPath), kind: "receipt" });
+  if (plan.stateBefore !== plan.nextText) changes.push({ path: paths.statePath, change: kind(paths.statePath), kind: "state" });
+  if (plan.codexPlan?.changed) changes.push({ path: plan.codexPlan.path, change: kind(plan.codexPlan.path), kind: "codex-hook" });
+  for (const wrapper of plan.wrapperPlans.filter((entry) => entry.changed)) changes.push({ path: wrapper.path, change: "rewrite", kind: "wrapper" });
+  if (plan.steps.length) changes.push({ path: plan.settingsPath, change: kind(plan.settingsPath), kind: "claude-settings" });
+  return { runtimeRoot: plan.runtimeRoot, changes, nativeSteps: plan.steps.map((step) => step.argv.join(" ")), changed: plan.changed };
+}
+
 /**
  * Installs or updates the managed runtime from a packed archive and its detached receipt, for one project.
  * `native(argv, { cwd })` runs one claude CLI command (createClaudeCliRunner by default).
  * `faultInjection` is a test seam: { failAt: STEP } throws a step failure, { crashAt: STEP } stops without rollback
  * (an interrupted process) so recovery can be proven.
  */
-export async function installManagedRuntime({ homeDir, archivePath, receiptPath, projectDir, native, nodePath = process.execPath, faultInjection = {} }) {
+export async function installManagedRuntime({ homeDir, archivePath, receiptPath, projectDir, native, nodePath = process.execPath, faultInjection = {}, migration = null }) {
   if (!projectDir || !isAbsolute(projectDir)) throw new Error("installManagedRuntime needs an absolute projectDir.");
   if (typeof native !== "function") throw new Error("installManagedRuntime needs a native claude runner.");
   const paths = managedPaths(homeDir);
@@ -183,9 +236,18 @@ export async function installManagedRuntime({ homeDir, archivePath, receiptPath,
     if (before.state === "corrupt" || before.state === "incompatible") throw new ManagedRuntimeError(before.state, before.reason);
     const previous = before.state === "valid" ? before.runtime : null;
 
+    // Legacy migration (L2 U7): the removals ride in the same journaled transaction, so one rollback restores every one of them. They are
+    // re-read inside the lock and checked before anything is extracted, so a refusal leaves no half-installed runtime behind.
+    const removals = [];
+    for (const entry of migration?.removals ?? []) {
+      const current = await readOrNull(entry.path);
+      if (current === null) continue;
+      if (!(migration.owned?.(entry.name, current) ?? true)) throw new Error(`${entry.path} changed after planning; retry.`);
+      removals.push({ path: entry.path, name: entry.name, preImage: current });
+    }
+
     // Verified runtime directory: reuse an identical one, else extract to staging, verify, then move into place.
-    const id = `${receipt.packageVersion}-${receipt.archive.sha256.slice(0, 12)}`;
-    const runtimeRoot = join(paths.runtimesDir, id);
+    const { id, runtimeRoot } = runtimeIdentity(paths, receipt);
     let createdRuntime = null;
     if (existsSync(runtimeRoot)) await verifyRuntimeFiles(runtimeRoot, receipt);
     else {
@@ -203,38 +265,23 @@ export async function installManagedRuntime({ homeDir, archivePath, receiptPath,
     }
     await writeFile(join(paths.runtimesDir, `${id}.receipt.json`), `${JSON.stringify(receipt, null, 2)}\n`);
 
-    const next = {
-      schema: MANAGED_STATE_SCHEMA, compatibility: receipt.compatibility, packageName: receipt.packageName, packageVersion: receipt.packageVersion,
-      pluginVersion: receipt.plugin.version, sourceCommit: receipt.sourceCommit, archiveSha256: receipt.archive.sha256, receiptSha256,
-      runtimeRoot, nodePath, cliPath: join(runtimeRoot, "bin", "kairo.js"),
-      claude: { projectDir, marketplaceSource: runtimeRoot }
-    };
-    const nextText = `${JSON.stringify(next, null, 2)}\n`;
-    const runtime = { ...next, command: [next.nodePath, next.cliPath] };
-
-    // Plan every change before the first write.
-    const { planCodexGuard } = await import("../hosts/codex-guard-hook.js");
     const { applyCodexPacing } = await import("../hosts/codex-pacing-config.js");
-    const { applyOwnedWrappers, planNativePluginSteps, planOwnedWrappers } = await import("../hosts/claude-managed-router.js");
-    const context = managedAdapterContext({ homeDir, runtime, timestamp: id });
-    const codexPlan = existsSync(join(homeDir, ".codex")) ? planCodexGuard(context) : null;
-    const wrapperPlans = planOwnedWrappers({ projectDir, runtime });
-    const previousClaude = previous ? claudeState(JSON.parse(readFileSync(paths.statePath, "utf8"))) : null;
-    const steps = planNativePluginSteps({ homeDir, projectDir, runtimeRoot, previous: previousClaude });
-    const settingsPath = join(projectDir, ".claude", "settings.local.json");
-    const stateBefore = await readOrNull(paths.statePath);
-    const changed = stateBefore !== nextText || codexPlan?.changed || wrapperPlans.some((plan) => plan.changed) || steps.length > 0;
+    const { applyOwnedWrappers } = await import("../hosts/claude-managed-router.js");
+    const { nextText, context, codexPlan, wrapperPlans, steps, settingsPath, stateBefore, changed: planned } = await planManagedChanges({ homeDir, paths, receipt, receiptSha256, projectDir, nodePath, previous });
+    const changed = planned || removals.length > 0;
     if (!changed) return { action: "unchanged", runtimeRoot, previousRuntimeRoot: previous?.runtimeRoot ?? null, recovered, journal: null };
 
     const files = [{ path: paths.statePath, preImage: stateBefore }];
     if (codexPlan?.changed) files.push({ path: codexPlan.path, preImage: existsSync(codexPlan.path) ? codexPlan.current : null });
     for (const plan of wrapperPlans.filter((entry) => entry.changed)) files.push({ path: plan.path, preImage: plan.current });
     if (steps.length) files.push({ path: settingsPath, preImage: await readOrNull(settingsPath) });
+    for (const removal of removals) files.push({ path: removal.path, preImage: removal.preImage });
     await mkdir(paths.journalDir, { recursive: true });
     const journal = {
       path: join(paths.journalDir, `${new Date().toISOString().replace(/[:.]/g, "-")}-${randomBytes(4).toString("hex")}.json`),
-      schema: MANAGED_JOURNAL_SCHEMA, status: "pending", action: previous ? "update" : "install", projectDir,
-      previousRuntimeRoot: previous?.runtimeRoot ?? null, runtimeRoot, createdRuntime, stateAfterSha256: sha256(nextText), files, native: { done: [] }
+      schema: MANAGED_JOURNAL_SCHEMA, status: "pending", action: migration ? "migrate" : previous ? "update" : "install", projectDir,
+      previousRuntimeRoot: previous?.runtimeRoot ?? null, runtimeRoot, createdRuntime, stateAfterSha256: sha256(nextText), files, native: { done: [] },
+      ...(migration ? { migration: { removed: removals.map(({ path, name }) => ({ path, name })) } } : {})
     };
     await writeJournal(journal);
 
@@ -245,6 +292,7 @@ export async function installManagedRuntime({ homeDir, archivePath, receiptPath,
     };
     try {
       await step("state", async () => { await mkdir(paths.root, { recursive: true }); await writeAtomicText(paths.statePath, nextText); });
+      await step("legacy", async () => { for (const removal of removals) await rm(removal.path, { force: true }); });
       await step("codex", async () => { if (codexPlan?.changed) await applyCodexPacing(context, codexPlan); });
       await step("wrappers", () => applyOwnedWrappers(wrapperPlans));
       await step("native", async () => {
@@ -254,6 +302,14 @@ export async function installManagedRuntime({ homeDir, archivePath, receiptPath,
           await writeJournal(journal);
         }
       });
+      // A migration is committed only when the home now resolves to the managed runtime and every legacy file is gone (L5: no PATH fallback after it).
+      if (migration) {
+        await step("validate", async () => {
+          const inspected = inspectManagedRuntime({ homeDir });
+          if (inspected.state !== "valid" || inspected.runtime.runtimeRoot !== runtimeRoot) throw new Error("The migration did not leave a valid managed runtime.");
+          for (const removal of removals) if (existsSync(removal.path)) throw new Error(`The migration did not remove ${removal.path}.`);
+        });
+      }
     } catch (error) {
       if (error.crash) throw error;
       const undoErrors = await undoTransaction(journal, native, "rolled-back");

@@ -134,8 +134,9 @@ export function resolveKairoCli({ homeDir, allowAbsent = false } = {}) {
     const { nodePath, cliPath, runtimeRoot } = inspected.runtime;
     return { state: "valid", command: [nodePath, cliPath], nodePath, cliPath, runtimeRoot };
   }
-  // LEGACY FALLBACK (transitional, owner decision L5): U7 removes this branch after the migration is validated through the
-  // existing managed journal. It must stay limited to "no managed evidence"; lost, unavailable, corrupt and incompatible throw.
+  // LEGACY FALLBACK (transitional, owner decision L5): reachable only for a home with no managed evidence. U7 (`kairo runtime migrate`,
+  // legacy-migration.js) retires it per home: the migration commits a managed state and journal through installManagedRuntime, so the
+  // home has evidence from then on and a later loss throws 'lost' instead of falling back. Lost, unavailable, corrupt and incompatible throw.
   if (inspected.state === "absent" && allowAbsent) return { state: "legacy-unmigrated", command: ["kairo"] };
   throw new ManagedRuntimeError(inspected.cause ?? inspected.state, inspected.reason);
 }
