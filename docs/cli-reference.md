@@ -3238,7 +3238,13 @@ scratch-only containment), when a `claude` CLI is on PATH. Like every owned wrap
 CLI of the managed runtime (a lost or corrupt runtime refuses the install) and is re-pinned by a
 managed update. `kairo team roles sync` binds every wrapper it writes the same way, through the same
 resolution (`resolveKairoCli`): a managed home gets the bound node and CLI, a legacy home with no managed
-evidence keeps `kairo`, and a lost, unavailable or corrupt runtime refuses the sync with nothing written. It is a transport, not a role: it opens no delivery path, so `git push` and `gh pr`
+evidence keeps `kairo`, and a lost, unavailable or corrupt runtime refuses the sync with nothing written.
+The bound node and CLI paths sit inside the wrapper's single-quoted `sh -c` body. `roles sync`, the Claude kit and
+the managed update bind them through one helper: each path is one double-quoted word with backslash, double quote,
+dollar and backtick escaped, and an apostrophe is escaped for the outer string as `'\''`, so a path with a space or any of
+these characters reaches the shell as exactly one argument with its exact bytes. Only a control character (newline,
+carriage return, NUL) cannot be written: it is refused with "The bound runtime path cannot be written into the Claude kit
+safely: PATH" and no file is written. It is a transport, not a role: it opens no delivery path, so `git push` and `gh pr`
 delivery commands stay denied for it exactly as for the other wrappers.
 OpenCode also gets `kairo-opencode-go` and `kairo-opencode-zen` bridges for
 its distinct routing identities; Cursor requires `cursor-agent`, not an unrelated

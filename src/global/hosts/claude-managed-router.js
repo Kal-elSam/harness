@@ -9,22 +9,17 @@ import { mkdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { writeAtomicText } from "../runtime/write-atomic-json.js";
 import { LEGACY_MARKETPLACE, MANAGED_MARKETPLACE, ROUTER_PLUGIN } from "../runtime/managed-runtime.js";
-import { INSTALLED_WRAPPER_COMMANDS, renderWrapperAgent } from "./claude-code.js";
+import { INSTALLED_WRAPPER_COMMANDS, bindCliCommands, cliWords, renderWrapperAgent } from "./claude-code.js";
 import { markerText } from "./render.js";
 
 export const MANAGED_PLUGIN_ID = `${ROUTER_PLUGIN}@${MANAGED_MARKETPLACE}`;
 export const LEGACY_PLUGIN_ID = `${ROUTER_PLUGIN}@${LEGACY_MARKETPLACE}`;
 
-// The wrapper's sh -c body is single-quoted, so a bound path is written double-quoted and must not need escaping.
-const SAFE_PATH = /^[A-Za-z0-9_./@+:-]+$/;
-
 /** A wrapper agent whose Kairo commands run the bound runtime: `"NODE" "CLI" team ...` instead of `kairo team ...`. */
 export function renderBoundWrapper(provider, runtime) {
-  for (const path of [runtime.nodePath, runtime.cliPath]) {
-    if (!SAFE_PATH.test(path)) throw new Error(`The bound runtime path cannot be written into a wrapper safely: ${path}`);
-  }
   const { path, content } = renderWrapperAgent(provider);
-  return { path, content: content.replaceAll("kairo team ", `"${runtime.nodePath}" "${runtime.cliPath}" team `) };
+  // The same quoting as `roles sync` and the kit (claude-code.js): each bound path is one double-quoted word, a control character is refused.
+  return { path, content: bindCliCommands(content, cliWords([runtime.nodePath, runtime.cliPath])) };
 }
 
 /** Plans the owned wrappers of `projectDir`; agent files without the ownership marker are never touched. */

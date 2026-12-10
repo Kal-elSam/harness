@@ -291,7 +291,7 @@ export async function planClaudeKit({ homeDir, env = process.env, activeRoles, p
   const files = [];
   activeRoles ??= (projectRoot ? await readActiveRoles({ homeDir, projectRoot, catalog: loadProjectRoleCatalog({ projectRoot }) }) : undefined) ?? [];
   const cliText = kitCliText(homeDir);
-  const wrappers = (claudeCode.renderWrapperAgents?.({ env }) ?? []).map(entry => ({ name: entry.role, kind: "wrapper", ...entry }));
+  const wrappers = (claudeCode.renderWrapperAgents?.({ env, homeDir }) ?? []).map(entry => ({ name: entry.role, kind: "wrapper", ...entry }));
   const agents = kitAgentsFor({ activeRoles }).map(agent => ({ name: agent.name, kind: "agent", ...renderKitAgent(agent.name) }));
   const commands = [{ name: "kairo-continue", kind: "command", ...renderKitCommand() }];
   // An active responsibility with no kit agent (the user's own role) is not rendered here: `team roles sync` renders and registers it per project.

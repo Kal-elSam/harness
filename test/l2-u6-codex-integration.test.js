@@ -7,15 +7,18 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { PassThrough, Readable } from 'node:stream';
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
+import { promisify } from 'node:util';
 import { MANAGED_COMPATIBILITY, managedPaths } from '../src/global/runtime/managed-runtime.js';
 import { guardRole, guardToolCall, runCodexGuardHook } from '../src/global/hosts/codex-guard-hook.js';
 import { createKairoGuardSetup } from '../src/global/hosts/opencode-guard-plugin.js';
 import { renderWrapperAgent } from '../src/global/hosts/claude-code.js';
+import { applyClaudeKit, planClaudeKit } from '../src/global/hosts/claude-kit.js';
+import { planOwnedWrappers, renderBoundWrapper } from '../src/global/hosts/claude-managed-router.js';
 import { planRoleFiles, runTeamRolesCli } from '../src/global/hosts/index.js';
 import { checkToolCall } from '../src/global/team/write-guard.js';
 import { launchLedgerPath } from '../src/global/team/launch-ledger.js';
@@ -39,16 +42,16 @@ const fresh = async () => { const dir = join(scratch, `w${++count}`); await mkdi
 
 // A managed runtime bound by runtime.json (the shape the installer writes; see l2-u1-kairo-cli-resolution.test.js). The bound node is a symlink to
 // the running node under another name, so a test can tell the bound executable from the default one. `cli` is the source of the bound bin/kairo.js.
-async function bindRuntime(homeDir, cli = '// bound cli\n') {
+async function bindRuntime(homeDir, cli = '// bound cli\n', { runtimeName = '1.0.0-abc', nodeName = `bound-node-${count}`, nodeStub = false } = {}) {
   const paths = managedPaths(homeDir);
-  const runtimeRoot = join(paths.runtimesDir, '1.0.0-abc');
+  const runtimeRoot = join(paths.runtimesDir, runtimeName);
   await mkdir(join(runtimeRoot, 'bin'), { recursive: true });
   const identity = { schema: 'kairo.managed-identity/v1', compatibility: MANAGED_COMPATIBILITY, packageName: '@kal-elsam/kairo-runtime',
     packageVersion: '1.0.0', pluginName: 'kairo-router', pluginVersion: '0.9.1', sourceCommit: 'a'.repeat(40) };
   await writeFile(join(runtimeRoot, 'kairo-managed.json'), JSON.stringify(identity));
   await writeFile(join(runtimeRoot, 'bin/kairo.js'), cli);
-  const nodePath = join(dirname(homeDir), `bound-node-${count}`);
-  await symlink(process.execPath, nodePath);
+  const nodePath = join(dirname(homeDir), nodeName);
+  if (nodeStub) { await writeFile(nodePath, '#!/bin/sh\nprintf \'%s\\n\' "$@"\n'); await chmod(nodePath, 0o755); } else await symlink(process.execPath, nodePath);
   const state = { schema: 'kairo.managed-state/v1', compatibility: MANAGED_COMPATIBILITY, packageName: identity.packageName, packageVersion: '1.0.0',
     pluginVersion: '0.9.1', sourceCommit: identity.sourceCommit, archiveSha256: 'b'.repeat(64), receiptSha256: 'c'.repeat(64), runtimeRoot,
     nodePath, cliPath: join(runtimeRoot, 'bin/kairo.js') };
@@ -327,4 +330,84 @@ test('U6 A5: no default route selects opencode, opencode-go or opencode-zen', as
     assert.deepEqual(providers, ['claude', 'codex'], `${role}: only the default providers`);
     assert.deepEqual(cache.roles[role].excluded.map(entry => entry.adapterId).sort(), OPENCODE, `${role}: every OpenCode row is excluded as provider_not_in_team`);
   }
+});
+
+// ---- A6 (verifier): a bound runtime path reaches the shell as exactly one argument, whatever it holds -----------------------------------------------------
+// The wrapper's `sh -c` body is single-quoted. One shared helper (claude-code.js) writes each bound path as a double-quoted inner word and escapes an
+// apostrophe for the outer string, for `roles sync`, the Claude kit and the managed update alike. Only a control character cannot be represented.
+
+const execFileAsync = promisify(execFile);
+const SPECIAL = { space: 'sp ace', apostrophe: "O'Brien", 'double quote': 'dq"x', dollar: 'dl$x', backtick: 'bt`x', backslash: 'bs\\x' };
+const CONTROL = /cannot be written into the Claude kit safely/;
+
+// The three write paths of one bound runtime: the wrapper bytes `roles sync` writes, the kit plans, and the managed update renders.
+async function threeWrappers(w, bound) {
+  await sync(w);
+  const synced = await readFile(w.file, 'utf8');
+  const kit = (await planClaudeKit({ homeDir: w.homeDir, env: w.deps.env })).files.find(file => file.name === 'kairo-codex').content;
+  return { 'roles sync': synced, kit, 'managed update': renderBoundWrapper('codex', bound).content };
+}
+// Runs the generated shell block (the one `nohup sh -c '...'` runs) with a stub node that prints its argv; returns the lines it printed.
+async function runWrapper(content, dir) {
+  const block = /```sh\n([\s\S]*?)\n```/.exec(content)[1];
+  const taskFile = join(dir, 'task.txt');
+  await writeFile(taskFile, 'task\n');
+  const { stdout } = await execFileAsync('sh', ['-c', block], { env: { ...process.env, provider: 'codex', model: 'stub-model', task_file: taskFile, TMPDIR: dir }, timeout: 20000 });
+  return stdout.split('\n');
+}
+
+test('U6 A6a: for a space, an apostrophe, a double quote, a dollar, a backtick and a backslash in the bound node and CLI paths, roles sync, the kit and the managed update pass both exact paths as separate arguments', async () => {
+  await Promise.all(Object.entries(SPECIAL).map(async ([what, piece]) => {
+    const w = await syncWorld();
+    const bound = await bindRuntime(w.homeDir, undefined, { runtimeName: `1.0.0-${piece}`, nodeName: `node-${piece}`, nodeStub: true });
+    assert.ok(bound.cliPath.includes(piece) && bound.nodePath.includes(piece), what);
+    const wrappers = await threeWrappers(w, bound);
+    assert.equal(wrappers.kit, wrappers['roles sync'], `${what}: kit and roles sync write the same wrapper`);
+    assert.equal(wrappers['managed update'], wrappers['roles sync'], `${what}: and so does the managed update`);
+    for (const [path, content] of Object.entries(wrappers)) {
+      const lines = await runWrapper(content, await fresh());
+      // The stub node printed its argv, one per line: the CLI path as ONE argument with its exact bytes, then the command.
+      assert.deepEqual(lines.slice(0, 5), [bound.cliPath, 'team', 'exec', '--provider', 'codex'], `${what} via ${path}`);
+    }
+  }));
+});
+
+test('U6 A6b: a control character in a bound path is refused by roles sync, the kit and the managed update, and no file is written', async () => {
+  for (const [what, options] of Object.entries({ 'newline in the node path': { nodeName: 'node\nbad' }, 'carriage return in the CLI path': { runtimeName: '1.0.0-a\rb' } })) {
+    const w = await syncWorld();
+    const bound = await bindRuntime(w.homeDir, undefined, options);
+    const out = [];
+    const previous = process.exitCode;
+    try {
+      const result = await runTeamRolesCli({ rolesAction: 'sync', roleHost: 'claude-code', yes: true, json: true }, { ...w.deps, log: line => out.push(line) });
+      assert.equal(result, null, what);
+      assert.match(JSON.parse(out.join('')).error, CONTROL, what);
+      assert.equal(process.exitCode, 1, what);
+    } finally { process.exitCode = previous; }
+    await assert.rejects(() => readdir(join(w.projectRoot, '.claude')), { code: 'ENOENT' }, `${what}: roles sync wrote nothing`);
+    await assert.rejects(() => planClaudeKit({ homeDir: w.homeDir, env: w.deps.env }), CONTROL, `${what}: kit plan`);
+    await assert.rejects(() => applyClaudeKit({ yes: true, homeDir: w.homeDir, env: w.deps.env }), CONTROL, `${what}: kit apply`);
+    await assert.rejects(() => readdir(join(w.homeDir, '.claude')), { code: 'ENOENT' }, `${what}: the kit wrote nothing`);
+    assert.throws(() => renderBoundWrapper('codex', bound), CONTROL, `${what}: managed update`);
+  }
+});
+
+test('U6 A6c: with no wrapper to write (no provider CLI on PATH) roles sync is not stopped by an unrepresentable runtime path; the kit still refuses it, as before, for its own documents', async () => {
+  const w = await syncWorld([]);
+  await bindRuntime(w.homeDir, undefined, { nodeName: 'node\nbad' });
+  const result = await runTeamRolesCli({ rolesAction: 'sync', roleHost: 'claude-code', json: true }, { ...w.deps, log: () => {} });
+  assert.equal(result.ok, true);
+  await assert.rejects(() => planClaudeKit({ homeDir: w.homeDir, env: w.deps.env }), CONTROL);
+});
+
+test('U6 A6d previous behavior: a safe bound path gives the very same wrapper through roles sync, the kit and the managed update', async () => {
+  const w = await syncWorld();
+  const bound = await bindRuntime(w.homeDir);
+  await sync(w);
+  const synced = await readFile(w.file, 'utf8');
+  assert.equal(synced, renderBoundWrapper('codex', bound).content);
+  const kit = (await planClaudeKit({ homeDir: w.homeDir, env: w.deps.env })).files.find(file => file.name === 'kairo-codex');
+  assert.equal(kit.content, synced);
+  assert.ok(synced.includes(`nohup sh -c '"${bound.nodePath}" "${bound.cliPath}" team exec --provider codex`), 'a safe path is written exactly as before: double-quoted, no escape');
+  assert.deepEqual(planOwnedWrappers({ projectDir: w.projectRoot, runtime: bound }).map(plan => plan.changed), [false], 'the update finds the synced wrapper already pinned');
 });
