@@ -133,6 +133,46 @@ Budgets above their baseline (each has an `increases` record in the budget recor
 
 The budget record is `test/fixtures/context-budget.json`.
 
+## Occupancy before and after the L2 migration
+
+The component budget above measures rendered text in isolation. This section measures what a Claude Code session loads at start from Kairo-owned files in one home, before and after the L2 migration (`kairo runtime migrate --yes`, then `kairo setup --yes`, as the migration output asks). Everything ran in isolated homes under `mktemp -d` with a fake `claude` CLI; the real `~/.claude` and `~/.harness` were not read or written.
+
+Method. BEFORE: a `git archive` of the L2 base commit `fc2d6b69677ce774e6237103c2f4d0ee267d9a49` ran `kairo setup --yes` against a home that holds only the user's `CLAUDE.md` (31 agent files, 1 command, the legacy `kairo-router@kairo` plugin cache). AFTER: the same home, then `runtime migrate --yes` of a packed archive of this branch, then `kairo setup --yes`. Bytes are measured; tokens are only estimated as `ceil(bytes / 4)` (no tokenizer). A session lists an agent as `name: description`, so the agent figure is that string; the agent file is loaded only when the agent runs. Figures for the agent list, the plugin and the slash command do not depend on the home path; the `CLAUDE.md` figure does (see below).
+
+| Component | Bytes before | Bytes after | Delta | Tokens (estimate) before, after |
+| --- | ---: | ---: | ---: | --- |
+| Agent list entries (31 before, 13 after) | 4110 | 1409 | -2701 | 1028, 353 |
+| of which description values only | 3503 | 1188 | -2315 | 876, 297 |
+| `CLAUDE.md` Kairo blocks (managed block + kit block) | 1406 | 1921 | +515 | 352, 481 |
+| Slash command description (`/kairo-continue`) | 75 | 75 | 0 | 19, 19 |
+| Enabled plugin: `plugin.json` + `hooks/hooks.json` | 1303 | 1303 | 0 | 326, 326 |
+| Kairo MCP entries, settings hooks, skills | 0 | 0 | 0 | 0, 0 |
+| On demand only: agent files | 52411 | 32141 | -20270 | not loaded at start |
+| On demand only: `/kairo-continue` file | 497 | 749 | +252 | not loaded at start |
+
+What changed. The agent list shrinks because the migration removes the 19 Kairo-marked legacy kit agents (the blanket kit, `kairo-architect`, `kairo-test-runner`); the six baseline agents stay, the contained Claude transport `kairo-claude` joins (L2 U4). The descriptions of the surviving agents are byte-identical except `kairo-technical-lead` and `kairo-test-repro-runner`, which L2 U3 rewrote (the same names at the L2 base held different text). The `CLAUDE.md` blocks grow by 515 bytes: 11 bytes for the canonical names `kairo-technical-lead` and `kairo-test-repro-runner` (L2 U3, owner decision) and 504 bytes because the kit block now pins the managed runtime command, `"<node>" "<runtime>/bin/kairo.js"`, four times instead of `kairo`. That command is 131 bytes in the measured home; its length depends on the node path and the home, so the growth is `4 x (command length - 5)` bytes (812 bytes in the test home). The per-prompt router additions are unchanged: no `router-*` entry of the component budget differs between the L2 base and this branch.
+
+Claude Code's own count, `claude -p` with the `/context` slash command (Claude Code 2.1.341, no model call, `HOME` and the project in scratch): custom agents 1.4k to 466 tokens, memory files (`CLAUDE.md`) 446 to 618 tokens, total 15.0k to 14.3k of 400k. The isolated homes contain only Kairo-owned files, so this is Kairo's part of a session, not the full occupancy of a real session (other plugins, MCP servers, skills, the owner's instructions).
+
+Behaviour after `/clear`. One headless session ran `/context`, `/clear` and `/context` again (stream-json input; the output carries a `conversation_reset` event with `trigger: clear` and a new session id). Every startup category is identical before and after `/clear` in both homes (custom agents, memory files, skills, system prompt and tools); the second report adds only a `Messages` row of 132 tokens, the transcript of the two local commands. So `/clear` reloads the same Kairo-owned startup context: the migration shortens the agent list and lengthens `CLAUDE.md`, and the result is stable across `/clear`. The earlier whole-environment diagnosis (post-`/clear` HUD about 70%, Engram #15941) cannot be reproduced in an isolated home; it needs the supervised check below.
+
+Supervised check on the real environment (read-only for Kairo files, no model call; it reads the real `~/.claude`, so run it yourself, once per installation state):
+
+```sh
+cd <project> && printf '%s\n' '{"type":"user","message":{"role":"user","content":"/context"}}' '{"type":"user","message":{"role":"user","content":"/clear"}}' '{"type":"user","message":{"role":"user","content":"/context"}}' | claude -p --input-format stream-json --output-format stream-json --verbose > context.jsonl
+```
+
+The two `Context Usage` reports are the assistant text events of `context.jsonl`; compare their categories before and after the migration.
+
+What is enforced. `test/l2-t9-context-occupancy.test.js` builds the AFTER home in a scratch directory (a legacy kit, the migration, `kairo setup --yes`, stub provider CLIs so the wrapper set is the same on every machine) and checks: the agent list is the six baseline agents plus the wrappers, within the recorded budget and smaller than the legacy list; every description is short and its definition stays in the on-demand file; each `CLAUDE.md` block appears once and the only growth over the plain block is the pinned command (four occurrences, counted and measured path independently, with the managed block measured under the budget's fixed home); exactly one Kairo plugin is enabled in the project and it ships no agents, skills, commands or MCP file; no Kairo MCP entry, settings hook or skill. The BEFORE figures are a recorded measurement (`occupancy.before` in `test/fixtures/context-budget.json`, with its commit and method); a test never reads git history. Growth of an AFTER figure is recorded in the same section, like a component budget.
+
+Findings, reported and not fixed by this measurement:
+
+1. The always-loaded kit block now repeats the full managed-runtime command four times (+504 bytes, about 126 estimated tokens in the measured home; 203 in the long path of the test home), which is Kairo text loaded in every session. A shorter form (one pinned command, or a wrapper on `PATH`) would remove most of it. The component budget does not see it because it renders the block with the plain `kairo` command.
+2. `kairo setup --yes` on a home that has the managed runtime but not the legacy plugin also installs the legacy `kairo-router@kairo` from GitHub: two Kairo plugins (two sets of hooks) are enabled in one project. `installRouter` in `src/global/team/setup-bootstrap.js` and `routerInstalled` in `src/global/team/setup-change-preview.js` look only for the legacy id. A migrated home avoids it because the legacy plugin is already installed there; a todo test pins the expected behaviour.
+3. After migration the legacy plugin stays installed at user scope and is only disabled in the migrated project's local scope (L2 U7, open item 2), so other projects keep the legacy plugin enabled; the plugin manifest figure above is per project.
+4. `kairo setup --yes` leaves `*.kairo-backup.<timestamp>` copies next to every agent file it rewrites. They do not end in `.md`, so a session does not list them (the figures above ignore them), but they accumulate in `~/.claude/agents`.
+
 ## Rules the tests enforce
 
 1. Size: a component fails when it renders larger than its `budgetBytes`. A smaller component passes.
@@ -145,6 +185,7 @@ The budget record is `test/fixtures/context-budget.json`.
 
 ```sh
 node --test test/context-budget.test.js
+node --test test/l2-t9-context-occupancy.test.js
 npm run test:router-plugin
 ```
 

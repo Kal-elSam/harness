@@ -1,7 +1,8 @@
 {
   "_comment": [
     "Kairo context budget (MA20). Unit: bytes of rendered text; chars are informational. Each component has its own figure; never sum them.",
-    "A test fails when a component renders larger than budgetBytes. budgetBytes must equal baselineBytes unless the entry has an `increases` list: each item {date, fromBytes, toBytes, reason}, the first starting at baselineBytes, each starting where the previous ended, the last ending exactly at budgetBytes. Router pieces measured by the plugin test (router-plan-*, router-pacing-line, router-pending-verdict, router-stale-load-warning) are also embedded in ROUTER_BUDGET_BYTES in the plugin test. See docs/context-budget.md."
+    "A test fails when a component renders larger than budgetBytes. budgetBytes must equal baselineBytes unless the entry has an `increases` list: each item {date, fromBytes, toBytes, reason}, the first starting at baselineBytes, each starting where the previous ended, the last ending exactly at budgetBytes. Router pieces measured by the plugin test (router-plan-*, router-pacing-line, router-pending-verdict, router-stale-load-warning) are also embedded in ROUTER_BUDGET_BYTES in the plugin test. See docs/context-budget.md.",
+    "The top-level occupancy section (L2 T9) compares the Kairo-owned context a Claude Code session loads at start in a legacy home and in the same home after the L2 migration. before is a recorded one-off measurement; after is measured by test/l2-t9-context-occupancy.test.js and may not exceed its budget. It is separate from components and is never added to it. See docs/context-budget.md."
   ],
   "version": 1,
   "unit": "bytes",
@@ -709,6 +710,75 @@
       "measuredAt": "2026-11-10",
       "measuredAtCommit": "202f5a1ca5101efd707dff809e30fc09978e2830",
       "input": "staleLoadWarning('0.2.1', installed_plugins.json listing kairo-router@kairo 0.3.1)."
+    }
+  },
+  "occupancy": {
+    "unit": "bytes of Kairo-owned text a Claude Code session loads at start (agent list entries, CLAUDE.md Kairo blocks, slash command descriptions, enabled plugin manifest and hooks.json); tokens are estimated as ceil(bytes / 4), no tokenizer is used",
+    "before": {
+      "measuredAt": "2026-12-10",
+      "measuredAtCommit": "fc2d6b69677ce774e6237103c2f4d0ee267d9a49",
+      "input": "Isolated home (HOME in a mktemp scratch directory) holding only a user CLAUDE.md, then kairo setup --yes of a git archive of the L2 base commit with a fake claude CLI that also materializes the legacy kairo-router plugin cache. One project, no approved team.",
+      "agentListEntries": {
+        "count": 31,
+        "bytes": 4110,
+        "descriptionBytes": 3503,
+        "fileBytes": 52411
+      },
+      "claudeMdBlocks": {
+        "count": 2,
+        "bytes": 1406,
+        "managedBlockBytes": 622,
+        "claudeMdBlockBytes": 784
+      },
+      "slashCommands": {
+        "count": 1,
+        "descriptionBytes": 75,
+        "fileBytes": 497
+      },
+      "enabledPlugin": {
+        "count": 1,
+        "bytes": 1303
+      },
+      "mcpEntries": 0,
+      "settingsHooks": 0,
+      "skills": 0,
+      "claudeContext": {
+        "note": "claude -p /context (Claude Code 2.1.341, no model call), same isolated homes",
+        "customAgentsTokens": "1.4k",
+        "memoryFilesTokens": "446",
+        "totalTokens": "15k"
+      }
+    },
+    "after": {
+      "measuredAt": "2026-12-10",
+      "input": "The same home after runtime migrate --yes of a packed archive of HEAD and kairo setup --yes (the migration output asks for it), fake claude CLI. Measured by test/l2-t9-context-occupancy.test.js.",
+      "agentListEntries": {
+        "count": 13,
+        "budgetBytes": 1409,
+        "budgetDescriptionBytes": 1188
+      },
+      "claudeMdBlocks": {
+        "count": 2,
+        "budgetNormalizedBytes": 1404,
+        "pinnedCommandOccurrences": 4
+      },
+      "slashCommands": {
+        "count": 1,
+        "budgetDescriptionBytes": 75
+      },
+      "enabledPlugin": {
+        "count": 1,
+        "budgetBytes": 1303
+      },
+      "mcpEntries": 0,
+      "settingsHooks": 0,
+      "skills": 0,
+      "claudeContext": {
+        "note": "claude -p /context (Claude Code 2.1.341, no model call), same isolated homes; identical after /clear",
+        "customAgentsTokens": "466",
+        "memoryFilesTokens": "618",
+        "totalTokens": "14.3k"
+      }
     }
   }
 }
