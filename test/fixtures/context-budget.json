@@ -233,10 +233,18 @@
     "kit-agent-file:kairo-deliverer": {
       "baselineBytes": 2069,
       "baselineChars": 2069,
-      "budgetBytes": 2069,
+      "budgetBytes": 2321,
       "measuredAt": "2026-11-10",
       "measuredAtCommit": "202f5a1ca5101efd707dff809e30fc09978e2830",
-      "input": "full agent definition file rendered by renderKitAgent"
+      "input": "full agent definition file rendered by renderKitAgent",
+      "increases": [
+        {
+          "date": "2026-12-09",
+          "fromBytes": 2069,
+          "toBytes": 2321,
+          "reason": "L2 U5 (MA55): rule 10 tells the Deliverer that delivery runs only under a human authorization for the branch and commit, the push and gh pr forms the guard can bind, and to report a denial instead of working around it. Loaded only when the Deliverer is launched."
+        }
+      ]
     },
     "kit-agent-description:kairo-reviewer": {
       "baselineBytes": 144,

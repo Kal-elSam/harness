@@ -42,6 +42,8 @@ The four `kairo-researcher` and `kairo-change-verifier` kit entries were measure
 
 L2 U3 (2026-12-09, owner decision: derived names): `kairo-technical-lead` and `kairo-test-repro-runner` are the canonical names of the two core agents that were `kairo-architect` and `kairo-test-runner`; the legacy names leave the kit, so their rows are gone, and the `claude-md-block` row grows by 11 bytes for the longer names. The renamed agents were re-measured at commit `3de070c9ea73b80cd7927476792afcbae0ce9685`.
 
+L2 U5 (2026-12-09, MA55): the `kit-agent-file:kairo-deliverer` entry grows from 2069 to 2321 bytes (budget raised with an increase record): rule 10 states that delivery runs only under a human authorization for the branch and commit, the push and `gh pr` forms the guard can bind, and that a denial is reported, not worked around. The file is loaded only when the Deliverer launches; the description entry is unchanged.
+
 | Component | Bytes | Characters |
 | --- | ---: | ---: |
 | `managed-block` | 3145 | 3143 |
@@ -65,7 +67,7 @@ L2 U3 (2026-12-09, owner decision: derived names): `kairo-technical-lead` and `k
 | `kit-agent-description:kairo-explorer` | 132 | 132 |
 | `kit-agent-file:kairo-explorer` | 1139 | 1139 |
 | `kit-agent-description:kairo-deliverer` | 114 | 114 |
-| `kit-agent-file:kairo-deliverer` | 2069 | 2069 |
+| `kit-agent-file:kairo-deliverer` | 2321 | 2321 |
 | `kit-agent-description:kairo-reviewer` | 144 | 144 |
 | `kit-agent-file:kairo-reviewer` | 1075 | 1075 |
 | `kit-agent-description:kairo-debugger-fix` | 142 | 142 |

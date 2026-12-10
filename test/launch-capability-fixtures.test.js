@@ -156,9 +156,12 @@ for (const command of ['git push', 'git push origin main', 'gh pr create --fill'
     assert.equal(before.stderr, '');
     assert.deepEqual({ status: after.status, stdout: after.stdout, stderr: after.stderr }, { status: before.status, stdout: before.stdout, stderr: before.stderr },
       'status, stdout and stderr are identical with a registered agent');
-    // The same call for the role that holds the permission is still allowed, and for the orchestrator still denied.
+    // The role that holds the permission still passes the permission step; since L2 U5 (MA55) it is allowed only under a delivery authorization
+    // record, which these projects do not have, so it stops at the record and not at the permission. The orchestrator is still denied.
     for (const dirs of [bare.dirs, registered.dirs]) {
-      assert.equal(guard(dirs, { ...call, role: 'Deliverer' }).decision.allow, true, 'Deliverer keeps authorized-delivery');
+      const deliverer = guard(dirs, { ...call, role: 'Deliverer' }).decision;
+      assert.equal(deliverer.allow, false, 'Deliverer delivers only under an authorization record');
+      assert.match(deliverer.reason, /Delivery is not authorized: no authorization exists for this project/, 'Deliverer keeps authorized-delivery and stops at the record');
       assert.equal(guard(dirs, { ...call, role: 'Master Orchestrator' }).decision.allow, false, 'the orchestrator never delivers');
     }
   });

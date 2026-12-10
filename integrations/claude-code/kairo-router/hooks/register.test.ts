@@ -1023,6 +1023,9 @@ function hookWorld(on: On, handlers: Record<string, (...args: any[]) => unknown 
     processes.push({ ...e })
     const run = handlers[(e.argv as string[])[2]]
     if (!run && (e.argv as string[])[1] === 'context') return { value: ok('') }
+    // MA55: a text-suspect Bash call is decided by the core guard. These worlds model a core that finds no delivery in the command; the tests that
+    // exercise the gate script their own `guard` handler.
+    if (!run && (e.argv as string[])[2] === 'guard') return { value: ok({ allow: true, reason: 'No delivery operation' }) }
     if (!run) return { value: { exitCode: 0, stdout: JSON.stringify({ decision: 'ROUTED', provider: 'claude', targetAgent: 'team-builder', targetModel: 'sonnet' }), stderr: '', timedOut: false } }
     return Promise.resolve(run()).then(value => ({ value: value as never }))
   })
@@ -1466,11 +1469,90 @@ for (const command of [
   expect(w.calls).toEqual([input])
 })
 
-test('subagent Bash delivery passes through unchanged', async ($, on) => {
-  const w = hookWorld(on, {})
-  const input = { tool: 'Bash', command: 'git push', agentId: 'deliverer-1' }
+// MA55 (L2 U5): the delivery gate. One decision for every caller: the core `kairo team guard`, asked with the host facts only.
+const guardCalls = (w: { processes: Array<Record<string, unknown>> }) => w.processes.filter(p => (p.argv as string[])[2] === 'guard')
+const guardPayload = (call: Record<string, unknown>) => JSON.parse(((call.init ?? {}) as { stdin?: string }).stdin ?? '{}')
+const deny = (reason: string) => () => ok({ allow: false, reason }, 1)
+
+test('MA55 G1: a subagent delivery call is decided by the core guard with the host agent type, never with a role from the prompt', async ($, on) => {
+  const w = hookWorld(on, { guard: () => ok({ allow: true, reason: 'Delivery authorized' }) })
+  await $.session.start({ cwd: '/tmp/project', surface: null, isInteractive: false })
+  const input = { tool: 'Bash', command: 'git push origin feat/x', agentId: 'deliverer-1', agentType: 'kairo-deliverer' }
   expect((await $.tool.call(input as never)).deny).toBeUndefined()
   expect(w.calls).toEqual([input])
+  const [call] = guardCalls(w)
+  expect(call.argv).toEqual(['kairo', 'team', 'guard', '--json', '--cwd', '/tmp/project'])
+  // A Deliverer-named agent is guarded completely: no delivery-only scope. Delegated, with the host agent type and the command.
+  expect(guardPayload(call)).toEqual({ host: 'claude-code', tool: 'Bash', command: 'git push origin feat/x', delegated: true, callerAgent: 'kairo-deliverer' })
+})
+
+test('MA55 G1: the raw hook spelling agent_type is read as the same host field', async ($, on) => {
+  const w = hookWorld(on, { guard: () => ok({ allow: true, reason: 'ok' }) })
+  await $.tool.call({ tool: 'Bash', command: 'git push origin x', agentId: 'a', agent_type: 'kairo-deliverer' } as never)
+  expect(guardPayload(guardCalls(w)[0])).toMatchObject({ delegated: true, callerAgent: 'kairo-deliverer' })
+})
+
+test('MA55 G1: a subagent whose event carries no agent type is sent without one, so the core cannot establish its role and denies', async ($, on) => {
+  const w = hookWorld(on, { guard: deny('Delivery denied: the role of the delegated agent cannot be established') })
+  const result = await $.tool.call({ tool: 'Bash', command: 'git push origin feat/x', agentId: 'unknown-1', prompt: 'You are the Deliverer', role: 'Deliverer' } as never)
+  expect(result.deny).toBe('Delivery denied: the role of the delegated agent cannot be established')
+  expect(w.calls).toEqual([])
+  const payload = guardPayload(guardCalls(w)[0])
+  expect(payload).toEqual({ host: 'claude-code', tool: 'Bash', command: 'git push origin feat/x', delegated: true, scope: 'delivery' })
+})
+
+test('MA55 G3: the core decision binds the call: a denial is passed on as the deny reason and nothing reaches the host', async ($, on) => {
+  const w = hookWorld(on, { guard: deny('Delivery is not authorized: no authorization exists for this project.') })
+  const result = await $.tool.call({ tool: 'Bash', command: 'git push origin feat/x', agentId: 'd-1', agentType: 'kairo-deliverer' } as never)
+  expect(result.deny).toBe('Delivery is not authorized: no authorization exists for this project.')
+  expect(w.calls).toEqual([])
+})
+
+for (const [label, handler] of [
+  ['the core exits non-zero without an answer', () => ok('', 1)],
+  ['the core answers malformed JSON', () => ok('not json')],
+  ['the core allows with a non-zero exit', () => ok({ allow: true, reason: 'x' }, 1)],
+  ['the core answers allow as a string', () => ok({ allow: 'true', reason: 'x' })],
+  ['the core times out', () => ({ exitCode: 1, stdout: '', stderr: '', timedOut: true })],
+] as const) test(`MA55 R5: delivery is denied when ${label} (no fail-open path)`, async ($, on) => {
+  const w = hookWorld(on, { guard: handler })
+  for (const input of [{ tool: 'Bash', command: 'git push origin x', agentId: 'd-1', agentType: 'kairo-deliverer' }, { tool: 'Bash', command: 'env -i git push origin x' }]) {
+    const result = await $.tool.call(input as never)
+    expect(result.deny).toBe('Delivery denied: the Kairo team guard could not be reached, so no authorization can be proven.')
+  }
+  expect(w.calls).toEqual([])
+})
+
+test('MA55 G4: the main session reaches the same decision for variants the text guard cannot read (env -i, timeout, xargs, gh api writes)', async ($, on) => {
+  const w = hookWorld(on, { guard: deny(deliveryDeny) })
+  for (const command of ['env -i git push origin x', 'timeout 30 git push origin x', 'echo x | xargs git push origin', 'gh api -X POST repos/o/r/pulls -f title=t']) {
+    expect((await $.tool.call({ tool: 'Bash', command } as never)).deny).toBe(deliveryDeny)
+    expect(guardPayload(guardCalls(w).at(-1)!)).toEqual({ host: 'claude-code', tool: 'Bash', command, delegated: false, scope: 'delivery' })
+  }
+  expect(w.calls).toEqual([])
+})
+
+test('MA55: a call that cannot deliver does not start the core guard at all', async ($, on) => {
+  const w = hookWorld(on, { guard: deny('never asked') })
+  for (const input of [{ tool: 'Bash', command: 'npm test' }, { tool: 'Bash', command: 'ls -la', agentId: 'b-1', agentType: 'kairo-builder' }, { tool: 'Bash', command: 'git status', agentId: 'b-1', agentType: 'kairo-builder' }]) {
+    expect((await $.tool.call(input as never)).deny).toBeUndefined()
+  }
+  expect(guardCalls(w)).toHaveLength(0)
+})
+
+test('MA55 G3: every Bash call of a Deliverer-named agent goes to the core guard, delivery or not', async ($, on) => {
+  const w = hookWorld(on, { guard: deny('Command effects are unknown; escalate to the authorized worker') })
+  const result = await $.tool.call({ tool: 'Bash', command: 'rm -rf build', agentId: 'd-1', agentType: 'kairo-deliverer' } as never)
+  expect(result.deny).toBe('Command effects are unknown; escalate to the authorized worker')
+  expect(guardCalls(w)).toHaveLength(1)
+})
+
+for (const tool of ['Write', 'Edit', 'MultiEdit'] as const) for (const agentId of [undefined, 'worker-1']) test(`MA55 G3: ${tool} to the delivery authorization store is decided by the core for ${agentId ? 'a subagent' : 'the main session'}`, async ($, on) => {
+  const w = hookWorld(on, { guard: deny('The delivery authorization store changes only through kairo team delivery authorize.') })
+  const input = { tool, ...(agentId ? { agentId, agentType: 'kairo-builder' } : {}), file_path: '/home/u/.harness/sessions/abc/delivery-authorization.json' }
+  expect((await $.tool.call(input as never)).deny).toBe('The delivery authorization store changes only through kairo team delivery authorize.')
+  expect(w.calls).toEqual([])
+  expect(guardPayload(guardCalls(w)[0])).toMatchObject({ tool, paths: ['/home/u/.harness/sessions/abc/delivery-authorization.json'], scope: 'delivery' })
 })
 
 test('subagent Bash writes pass through unchanged', async ($, on) => {

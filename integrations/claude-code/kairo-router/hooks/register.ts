@@ -983,6 +983,35 @@ async function runKairo($: EngineInterface, args: string[], init?: any): Promise
   if (binding.state === 'valid') return $.process.run([...binding.command, ...args], init)
   return { exitCode: 1, stdout: '', stderr: await reportManaged($, binding), timedOut: false }
 }
+/**
+ * The delivery gate (L2 U5, MA55). One decision for every Claude Code path: the core `kairo team guard`, asked with the host facts only.
+ * `delegated` is true exactly when the host event carries an agent id (a subagent call); `agent` is the agent type the host reports for that
+ * subagent (agentType, or agent_type on a raw hook event). Nothing of the prompt, the tool input or the environment is sent as a role. A
+ * subagent whose host event carries no agent type is sent without one: the core then cannot establish its role and denies delivery.
+ * The core process is asked only for a call that can deliver or touch the authorization store (a loose text prefilter, quotes removed so
+ * `pu""sh` still reads) and for every call of a Deliverer-named agent, which the core guards completely. A core that cannot answer denies
+ * (a delivery call has no fail-open path). The prefilter only saves a process: the decision, and every denial, belongs to the core.
+ */
+const deliverySuspect = /\b(?:git|gh)\b[\s\S]*\b(?:push|send-pack|http-push|api|pr|release)\b|\b(?:eval|base64|xargs)\b|delivery-?auth/
+async function deliveryGate($: EngineInterface, e: { command?: string, agentId?: string, agentType?: string, agent_type?: string, cwd?: string, file_path?: string, notebook_path?: string, tool?: string }, where: string | undefined, paths: string[] = []): Promise<string | undefined> {
+  const delegated = e.agentId !== undefined
+  const agent = nonEmpty(e.agentType) ?? nonEmpty(e.agent_type)
+  const command = typeof e.command === 'string' ? e.command : undefined
+  const flat = (command ?? '').replace(/['"\\]/g, '')
+  const names = paths.some(path => /delivery-?auth/.test(path))
+  const deliverer = delegated && /deliverer/i.test(agent ?? '')
+  if (!deliverer && !names && !(command !== undefined && deliverySuspect.test(flat))) return undefined
+  const payload = { host: 'claude-code', tool: e.tool ?? 'Bash', ...(command !== undefined ? { command } : {}), ...(paths.length ? { paths } : {}), delegated,
+    ...(agent ? { callerAgent: agent } : {}), ...(deliverer ? {} : { scope: 'delivery' }) }
+  const place = nonEmpty(e.cwd) ?? where
+  let decision: { allow?: unknown, reason?: unknown } | undefined
+  try {
+    const ran = await bounded(() => runKairo($, ['team', 'guard', '--json', ...(place ? ['--cwd', place] : [])], { timeoutMs: 5000, stdin: JSON.stringify(payload) }), 5500)
+    if (!ran.timedOut) decision = JSON.parse(String(ran.stdout ?? ''))
+    if (decision?.allow === true && ran.exitCode === 0) return undefined
+  } catch { decision = undefined }
+  return decision?.allow === false && typeof decision.reason === 'string' && decision.reason.trim() ? decision.reason : 'Delivery denied: the Kairo team guard could not be reached, so no authorization can be proven.'
+}
 async function* spawnKairo($: EngineInterface, args: string[]): AsyncGenerator<any> {
   const binding = await readManagedBinding($)
   if (binding.mode === 'legacy') { yield* $.process.spawn({ argv: ['kairo', ...args] }); return }
@@ -1058,6 +1087,10 @@ export const register: Register = (on, options = {}) => {
   })
 
   for (const tool of ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'] as const) on('tool.call', { tool }, async ($, e, next) => {
+    const target = tool === 'NotebookEdit' ? (e as { notebook_path?: string }).notebook_path : (e as { file_path?: string }).file_path
+    // The delivery authorization store is never written by an agent or by the orchestrator: the core guard denies any write tool that names it.
+    const storeDenied = typeof target === 'string' && /delivery-?auth/.test(target) ? await deliveryGate($, { ...(e as object), tool, command: undefined } as never, cwd, [target]) : undefined
+    if (storeDenied !== undefined) return { deny: storeDenied }
     if (e.agentId !== undefined) {
       if (tool !== 'NotebookEdit' && isRegistryPath((e as { file_path?: string }).file_path, cwd)) {
         return { deny: 'Register decisions through kairo decisions add; do not write docs/decisions/registry.json directly.' }
@@ -1080,6 +1113,10 @@ export const register: Register = (on, options = {}) => {
       if (bashMatchesGuard(e.command, 'write')) return { deny: orchestratorWriteDeny }
       if (bashMatchesGuard(e.command, 'admission')) return { deny: orchestratorAdmissionDeny }
     }
+    // Delivery is decided by the core for every caller, whatever the command spelling (env prefixes, wrappers, nested shells): the main session
+    // and every subagent reach the same decision. Previous text guards above keep their own messages.
+    const denied = await deliveryGate($, e as never, cwd)
+    if (denied !== undefined) return { deny: denied }
     return next(e)
   })
   let cwd: string | undefined

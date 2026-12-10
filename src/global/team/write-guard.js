@@ -3,6 +3,8 @@ import os from 'node:os';
 import { posix } from 'node:path';
 import { ROLE_REGISTRY } from '../intelligence/role-registry.js';
 import { resolveScratchRoot } from './scratch-root.js';
+import { shellTokens } from './shell-words.js';
+import { DELIVERY_AUTHORIZATION_FILE, UNAUTHORIZABLE_OPERATIONS, classifyDelivery, namesNoDelivery } from './delivery-commands.js';
 
 const osTempDirectories = [os.tmpdir()];
 try {
@@ -104,27 +106,6 @@ function scratchOnlyRule(context) {
 const scratchNote = rule => rule.root !== null
   ? `scratch-only roles may write only inside their private scratch root ${rule.root}`
   : `${rule.unavailable}, so scratch-only roles may write only to /dev/null`;
-
-// A conservative command recognizer, not a sandbox for arbitrary program effects.
-function shellTokens(command) {
-  const lines = command.replace(/\\\r?\n/g, '').split('\n')
-  const kept = []
-  for (let n = 0; n < lines.length; n++) {
-    kept.push(lines[n])
-    const open = [...lines[n].matchAll(/<<(-?)\s*(?:'([^']+)'|"([^"]+)"|\\?([A-Za-z_][A-Za-z0-9_]*))/g)]
-    for (const match of open) {
-      const delimiter = match[2] ?? match[3] ?? match[4]
-      let end = n + 1
-      while (end < lines.length && (match[1] ? lines[end].trim() : lines[end]) !== delimiter) end++
-      if (end < lines.length) {
-        // Anything after the terminator line (for example `)"`) stays shell text.
-        n = end
-      } else n = lines.length
-    }
-  }
-  return kept.join('\n').match(/(?:[^\s"'<>|;&()]+|'[^']*'|"(?:\\.|[^"\\])*"|\\.)+|[<>]&(?:\d+|-)|&?>>?|<>|<<-?|[|;&()\n]/g) ?? []
-
-}
 
 export function bashWritesFiles(command, strictScratch) {
   return tokensWriteFiles(shellTokens(command), strictScratch);
@@ -316,6 +297,27 @@ function inspectCommand(command, permission, depth = 0, strictScratch) {
   return decision(true, 'Command permitted by role permission');
 }
 
+export const DELIVERY_STORE_DENIAL = 'The delivery authorization store changes only through kairo team delivery authorize, run by a human in an interactive terminal.';
+// The store name up to its first words, so a glob such as `delivery-auth*` is caught as well as the whole name.
+const STORE_NAME_PREFIX = 'delivery-auth';
+const storeNamed = path => {
+  if (typeof path !== 'string') return false;
+  if (posix.basename(path) === DELIVERY_AUTHORIZATION_FILE) return true;
+  try { return posix.basename(fs.realpathSync(path)) === DELIVERY_AUTHORIZATION_FILE; } catch { return false; }
+};
+/**
+ * True when a tool call names the delivery authorization store for writing (a write tool target, a redirect, or any Bash text that mentions the
+ * file or runs `team delivery authorize`). Applies to every role: an authorization is never created or extended by an agent. A text match is a
+ * recognizer, not a sandbox: code that builds the path at run time is a residual forgery path (docs/cli-reference.md).
+ */
+export function touchesDeliveryStore(input) {
+  if (!input || typeof input !== 'object') return false;
+  if (Array.isArray(input.paths) && input.paths.some(storeNamed)) return true;
+  if (typeof input.command !== 'string') return false;
+  const flat = input.command.replace(/['"\\]/g, '').replace(/\s+/g, ' ');
+  return flat.includes(STORE_NAME_PREFIX) || /\bteam delivery authorize\b/.test(flat);
+}
+
 /**
  * Pure host-independent preflight. Paths are actual tool targets, not authority claims.
  * `context` is the trusted side channel, never part of the tool call: `{ homeDir, executionId }`, the Kairo home and the execution identity
@@ -328,6 +330,7 @@ export function checkToolCall(input, context) {
   if (typeof host !== 'string' || !host.trim() || typeof tool !== 'string' || !tool.trim() || !Array.isArray(paths) || paths.some(path => typeof path !== 'string' || !path.trim())) return decision(false, 'Invalid host, tool or paths');
   const permission = role === undefined || ['Master Orchestrator', 'orchestrator'].includes(role) ? 'read-only' : ROLE_REGISTRY[role]?.permission;
   if (!permission) return decision(false, 'Unknown role permission');
+  if (touchesDeliveryStore(input)) return decision(false, DELIVERY_STORE_DENIAL);
   // Only scratch-only roles get the strict per-execution root rule; every other permission keeps its previous behavior.
   const strictScratch = permission === 'scratch-only' ? scratchOnlyRule(context) : undefined;
   if (tool === 'write_stdin') {
@@ -348,6 +351,16 @@ export function checkToolCall(input, context) {
   }
   if (/^(?:bash|shell|exec_command|execute|terminal)$/i.test(tool)) {
     if (typeof command !== 'string' || !command.trim()) return decision(false, 'Shell command is required');
+    // Delivery is recognized wherever the git or gh word sits (env prefixes, wrappers, nested shells), not only as the first word of a part: a
+    // scoped-write role must not reach `env -i git push`. A command that cannot be read as delivery or not, or that names an operation no record can
+    // grant, is denied for every role.
+    const delivery = classifyDelivery(command);
+    if (!namesNoDelivery(delivery)) {
+      if (delivery.opaque.length) return decision(false, `Delivery cannot be established from this command (${delivery.opaque[0]}); it is denied`);
+      const unauthorizable = delivery.operations.find(op => UNAUTHORIZABLE_OPERATIONS.includes(op.operation));
+      if (unauthorizable) return decision(false, `Delivery operation ${unauthorizable.operation} is not allowed for any role; use git push, gh pr or gh release`);
+      if (permission !== 'authorized-delivery') return decision(false, 'Delivery requires authorized-delivery permission');
+    }
     // Check redirections before command allowlists (including git and tests).
     const refused = reason => decision(false, strictScratch ? `${reason} (${scratchNote(strictScratch)})` : reason);
     if (bashWritesFiles(command, strictScratch) && !['scoped-write', 'docs-only'].includes(permission)) return refused('Command writes outside role permission');
@@ -384,10 +397,27 @@ export function nativeLaunchOf(input) {
  * `executionId` is the execution identity of the guard process itself (the caller reads it from its own environment); it selects the private
  * scratch root of a scratch-only role (scratch-root.js) and is never taken from `input`.
  */
-export async function guardDecision(input, { homeDir, cwd, executionId, loadGate = () => import('./launch-gate.js'), loadRole = async () => (await import('../hosts/codex-guard-hook.js')).guardRole } = {}) {
+export async function guardDecision(input, { homeDir, cwd, executionId, loadGate = () => import('./launch-gate.js'), loadRole = async () => (await import('../hosts/codex-guard-hook.js')).guardRole,
+  loadAuthorization = () => import('./delivery-authorization.js'), now } = {}) {
+  let call = input;
+  if (input && typeof input === 'object' && !Array.isArray(input) && input.delegated === true) {
+    // A delegated agent (Claude Code subagent): the role comes from the host-supplied agent type, resolved here with the same rule the Codex
+    // and OpenCode hooks use, never from a role field of the call. No usable agent type leaves the call without a role, which nothing may deliver as.
+    const agent = typeof input.callerAgent === 'string' ? input.callerAgent.trim() : '';
+    let role;
+    try { role = agent ? (await loadRole())(agent) : undefined; } catch { role = undefined; }
+    call = { ...input, role: role ?? UNESTABLISHED_ROLE };
+  }
+  const delivery = call && typeof call === 'object' && /^(?:bash|shell|exec_command|execute|terminal)$/i.test(call.tool ?? '') && typeof call.command === 'string' ? classifyDelivery(call.command) : null;
+  if (call && typeof call === 'object' && call.scope === 'delivery') return deliveryOnlyDecision(call, delivery, { homeDir, cwd, loadAuthorization, now });
   // `executionId` is the identity of the caller's own process (cli.js reads it from the guard's environment), never a field of `input`.
-  const checked = checkToolCall(input, { homeDir, executionId });
-  const launch = checked.allow ? nativeLaunchOf(input) : null;
+  if (call?.role === UNESTABLISHED_ROLE && delivery && !namesNoDelivery(delivery)) return decision(false, 'Delivery denied: the role of the delegated agent cannot be established');
+  const checked = checkToolCall(call, { homeDir, executionId });
+  if (checked.allow && delivery && !namesNoDelivery(delivery)) {
+    const gate = await deliveryGate(call, delivery, { homeDir, cwd, loadAuthorization, now });
+    if (!gate.allow) return gate;
+  }
+  const launch = checked.allow ? nativeLaunchOf(call) : null;
   if (!launch) return checked;
   let verdict;
   try {
@@ -397,4 +427,37 @@ export async function guardDecision(input, { homeDir, cwd, executionId, loadGate
     return decision(false, `Native ${launch.host} agent launch refused: the Kairo launch gate could not be loaded, so the launch authority cannot be checked.`);
   }
   return verdict.allowed ? checked : decision(false, verdict.reason);
+}
+
+// The role of a delegated call whose agent type the host did not supply (or the registry does not know): it has no permission at all.
+const UNESTABLISHED_ROLE = '(unestablished delegated role)';
+
+/**
+ * The delivery gate of one call whose role may deliver: the role must hold the authorized-delivery permission, and a record must authorize
+ * every operation of the command now (delivery-authorization.js). A gate that cannot be loaded denies.
+ */
+async function deliveryGate(call, delivery, { homeDir, cwd, loadAuthorization, now }) {
+  const permission = call.role === undefined || ['Master Orchestrator', 'orchestrator'].includes(call.role) ? 'read-only' : ROLE_REGISTRY[call.role]?.permission;
+  if (permission !== 'authorized-delivery') return decision(false, call.role === UNESTABLISHED_ROLE
+    ? 'Delivery denied: the role of the delegated agent cannot be established'
+    : 'Delivery requires authorized-delivery permission');
+  try {
+    const { verifyDeliveryAuthorization } = await loadAuthorization();
+    return await verifyDeliveryAuthorization({ classified: delivery, homeDir, cwd }, now ? { now } : {});
+  } catch {
+    return decision(false, 'Delivery authorization could not be checked, so delivery is denied.');
+  }
+}
+
+/**
+ * The delivery-only decision (`scope: "delivery"`): what a host that keeps its own tool policy asks of the guard. Only delivery matters here:
+ * a call that names no delivery operation and does not touch the authorization store is allowed (the host decides everything else), a
+ * delivery operation is allowed only for the Deliverer under a matching record, and the orchestrator never delivers.
+ */
+async function deliveryOnlyDecision(call, delivery, deps) {
+  if (touchesDeliveryStore(call)) return decision(false, DELIVERY_STORE_DENIAL);
+  if (!delivery || namesNoDelivery(delivery)) return decision(true, 'No delivery operation');
+  if (delivery.opaque.length) return decision(false, `Delivery cannot be established from this command (${delivery.opaque[0]}); it is denied`);
+  if (call.role === undefined || ['Master Orchestrator', 'orchestrator'].includes(call.role)) return decision(false, 'The orchestrator does not deliver. Delegate push, PR and release work to the Deliverer role with the Agent tool.');
+  return deliveryGate(call, delivery, deps);
 }

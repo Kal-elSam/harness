@@ -90,6 +90,7 @@ const CORE_AGENTS = [
       "7. Pull request: follow `branch-pr`. When a PR would exceed about 400 changed lines, or the prompt names a chain, follow `chained-pr`.",
       "8. If the repository's own PR practice differs from a skill (for example no issue or label requirements), follow the repository.",
       "9. If a skill is missing, name which skill is missing and fall back to conventional commits and a plain PR body.",
+      "10. Delivery runs only under a human authorization for this branch and commit: push with `git push REMOTE BRANCH`, and use `gh pr` commands without a PR number or --repo. If the guard denies a command, report the denial and stop; never work around it.",
       "## Output (short)",
       "- Commit identities with their messages",
       "- Pushed branch and PR URL",

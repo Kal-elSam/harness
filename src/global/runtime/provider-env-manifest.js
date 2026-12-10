@@ -101,6 +101,7 @@ export const PROVIDER_ENV_MANIFEST = Object.freeze([
   external("src/global/runtime/review/review-patch.js", "git only"),
   external("src/global/self-update.js", "package manager install of kairo itself"),
   external("src/global/team/admission-contract.js", "git rev-parse HEAD"),
+  external("src/global/team/delivery-authorization.js", "git only: symbolic-ref, rev-parse, remote get-url (read-only repository facts, minimal environment)"),
   internal("src/global/team/background-refresh.js", "detached kairo team route --refresh through node"),
   external("src/global/team/claude-hooks.js", "codegraph prompt-hook"),
   external("src/global/team/launch-gate.js", "git rev-parse"),

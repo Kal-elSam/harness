@@ -118,7 +118,7 @@ function nativeSpawnDecision(input, deps) {
 export function runCodexGuardHook(input, deps = {}) {
   const decision = input?.hook_event_name === 'PreToolUse'
     ? nativeSpawnDecision(input, deps) ?? guardToolCall({ host: 'codex', role: guardRole(input.agent_type), tool: input.tool_name, input: input.tool_input },
-      { homeDir: deps.homeDir, env: deps.env, run: deps.run })
+      { homeDir: deps.homeDir, env: deps.env, run: deps.run, cwd: typeof input.cwd === 'string' && input.cwd ? input.cwd : deps.cwd })
     : { allow: false, reason: 'Invalid Codex PreToolUse input' };
   // Codex 0.166.0 embedded pre-tool-use.command.output schema: do not approve
   // allowed calls, since that would bypass the host's ordinary permission checks.

@@ -511,6 +511,78 @@ while that project's launch authority is active the launch is denied with the re
 (see "Launch authority on the launch path"). Only such a launch reads the project's
 admission activation; every other call reads no state.
 
+Delegated callers (Claude Code, L2 U5). `"delegated": true` marks a call made by a subagent, and
+`"callerAgent"` carries the agent type the host reports for it (the router plugin sends
+`agentType`, or `agent_type` on a raw hook event). The role is resolved from that name with the
+same rule the Codex and OpenCode hooks use; a role field in the call is ignored for a delegated
+caller, and a delegated call with no usable agent type has no role, so it can never deliver.
+`"scope": "delivery"` asks only the delivery question: a call that names no delivery operation and
+does not touch the authorization store is allowed (the host decides everything else); anything
+else is decided as below. The router plugin asks the core for a Bash call that can deliver
+(`git`/`gh` with `push`, `api`, `pr`, `release`, `send-pack`, `eval`, `xargs`, `base64`), for a
+write tool whose path names the authorization store, and for every call of a Deliverer-named
+agent (complete guard, no scope). A core that cannot answer denies: a delivery call has no
+fail-open path. `--cwd PATH` selects the working directory of the call (default: the process
+directory).
+
+### Delivery authorization (L2 U5, MA55)
+
+```bash
+kairo team delivery authorize --operations push,pr-create,pr-comment [--expires-in 30m] [--remote NAME] [--branch NAME] [--yes] [--cwd PATH] [--json]
+kairo team delivery revoke [--branch NAME] [--cwd PATH] [--json]
+kairo team delivery status [--cwd PATH] [--json]
+```
+
+Delivery (`git push`, `gh pr create|edit|merge|ready|comment|close|reopen|review|lock|unlock|update-branch|revert`,
+`gh release create|edit|delete|delete-asset|upload`) is allowed only for the Deliverer role (the
+`authorized-delivery` permission) and only while a human-created record matches the repository
+at the moment of the call. The role registry permission alone never delivers. Records live in
+`<home>/.harness/sessions/<projectKey>/delivery-authorization.json`, beside the admission
+contract, outside the repository, mode 0600.
+
+- Creation: `authorize` previews without `--yes`; `--yes` needs an interactive terminal on
+  stdin and stdout (the `admission enable` pattern), so run it in your own terminal. That check
+  prevents accidents; like the admission one it is not a barrier against processes under the
+  same user. The record binds the project (key and physical root), the remote (name, URL and push
+  URL as git reports them), the checked-out branch, the HEAD commit, an explicit list of
+  operations (required; `push`, `push-force`, `push-delete`, `pr-<verb>`, `release-<verb>`) and an
+  expiry (default 30 minutes, at most 24 hours). One record covers every listed operation until
+  it expires: no per-command confirmation. Authorize the commit you want delivered, after it
+  exists: a later commit changes the SHA and needs a new authorization. `revoke` is the rollback
+  and needs no terminal.
+- Matching: a call is allowed only when the project, remote, branch, HEAD commit, every operation
+  and the time all match. `git push` must name the remote and exactly one branch
+  (`git push origin BRANCH`, `HEAD`, `BRANCH:BRANCH`; flags other than `-u`, `-n`, `-q`, `-v`,
+  `--force*` and `--delete` are refused). `gh` acts on the repository it resolves from the
+  remotes, so it is allowed only when the repository has exactly one remote, and `gh pr edit|merge|ready|comment`
+  accept no selector (they act on the pull request of the current branch). `-C`, `-c`,
+  `--git-dir`, `--work-tree`, `--repo`, `--hostname` and a `cd` in the same command are refused
+  (they point at another repository), and `gh api` writes and `git send-pack` can never be
+  authorized.
+- Integrity: the store is validated on every read (regular file, not a link, owned by the current
+  user, not group- or world-writable, known schema, every record well formed, keyed to this
+  project, at most 24h long, operations from the vocabulary). Anything else authorizes nothing.
+  The guard denies, for every role including the orchestrator, any write tool target, redirect
+  or command text that names the store (or `delivery-auth*`) and any `team delivery authorize`
+  run by an agent.
+- Every host reaches the same decision through `kairo team guard`: the router plugin for the main
+  session and for subagents, the Codex guard hook (now forwarding the hook `cwd`) and the OpenCode
+  guard plugin. `kairo-claude` and `kairo-codex` are transports, not roles: they hold no delivery
+  permission and `kairo-claude` stays excluded from launching the Deliverer (its child session is a
+  main session, which never delivers). The Deliverer launches only through its role agent
+  (`kairo-deliverer`), whose model and effort come from Kairo routing (Claude or Codex only).
+
+Residual risk (the guard is a pre-check on a tool call, not a sandbox, R5): the recognizer reads
+the command text, so a program that builds or runs a push itself (code assembled at run time, a
+git alias, a hook, a script that calls git) is not seen unless its command text names git or gh
+and a delivery verb (an interpreter command that does is denied as unreadable). A role with the
+`scoped-write` permission and ambient git credentials can therefore still push through such a
+path; the same holds for a process of the same user that writes the record file directly, and for
+the Claude Code tool paths no hook sees (an MCP server that pushes, a tool that does not pass
+through a PreToolUse hook). The check also trusts the working directory the host reports for the
+call. These are named, not closed: removing the ambient credential from non-delivery roles is
+the only complete control.
+
 Codex registration: the prompt pacing hook (`UserPromptSubmit`) and this guard
 (`PreToolUse`) are planned separately in `~/.codex/hooks.json`. `kairo setup`,
 `kairo sync` and `kairo update` keep pacing current but never add the guard; a

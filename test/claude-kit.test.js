@@ -85,7 +85,7 @@ test('available responsibilities render read-only agents; only the Researcher ge
 test('unchanged core agents retain bytes; test runner uses the split-role name', () => {
   const digest = name => createHash('sha256').update(renderKitAgent(name).content).digest('hex').slice(0, 16);
   assert.deepEqual(Object.fromEntries(CORE_NAMES.map(name => [name, digest(name)])), {
-    'kairo-technical-lead': '7ab4881eae16b064', 'kairo-builder': '7e220571a5990f25', 'kairo-deliverer': '40441c9bd7238e6b',
+    'kairo-technical-lead': '7ab4881eae16b064', 'kairo-builder': '7e220571a5990f25', 'kairo-deliverer': '646d11aa1738e6f4',
     'kairo-explorer': 'cd87e5ef20721814', 'kairo-reviewer': '6c879aaaa77f1d6d', 'kairo-test-repro-runner': '39b1d804df218f15'
   });
 });
