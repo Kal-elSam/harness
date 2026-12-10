@@ -51,6 +51,7 @@ async function bindRuntime(homeDir, cli = '// bound cli\n', { runtimeName = '1.0
   await writeFile(join(runtimeRoot, 'kairo-managed.json'), JSON.stringify(identity));
   await writeFile(join(runtimeRoot, 'bin/kairo.js'), cli);
   const nodePath = join(dirname(homeDir), nodeName);
+  await mkdir(dirname(nodePath), { recursive: true });
   if (nodeStub) { await writeFile(nodePath, '#!/bin/sh\nprintf \'%s\\n\' "$@"\n'); await chmod(nodePath, 0o755); } else await symlink(process.execPath, nodePath);
   const state = { schema: 'kairo.managed-state/v1', compatibility: MANAGED_COMPATIBILITY, packageName: identity.packageName, packageVersion: '1.0.0',
     pluginVersion: '0.9.1', sourceCommit: identity.sourceCommit, archiveSha256: 'b'.repeat(64), receiptSha256: 'c'.repeat(64), runtimeRoot,
@@ -370,6 +371,20 @@ test('U6 A6a: for a space, an apostrophe, a double quote, a dollar, a backtick a
       assert.deepEqual(lines.slice(0, 5), [bound.cliPath, 'team', 'exec', '--provider', 'codex'], `${what} via ${path}`);
     }
   }));
+});
+
+test('U6 A6e: a bound path that itself contains the text `kairo team` is bound exactly once: the three wrappers are identical and both exact paths reach the shell as separate arguments', async () => {
+  const w = await syncWorld();
+  const bound = await bindRuntime(w.homeDir, undefined, { runtimeName: '1.0.0-a kairo team b', nodeName: 'foo kairo team/node kairo team', nodeStub: true });
+  assert.ok(bound.nodePath.includes('kairo team') && bound.cliPath.includes('kairo team'));
+  const wrappers = await threeWrappers(w, bound);
+  assert.equal(wrappers.kit, wrappers['roles sync'], 'kit and roles sync write the same wrapper');
+  assert.equal(wrappers['managed update'], wrappers['roles sync'], 'and so does the managed update');
+  const quoted = value => `"${value.replace(/[\\"$`]/g, '\\$&')}"`;
+  assert.equal(wrappers.kit.split(`${quoted(bound.nodePath)} ${quoted(bound.cliPath)} team `).length - 1, 2, 'each of the two `kairo team` commands of the wrapper is bound once');
+  for (const [path, content] of Object.entries(wrappers)) {
+    assert.deepEqual((await runWrapper(content, await fresh())).slice(0, 5), [bound.cliPath, 'team', 'exec', '--provider', 'codex'], path);
+  }
 });
 
 test('U6 A6b: a control character in a bound path is refused by roles sync, the kit and the managed update, and no file is written', async () => {

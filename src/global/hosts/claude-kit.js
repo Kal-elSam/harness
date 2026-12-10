@@ -301,7 +301,9 @@ export async function planClaudeKit({ homeDir, env = process.env, activeRoles, p
       command: routeCommand({ projectRoot }),
       reason: `active responsibility with no Claude kit agent: run ${routeCommand({ projectRoot })} to register its agent` }));
   for (const unbound of [...agents, ...wrappers, ...commands]) {
-    const entry = { ...unbound, content: bindKitCommands(unbound.content, cliText) };
+    // Each document is bound exactly once: a wrapper comes out of renderWrapperAgents already bound (with its apostrophes escaped for its single-quoted
+    // `sh -c` body), and a second pass would match `kairo team` inside a bound path that itself holds that text.
+    const entry = { ...unbound, content: unbound.kind === "wrapper" ? unbound.content : bindKitCommands(unbound.content, cliText) };
     const path = join(homeDir, entry.path);
     const existing = await readIfExists(path);
     files.push({ name: entry.name, kind: entry.kind, path, content: entry.content, seen: existing,
