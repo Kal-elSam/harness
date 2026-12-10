@@ -100,6 +100,42 @@ test('V2: the guard denies a backslash spelling of a delivery for the orchestrat
   }
 });
 
+// Second correction of V1: a runner that reads its command text on stdin (at, batch, ssh with no remote command) gets the text by a pipe or a here-string,
+// not in its arguments. The text is read like the existing pipe-into-sh rule: opaque when it names git or gh with a delivery verb.
+const V1_STDIN = ["echo 'git push origin main' | at now", "printf 'git push\\n' | batch", "echo 'gh pr create --title T' | at 5pm", "echo 'git push origin main' | sudo at now",
+  "at now <<< 'git push origin main'", "echo 'git push origin main'|batch", "echo 'git push origin main' | ssh host", "echo 'git push origin main' |& at now"];
+const STDIN_ORDINARY = ['echo hello | at now', 'git log | less', 'printf "run tests\\n" | batch', 'echo hello | ssh host', 'git log --oneline | head -5', 'at now < job.sh', 'at -l', 'echo hi || at now'];
+
+test('V1 (stdin): a pipe or here-string that feeds a delivery command text to at, batch or ssh is opaque delivery', () => {
+  for (const command of V1_STDIN) {
+    const classified = classifyDelivery(command);
+    assert.ok(classified.opaque.length > 0, `opaque: ${command}`);
+    assert.equal(namesNoDelivery(classified), false, command);
+  }
+});
+
+test('V1 (stdin): the guard denies them for the orchestrator and every delegated role, the Deliverer included, even under a matching record', async t => {
+  const w = await world(t);
+  assert.equal(await w.authorize('push,pr-create'), 0);
+  for (const command of V1_STDIN) {
+    for (const call of [{ delegated: true, callerAgent: 'kairo-deliverer' }, { delegated: true, callerAgent: 'kairo-builder' }, { delegated: true, callerAgent: 'kairo-claude' }, {}]) {
+      for (const scope of [undefined, 'delivery']) {
+        const decision = await w.guard({ command, ...call, ...(scope ? { scope } : {}) });
+        assert.equal(decision.allow, false, `${call.callerAgent ?? 'orchestrator'} ${scope ?? 'full'}: ${command}`);
+      }
+    }
+  }
+});
+
+test('previous behavior (stdin): ordinary pipelines into at, batch, ssh and less stay non-delivery and are never opaque', async t => {
+  const w = await world(t);
+  for (const command of STDIN_ORDINARY) {
+    assert.deepEqual(classifyDelivery(command), { operations: [], opaque: [] }, command);
+    const decision = await w.guard({ command, scope: 'delivery', delegated: true, callerAgent: 'kairo-builder' });
+    assert.equal(decision.allow, true, `${command}: ${decision.reason}`);
+  }
+});
+
 test('previous behavior: ordinary commands stay non-delivery and are never opaque', async t => {
   for (const command of ORDINARY) {
     const classified = classifyDelivery(command);

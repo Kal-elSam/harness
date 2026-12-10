@@ -53,6 +53,9 @@ const looksLikeDelivery = command => [command, command.replace(/['"\\]/g, '')]
   .some(text => /\b(?:git|gh)\b/.test(text) && /\b(?:push|send-pack|http-push|pr|release|api)\b/.test(text));
 // Programs that run a command text they are given as an argument (a remote shell, a terminal multiplexer, a watcher): the text is not read as a command.
 const COMMAND_TEXT_RUNNERS = new Set(['ssh', 'rsh', 'slogin', 'mosh', 'su', 'runuser', 'doas', 'pkexec', 'tmux', 'screen', 'watch', 'script', 'at', 'parallel']);
+// Programs that read the command text they run from stdin (`echo 'git push' | at now`, `batch <<< 'git push'`, `echo 'git push' | ssh host`): the text is in
+// the producer, not in their arguments. When one is fed by a pipe or a here-document and the command names a delivery, it is read like `echo ... | sh`.
+const STDIN_COMMAND_RUNNERS = new Set(['at', 'batch', 'ssh', 'rsh', 'slogin', 'mosh']);
 // Words after which the next word is a command again (a wrapper, a shell keyword): `env $X push`, `timeout 30 $X`, `do $X`.
 const COMMAND_PREFIXES = new Set(['env', 'sudo', 'command', 'exec', 'nohup', 'nice', 'ionice', 'time', 'timeout', 'xargs', 'builtin', 'stdbuf', 'setsid', 'unbuffer', 'caffeinate', 'rtk',
   'if', 'then', 'else', 'elif', 'while', 'until', 'do', '!', '{']);
@@ -164,9 +167,14 @@ export function classifyDelivery(command, depth = 0) {
   if (typeof command !== 'string' || !command.trim()) return result;
   if (depth > 8) { result.opaque.push('shell nesting exceeds the classifier limit'); return result; }
   const parts = [[]];
+  let previous = '';
   for (const token of shellTokens(command)) {
-    if (/^[|;&()\n]$/.test(token)) parts.push([]);
-    else parts.at(-1).push(token);
+    if (/^[|;&()\n]$/.test(token)) {
+      // `a | b` and `a |& b` feed b by a pipe; `a || b` does not (the second bar starts an empty part).
+      if (token === '&' && previous === '|' && !parts.at(-1).length) parts.at(-1).fed = true;
+      else parts.push(Object.assign([], { fed: token === '|' && parts.at(-1).length > 0 }));
+    } else parts.at(-1).push(token);
+    previous = token;
   }
   let cwdChanged = false;
   const found = [];
@@ -217,6 +225,10 @@ export function classifyDelivery(command, depth = 0) {
       }
       if (COMMAND_TEXT_RUNNERS.has(executable) && looksLikeDelivery(tokens.join(' ')) || executable === 'env' && words.slice(i + 1).some(arg => /^(?:-[A-Za-z]*S|--split-string)/.test(arg)) && looksLikeDelivery(words.join(' '))) {
         result.opaque.push(`${executable} runs a command text that names a delivery command`);
+        break;
+      }
+      if (STDIN_COMMAND_RUNNERS.has(executable) && (tokens.fed || words.includes('<<')) && looksLikeDelivery(command)) {
+        result.opaque.push(`${executable} runs a command text read from stdin that names a delivery command`);
         break;
       }
       if (INTERPRETERS.test(executable) && looksLikeDelivery(command)) {

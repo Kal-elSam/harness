@@ -583,7 +583,10 @@ path word, for example `$(echo git) push`, `$X push`, `/usr/bin/g?t push`), a gi
 built at run time (`git $V origin x`), `eval` and `sh -c` of a text built by the outer shell
 (`eval "$X"`, `sh -c "$CMD"`, `bash -c "cd $DIR && npm test"`: use single quotes or write the text
 literally), and a remote or command-text runner (`ssh`, `su -c`, `tmux`, `screen`, `watch`, `script`,
-`at`, `parallel`, `env -S`) whose text names git or gh with a delivery verb. A backslash inside a
+`at`, `parallel`, `env -S`) whose text names git or gh with a delivery verb. A runner that reads its
+command text from stdin (`at`, `batch`, `ssh` with no remote command) fed by a pipe or a here-document
+is read like `echo ... | sh`: `echo 'git push origin main' | at now` and `printf 'git push\n' | batch`
+are opaque, while `echo hello | at now` and `git log | less` are not. A backslash inside a
 word is removed like the shell does, so `g\it push` and `\git push` are the plain push. Ordinary
 commands (`git status`, `git log`, `gh pr view`, `npm test`, `make build`, a `$HOME/bin/tool` path)
 are not opaque. The router plugin text guard reads backslashes the same way.
