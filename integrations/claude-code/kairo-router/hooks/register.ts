@@ -440,7 +440,12 @@ async function readPlan($: EngineInterface, cwd?: string): Promise<PlanRead> {
         // verdict of the transport is the core's too; a route-named agent, an absent roleAgentName or a denied transport keep today's denial.
         const viaTransport = typeof route.launchTransport === 'string' && route.launchTransport.trim() ? route.launchTransport.trim() : null
         if (row.launchDenial && viaTransport && native && row.provider === 'claude' && !(typeof route.targetAgent === 'string' && route.targetAgent.trim())) {
-          if (!(await agentDenial($, viaTransport, cwd))) row.launchDenial = undefined
+          // Only an explicit allow verdict clears the denial: a timeout, a failed or malformed answer or a missing verdict is no permission (fail closed).
+          if (await agentAllowed($, viaTransport, cwd)) row.launchDenial = undefined
+        }
+        // L2 U4 (P2): the core's reason a delivering role is not launched through the installed transport, in front of the denial that stands (the table cuts a reason at 60 characters). Carried, never derived.
+        if (row.launchDenial && native && row.provider === 'claude' && typeof route.launchTransportRefusal === 'string' && route.launchTransportRefusal.trim()) {
+          row.launchDenial = `${route.launchTransportRefusal.trim()} ${row.launchDenial}`
         }
       } catch { /* Preserve the existing fail-open behavior when Kairo is unavailable. */ }
     }))
@@ -638,6 +643,15 @@ async function agentDenial($: EngineInterface, agent: string | undefined, cwd?: 
     const verdict = JSON.parse(ran.stdout)
     return verdict?.allowed === false && typeof verdict.reason === 'string' && verdict.reason ? verdict.reason : undefined
   } catch { return undefined }
+}
+
+/** True only when check-agent answered (exit 0, in time) with a JSON verdict whose `allowed` is explicitly true. Any other outcome is not an allow. */
+async function agentAllowed($: EngineInterface, agent: string, cwd?: string): Promise<boolean> {
+  try {
+    const ran = await bounded(() => runKairo($, ['team', 'check-agent', '--agent', agent, ...(cwd ? ['--cwd', cwd] : []), '--json'], { timeoutMs: 2000 }))
+    if (ran.timedOut || ran.exitCode !== 0) return false
+    return JSON.parse(ran.stdout)?.allowed === true
+  } catch { return false }
 }
 
 /** One spelling for a path: forward slashes, resolved against `cwd`, with `.`, `..` and repeated separators collapsed. */

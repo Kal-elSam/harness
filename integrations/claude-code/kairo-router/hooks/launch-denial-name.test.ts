@@ -10,7 +10,7 @@ const planFor = (role: string, provider: string) => ({
   orchestrator: { role: 'orchestrator', model: 'Opus 5.5', permission: 'default' },
   rows: [{ role, provider, modelId: 'm', displayName: 'M', decision: 'ROUTED' }],
 })
-function world(on: On, role: string, provider: string, route: Record<string, unknown>, allowed: string[] = []) {
+function world(on: On, role: string, provider: string, route: Record<string, unknown>, allowed: string[] = [], transportAnswer?: { exitCode?: number, stdout?: string, timedOut?: boolean }) {
   const argvs: string[][] = []
   const prompts: Array<Record<string, unknown>> = []
   on('env.get', (_, e) => ({ value: e.name === 'HOME' ? '/home/u' : undefined }))
@@ -25,7 +25,9 @@ function world(on: On, role: string, provider: string, route: Record<string, unk
     switch (argv[2]) {
       case 'routes': return out(planFor(role, provider))
       case 'route': return out({ decision: 'ROUTED', provider, targetModel: 'm', ...route })
-      case 'check-agent': return out(allowed.includes(argv[argv.indexOf('--agent') + 1]) ? { allowed: true } : { allowed: false, reason: 'denied for the test' })
+      case 'check-agent':
+        if (transportAnswer && argv[argv.indexOf('--agent') + 1] === 'kairo-claude') return { value: { exitCode: 0, stdout: '', stderr: '', timedOut: false, ...transportAnswer } }
+        return out(allowed.includes(argv[argv.indexOf('--agent') + 1]) ? { allowed: true } : { allowed: false, reason: 'denied for the test' })
       default: return { value: { exitCode: 1, stdout: '', stderr: '', timedOut: false } }
     }
   })
@@ -124,4 +126,58 @@ test('U4: a null roleAgentName is unlaunchable even with a launchTransport', asy
   await planContext($)
   expect(w.checked()).toEqual([])
   expect(w.context()).toContain('unlaunchable: Claude: no native agent is registered')
+})
+
+// L2 U4 correction P1: a missing answer is not a permission. The denial of the role agent is cleared only by an EXPLICIT allow verdict of check-agent for the
+// transport; a timeout, a non-zero exit, malformed output, a verdict without a boolean `allowed` and an explicit deny all keep it (fail closed).
+const viaTransportRoute = { roleAgentName: 'kairo-explorer', launchTransport: 'kairo-claude' }
+const failClosed: Array<[string, { exitCode?: number, stdout?: string, timedOut?: boolean }]> = [
+  ['a timeout', { timedOut: true, stdout: JSON.stringify({ allowed: true }) }],
+  ['a non-zero exit', { exitCode: 2, stdout: JSON.stringify({ allowed: true }) }],
+  ['malformed JSON', { stdout: '{not json' }],
+  ['empty output', { stdout: '' }],
+  ['a verdict without the allowed field', { stdout: JSON.stringify({ reason: 'no verdict' }) }],
+  ['a verdict whose allowed is not a boolean', { stdout: JSON.stringify({ allowed: 'yes' }) }],
+  ['an explicit deny', { stdout: JSON.stringify({ allowed: false, reason: 'transport denied' }) }],
+]
+for (const [label, answer] of failClosed) test(`U4 P1: ${label} from check-agent for the transport keeps the denial of the role agent`, async ($, on) => {
+  const w = world(on, 'Explorer', 'claude', viaTransportRoute, [], answer)
+  await planContext($)
+  expect(w.checked()).toEqual(['kairo-explorer', 'kairo-claude'])
+  expect(w.context()).toContain('unlaunchable: denied for the test')
+  expect(w.context()).not.toContain('Explorer | M (claude) | routed')
+})
+
+test('U4 P1: an explicit allow verdict for the transport clears the denial', async ($, on) => {
+  const w = world(on, 'Explorer', 'claude', viaTransportRoute, [], { stdout: JSON.stringify({ allowed: true }) })
+  await planContext($)
+  expect(w.context()).toContain('Explorer | M (claude) | routed')
+  expect(w.context()).not.toContain('unlaunchable')
+})
+
+// L2 U4 correction P2: the core carries the reason a delivering role is not launched through the transport (`launchTransportRefusal`); the plugin only
+// appends it to the denial of the role agent, and derives nothing. Without the field the denial is what it was.
+const REFUSAL = 'Not via kairo-claude until L2 T6 (MA55) authorizes delivery.'
+test('U4 P2: a Claude Deliverer row with a launchTransportRefusal names L2 T6 and MA55 in its unlaunchable reason', async ($, on) => {
+  const w = world(on, 'Deliverer', 'claude', { roleAgentName: 'kairo-deliverer', launchTransportRefusal: REFUSAL }, ['kairo-claude'])
+  await planContext($)
+  expect(w.checked()).toEqual(['kairo-deliverer'])
+  // The table cuts a reason at 60 characters: the refusal leads the denial that stands, so L2 T6 and MA55 survive the cut.
+  expect(w.context()).toContain(`unlaunchable: ${REFUSAL.slice(0, 40)}`)
+  expect(w.context()).toContain('L2 T6')
+  expect(w.context()).toContain('MA55')
+})
+
+test('U4 P2: without launchTransportRefusal the Deliverer denial is unchanged, and a refusal never makes a row launchable or replaces a route-named agent check', async ($, on) => {
+  const plain = world(on, 'Deliverer', 'claude', { roleAgentName: 'kairo-deliverer' }, ['kairo-claude'])
+  await planContext($)
+  expect(plain.context()).toContain('unlaunchable: denied for the test')
+  expect(plain.context()).not.toContain('T6')
+})
+
+test('U4 P2: a non-string launchTransportRefusal is ignored', async ($, on) => {
+  const w = world(on, 'Deliverer', 'claude', { roleAgentName: 'kairo-deliverer', launchTransportRefusal: 7 }, ['kairo-claude'])
+  await planContext($)
+  expect(w.context()).toContain('unlaunchable: denied for the test')
+  expect(w.context()).not.toContain('T6')
 })

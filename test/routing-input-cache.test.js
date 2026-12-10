@@ -13,6 +13,7 @@ import { accountLedgerPath, authorityKeyPath, issueGrant } from '../src/global/t
 import { writeProjectStrategy } from '../src/global/team/project-strategy-store.js';
 import { readTaskAdmissionInputs, readTeamRoute, routingInputCachePath, ROUTING_INPUT_CACHE_SCHEMA } from '../src/global/team/routing-input-cache.js';
 import { EVIDENCE } from './helpers/synthetic-evidence.js';
+import { TRANSPORT_DELIVERY_REFUSAL } from '../src/global/hosts/transport-agents.js';
 
 const MIN = 60000;
 const HOUR = 3600000;
@@ -264,6 +265,24 @@ test('L2 U4: no launchTransport for a delivering role, a role that is not a resp
   const codex = await f.route({ activeHost: 'claude-code' }, { userHome: user, readTeamRouteDecided: async () => ({ decision: 'ROUTED', role: 'Explorer', provider: 'codex', model: { modelId: 'gpt' } }) });
   assert.equal(Object.hasOwn(codex, 'launchTransport'), false);
   assert.equal(Object.hasOwn(await f.route({ activeHost: 'codex' }, { userHome: user }), 'launchTransport'), false);
+});
+
+test('L2 U4 P2: a Claude Deliverer route with kairo-claude installed carries launchTransportRefusal (the shared reason, naming L2 T6 and MA55) and no launchTransport; without kairo-claude, or for another role, provider or host, neither field', async t => {
+  const f = await claudeRoleFixture(t, 'Explorer');
+  const user = join(f.home, 'user');
+  const none = await routeOn(f, user, 'Deliverer');
+  assert.equal(Object.hasOwn(none, 'launchTransportRefusal'), false, 'not installed: the route is what it was');
+  await installTransport(user);
+  const route = await routeOn(f, user, 'Deliverer');
+  assert.equal(Object.hasOwn(route, 'launchTransport'), false);
+  assert.equal(route.launchTransportRefusal, TRANSPORT_DELIVERY_REFUSAL('kairo-claude'));
+  assert.match(route.launchTransportRefusal, /L2 T6/);
+  assert.match(route.launchTransportRefusal, /MA55/);
+  for (const [label, answer] of [['another role', await routeOn(f, user)], ['a custom role', await routeOn(f, user, 'Claude')],
+    ['a non-Claude route', await f.route({ activeHost: 'claude-code' }, { userHome: user, readTeamRouteDecided: async () => ({ decision: 'ROUTED', role: 'Deliverer', provider: 'codex', model: { modelId: 'gpt' } }) })],
+    ['another host', await f.route({ activeHost: 'codex' }, { userHome: user, readTeamRouteDecided: customStub('Deliverer') })]]) {
+    assert.equal(Object.hasOwn(answer, 'launchTransportRefusal'), false, label);
+  }
 });
 
 // ---- L14 R2: the catalog's own failure shape (a roles file that exists but cannot be read, parsed or validated) means the containment of a custom role is UNKNOWN ----

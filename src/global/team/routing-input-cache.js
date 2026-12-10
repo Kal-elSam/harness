@@ -14,7 +14,7 @@ import { mkdir, readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { harnessHomePaths, resolveHomeDir } from '../paths.js';
 import { resolveActiveHost, hostAllowsProvider, hostTransport } from '../hosts/active-host.js';
-import { fallbackTransportFor } from '../hosts/transport-agents.js';
+import { TRANSPORT_DELIVERY_REFUSAL, fallbackTransportFor } from '../hosts/transport-agents.js';
 import { listResponsibilities } from '../intelligence/responsibility-registry.js';
 import { projectKeyForPath } from '../next/project-key.js';
 import { writeAtomicText } from '../runtime/write-atomic-json.js';
@@ -299,8 +299,9 @@ export async function readTeamRoute(args, deps = {}) {
     // L2 U4: the contained transport that launches this Claude responsibility when no role agent is installed, an additive optional field present only
     // when it applies: the host is Claude Code, the role is a responsibility whose permission allows a transport launch (a delivering role has none until
     // T6, MA55) and kairo-claude is installed. The plugin's plan table reads it; nothing is derived there. Same rule as the team tree (fallbackTransportFor).
+    // `launchTransportRefusal` (P2): for a delivering role with an installed kairo-claude, the reason it is not launched through it (L2 T6, MA55), so the plan table can say so.
     const transport = launchTransportOf({ route, role, catalog, args, deps, projectRoot });
-    return { ...route, containment: containment ?? null, roleAgentName: roleAgent, ...(transport ? { launchTransport: transport } : {}) };
+    return { ...route, containment: containment ?? null, roleAgentName: roleAgent, ...transport };
   } catch {
     // L13 (R2): the registry could not be read, so the role's containment is unknown: the field is absent (never a value the upstream reader may have left), and the hook fails closed on it.
     const { containment: _unverified, ...unstated } = route;
@@ -308,18 +309,19 @@ export async function readTeamRoute(args, deps = {}) {
   }
 }
 
-function launchTransportOf({ route, role, catalog, args, deps, projectRoot }) {
-  // Additive and best effort: a failure here never touches the containment verdict, it only leaves the field out.
-  try { return launchTransportRead({ route, role, catalog, args, deps, projectRoot }); } catch { return null; }
+function launchTransportOf(input) {
+  // Additive and best effort: a failure here never touches the containment verdict, it only leaves the fields out.
+  try { return launchTransportRead(input); } catch { return {}; }
 }
 
 function launchTransportRead({ route, role, catalog, args, deps, projectRoot }) {
-  if (route.provider !== 'claude' || resolveActiveHost({ host: args.activeHost }).id !== 'claude-code') return null;
-  if (!listResponsibilities(catalog).some(entry => entry.role === role)) return null;
+  if (route.provider !== 'claude' || resolveActiveHost({ host: args.activeHost }).id !== 'claude-code') return {};
+  if (!listResponsibilities(catalog).some(entry => entry.role === role)) return {};
+  const available = fallbackTransportFor(route.provider);
+  const file = `${available}.md`;
+  if (![join(projectRoot, '.claude', 'agents', file), join(deps.userHome ?? homedir(), '.claude', 'agents', file)].some(existsSync)) return {};
   const transport = fallbackTransportFor(route.provider, catalog.registry[role]?.permission ?? null);
-  if (!transport) return null;
-  const file = `${transport}.md`;
-  return [join(projectRoot, '.claude', 'agents', file), join(deps.userHome ?? homedir(), '.claude', 'agents', file)].some(existsSync) ? transport : null;
+  return transport ? { launchTransport: transport } : { launchTransportRefusal: TRANSPORT_DELIVERY_REFUSAL(available) };
 }
 
 async function readTeamRouteDecided({ role, agent, provider, cwd, activeHost, homeDir = resolveHomeDir(), taskId, admissionContract, launchProtocol, launchFacts, occupancyTaskId, bootstrap = false, localOnly = false, reviewRisks }, deps = {}) {

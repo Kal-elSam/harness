@@ -8,7 +8,7 @@ import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MANAGED_COMPATIBILITY, ManagedRuntimeError, managedPaths } from '../src/global/runtime/managed-runtime.js';
-import { TRANSPORT_PROVIDERS, fallbackTransportFor, isTransportAgentName, transportAgentName } from '../src/global/hosts/transport-agents.js';
+import { TRANSPORT_DELIVERY_REFUSAL, TRANSPORT_PROVIDERS, fallbackTransportFor, isTransportAgentName, transportAgentName } from '../src/global/hosts/transport-agents.js';
 import claudeCode, { WRAPPER_COMMANDS, renderWrapperAgent } from '../src/global/hosts/claude-code.js';
 import { applyClaudeKit, planClaudeKit } from '../src/global/hosts/claude-kit.js';
 import { planOwnedWrappers, renderBoundWrapper } from '../src/global/hosts/claude-managed-router.js';
@@ -222,6 +222,7 @@ test('U4 rule 5b: the Deliverer row is unlaunchable through the transport and th
   assert.match(state.reason, /T6/);
   assert.match(state.reason, /MA55/);
   assert.equal(fallbackTransportFor('claude', 'authorized-delivery'), null);
+  assert.ok(TRANSPORT_DELIVERY_REFUSAL('kairo-claude').indexOf('MA55)') < 40, 'the router plan table cuts a reason at 60 characters: T6 and MA55 must come first');
   for (const permission of ['scoped-write', 'read-only', 'scratch-only', 'docs-only', null, undefined]) assert.equal(fallbackTransportFor('claude', permission), 'kairo-claude', String(permission));
   // The delivery commands stay denied for the transport, as rule 3 proved.
   assert.equal(guard('kairo-claude', 'git push').allow, false);

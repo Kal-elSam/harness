@@ -23,6 +23,8 @@ export const DELIVERY_PERMISSION = "authorized-delivery";
  */
 export const fallbackTransportFor = (provider, permission = null) => provider === "claude" && permission !== DELIVERY_PERMISSION ? transportAgentName("claude") : null;
 
-/** Why the transport does not launch a delivering role (appended to the reason the seat or row already carries). */
-export const TRANSPORT_DELIVERY_REFUSAL = (transport = transportAgentName("claude")) =>
-  `${transport} does not launch a role that delivers (push, PR, release): that waits for the delivery authorization of L2 T6 (MA55).`;
+/**
+ * Why the transport does not launch a delivering role. It leads the reason of a seat, a row or a plan row (the denial that stands follows it), and
+ * names L2 T6 and MA55 in its first 40 characters: the router's plan table cuts a whole reason at 60 characters.
+ */
+export const TRANSPORT_DELIVERY_REFUSAL = (transport = transportAgentName("claude")) => `Not via ${transport} until L2 T6 (MA55) authorizes delivery.`;
