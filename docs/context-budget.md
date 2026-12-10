@@ -8,7 +8,7 @@ Kairo puts several kinds of text into an agent host session. This budget measure
 | --- | --- | --- |
 | `managed-block` | `buildManagedBody` in `src/global/managed-body.js` | Body between `<!-- harness:managed:start -->` and `<!-- harness:managed:end -->`, rendered from the repository's bundled component catalog for the claude adapter. A fixed fake home (`/home/budget`) keeps paths deterministic. Your installed `~/.claude/CLAUDE.md` is not read. |
 | `claude-md-block` | `renderClaudeMdSection` in `src/global/hosts/claude-kit.js` | The block `kairo setup` writes between the `kairo:claude-md` markers, markers included. |
-| `agent-description:kairo-<provider>` | `renderWrapperAgent` in `src/global/hosts/claude-code.js` | The `description:` value of each provider wrapper agent, which is what a session lists. |
+| `agent-description:kairo-<provider>` | `renderWrapperAgent` in `src/global/hosts/claude-code.js` | The `description:` value of each installed wrapper agent (the provider wrappers and, since L2 U4, the contained Claude transport `kairo-claude`), which is what a session lists. |
 | `agent-file:kairo-<provider>` | same | The full wrapper agent definition file. |
 | `kit-agent-description:<name>` | `renderKitAgent` over every entry of `KIT_AGENTS` in `src/global/hosts/claude-kit.js` | The `description:` value of each native Kairo agent (the six core agents and every catalog role that has a kit agent), including its quotes. `KIT_AGENTS` is the pool of renderable agents, not what setup installs: setup registers the six baseline agents plus the project's active responsibilities (L2 U3), so a session lists fewer descriptions than this table. |
 | `kit-agent-file:<name>` | same | The full native agent definition file. |
@@ -58,6 +58,8 @@ L2 U3 (2026-12-09, owner decision: derived names): `kairo-technical-lead` and `k
 | `agent-file:kairo-cursor` | 3109 | 3109 |
 | `agent-description:kairo-gemini` | 55 | 55 |
 | `agent-file:kairo-gemini` | 3109 | 3109 |
+| `agent-description:kairo-claude` | 55 | 55 |
+| `agent-file:kairo-claude` | 3138 | 3138 |
 | `kit-agent-description:kairo-builder` | 137 | 137 |
 | `kit-agent-file:kairo-builder` | 1359 | 1359 |
 | `kit-agent-description:kairo-explorer` | 132 | 132 |

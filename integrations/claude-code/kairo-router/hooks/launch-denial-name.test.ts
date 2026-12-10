@@ -10,7 +10,7 @@ const planFor = (role: string, provider: string) => ({
   orchestrator: { role: 'orchestrator', model: 'Opus 5.5', permission: 'default' },
   rows: [{ role, provider, modelId: 'm', displayName: 'M', decision: 'ROUTED' }],
 })
-function world(on: On, role: string, provider: string, route: Record<string, unknown>) {
+function world(on: On, role: string, provider: string, route: Record<string, unknown>, allowed: string[] = []) {
   const argvs: string[][] = []
   const prompts: Array<Record<string, unknown>> = []
   on('env.get', (_, e) => ({ value: e.name === 'HOME' ? '/home/u' : undefined }))
@@ -25,7 +25,7 @@ function world(on: On, role: string, provider: string, route: Record<string, unk
     switch (argv[2]) {
       case 'routes': return out(planFor(role, provider))
       case 'route': return out({ decision: 'ROUTED', provider, targetModel: 'm', ...route })
-      case 'check-agent': return out({ allowed: false, reason: 'denied for the test' })
+      case 'check-agent': return out(allowed.includes(argv[argv.indexOf('--agent') + 1]) ? { allowed: true } : { allowed: false, reason: 'denied for the test' })
       default: return { value: { exitCode: 1, stdout: '', stderr: '', timedOut: false } }
     }
   })
@@ -80,4 +80,48 @@ test('F3 previous behavior: a non-Claude provider still evaluates its kairo-<pro
   const w = world(on, 'Builder', 'codex', {})
   await planContext($)
   expect(w.checked()).toEqual(['kairo-codex'])
+})
+
+// L2 U4 follow-up: a Claude route with no installed role agent but an installed kairo-claude is launchable through it (the core's route says so in
+// `launchTransport`, with the same rule as the team tree, the Deliverer exclusion included); the plugin derives nothing. Without it, today's denial.
+test('U4: a denied role agent with launchTransport kairo-claude (allowed by the core) is launchable through the transport', async ($, on) => {
+  const w = world(on, 'Explorer', 'claude', { roleAgentName: 'kairo-explorer', launchTransport: 'kairo-claude' }, ['kairo-claude'])
+  await planContext($)
+  expect(w.checked()).toEqual(['kairo-explorer', 'kairo-claude'])
+  expect(w.context()).not.toContain('unlaunchable')
+  expect(w.context()).toContain('Explorer | M (claude) | routed')
+})
+
+test('U4: without launchTransport the denial of a Claude route with no role agent is what it was, and the transport is never evaluated', async ($, on) => {
+  const w = world(on, 'Explorer', 'claude', { roleAgentName: 'kairo-explorer' }, ['kairo-claude'])
+  await planContext($)
+  expect(w.checked()).toEqual(['kairo-explorer'])
+  expect(w.context()).toContain('unlaunchable: denied for the test')
+})
+
+test('U4: a Deliverer route carries no launchTransport (the core excludes it until T6): the row stays unlaunchable', async ($, on) => {
+  const w = world(on, 'Deliverer', 'claude', { roleAgentName: 'kairo-deliverer' }, ['kairo-claude'])
+  await planContext($)
+  expect(w.checked()).toEqual(['kairo-deliverer'])
+  expect(w.context()).toContain('unlaunchable: denied for the test')
+})
+
+test('U4: the transport is launchable only when the core allows it, and never overrides a route-named agent or a missing role agent name', async ($, on) => {
+  const denied = world(on, 'Explorer', 'claude', { roleAgentName: 'kairo-explorer', launchTransport: 'kairo-claude' }, [])
+  await planContext($)
+  expect(denied.context()).toContain('unlaunchable: denied for the test')
+})
+
+test('U4: a route-named agent that is denied stays denied; a null roleAgentName stays unlaunchable', async ($, on) => {
+  const named = world(on, 'Builder', 'claude', { targetAgent: 'team-builder', roleAgentName: 'kairo-builder', launchTransport: 'kairo-claude' }, ['kairo-claude'])
+  await planContext($)
+  expect(named.checked()).toEqual(['team-builder'])
+  expect(named.context()).toContain('unlaunchable: denied for the test')
+})
+
+test('U4: a null roleAgentName is unlaunchable even with a launchTransport', async ($, on) => {
+  const w = world(on, 'Claude', 'claude', { roleAgentName: null, launchTransport: 'kairo-claude' }, ['kairo-claude'])
+  await planContext($)
+  expect(w.checked()).toEqual([])
+  expect(w.context()).toContain('unlaunchable: Claude: no native agent is registered')
 })

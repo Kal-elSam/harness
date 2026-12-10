@@ -8,11 +8,14 @@ export const WRAPPER_COMMANDS = Object.freeze({ codex: ["codex"], opencode: ["op
 
 /**
  * The wrapper of a CONTAINED Claude launch (L1): `kairo-claude` runs the delegated task through `kairo team exec --provider claude`, which
- * runs a read-only or scratch-only role under srt with deny-by-default writes. It is rendered by the same renderWrapperAgent, but it is
- * deliberately NOT in WRAPPER_COMMANDS: that table drives renderWrapperAgents (the agent files a sync installs), and activating the
- * contained path globally is a separate, explicitly authorized step. Nothing here installs a file.
+ * runs a read-only or scratch-only role under srt with deny-by-default writes. It is rendered by the same renderWrapperAgent. It stays out of
+ * WRAPPER_COMMANDS (the provider CLI wrappers, whose table and measured context budget are unchanged) and is added to the installed set by
+ * INSTALLED_WRAPPER_COMMANDS below (L2 U4): the Claude kit and a managed update install and re-pin it like every other owned wrapper, when a
+ * Claude CLI is on PATH. It is a transport, never a role (src/global/hosts/transport-agents.js).
  */
 export const CONTAINED_WRAPPER_COMMANDS = Object.freeze({ claude: ["claude"] });
+/** Every wrapper a sync installs and a managed update re-pins: the provider CLI wrappers, then the contained Claude one. */
+export const INSTALLED_WRAPPER_COMMANDS = Object.freeze({ ...WRAPPER_COMMANDS, ...CONTAINED_WRAPPER_COMMANDS });
 /** Every provider that has a kairo-PROVIDER transport wrapper: the installed ones plus the contained Claude one. */
 export const WRAPPER_PROVIDERS = TRANSPORT_PROVIDERS;
 
@@ -78,7 +81,7 @@ host.renderRoleFile = (role, pick) => {
   return { ...rendered, wrapperAgent: transportAgentName(pick.adapterId), wrapperPath: renderWrapperAgent(pick.adapterId).path };
 };
 host.renderWrapperAgent = renderWrapperAgent;
-host.renderWrapperAgents = ({ env = process.env } = {}) => Object.entries(WRAPPER_COMMANDS)
+host.renderWrapperAgents = ({ env = process.env } = {}) => Object.entries(INSTALLED_WRAPPER_COMMANDS)
   .filter(([, commands]) => hasCommand(commands, env))
   .map(([provider]) => ({ role: transportAgentName(provider), provider, ...renderWrapperAgent(provider) }));
 

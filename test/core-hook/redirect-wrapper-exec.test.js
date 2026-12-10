@@ -246,8 +246,8 @@ test('containment: core and hook validate the containment field identically, and
 });
 
 // ---- L1: kairo-claude is renderable, routed through team exec, and not part of what a sync installs ----------------------------------------------
-import host, { WRAPPER_COMMANDS, WRAPPER_PROVIDERS, CONTAINED_WRAPPER_COMMANDS } from '../../src/global/hosts/claude-code.js';
-test('renderWrapperAgent("claude") renders kairo-claude through `kairo team exec --provider claude`; it is rendering only, never part of the installed wrapper set', () => {
+import host, { WRAPPER_COMMANDS, WRAPPER_PROVIDERS, CONTAINED_WRAPPER_COMMANDS, INSTALLED_WRAPPER_COMMANDS } from '../../src/global/hosts/claude-code.js';
+test('renderWrapperAgent("claude") renders kairo-claude through `kairo team exec --provider claude`; the provider wrapper table is unchanged and a sync installs it only when a Claude CLI is on PATH (L2 U4)', () => {
   const { path, content } = renderWrapperAgent('claude');
   assert.equal(path, '.claude/agents/kairo-claude.md');
   assert.match(content, /^name: kairo-claude$/m);
@@ -255,9 +255,10 @@ test('renderWrapperAgent("claude") renders kairo-claude through `kairo team exec
   assert.match(content, /<!-- kairo-role: v1 host=claude-code role=kairo-claude -->/);
   assert.equal(renderWrapperAgent('codex').content.replaceAll('codex', 'claude'), content, 'same structure as every other transport wrapper: only the provider differs');
   assert.deepEqual(Object.keys(CONTAINED_WRAPPER_COMMANDS), ['claude']);
-  assert.equal(Object.hasOwn(WRAPPER_COMMANDS, 'claude'), false, 'the installed set is unchanged: activating the contained wrapper is a separate, explicit step');
+  assert.equal(Object.hasOwn(WRAPPER_COMMANDS, 'claude'), false, 'the provider wrapper table is unchanged: the contained wrapper joins the installed set through INSTALLED_WRAPPER_COMMANDS');
+  assert.deepEqual(Object.keys(INSTALLED_WRAPPER_COMMANDS), [...Object.keys(WRAPPER_COMMANDS), 'claude']);
   assert.deepEqual(WRAPPER_PROVIDERS, [...Object.keys(WRAPPER_COMMANDS), 'claude']);
-  assert.equal(host.renderWrapperAgents({ env: {} }).some(entry => entry.path.endsWith('kairo-claude.md')), false, 'a sync does not install kairo-claude');
+  assert.equal(host.renderWrapperAgents({ env: {} }).some(entry => entry.path.endsWith('kairo-claude.md')), false, 'no Claude CLI on PATH: a sync installs no kairo-claude');
   assert.throws(() => renderWrapperAgent('nope'), /Unsupported wrapper provider/);
 });
 

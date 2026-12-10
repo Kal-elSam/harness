@@ -174,6 +174,22 @@
       "measuredAtCommit": "202f5a1ca5101efd707dff809e30fc09978e2830",
       "input": "full agent definition file rendered by renderWrapperAgent"
     },
+    "agent-description:kairo-claude": {
+      "baselineBytes": 55,
+      "baselineChars": 55,
+      "budgetBytes": 55,
+      "measuredAt": "2026-12-09",
+      "measuredAtCommit": "6ed6272859f7f851d5e729a9a1c1af20a4ac1056",
+      "input": "agent description line (what a session lists) rendered by renderWrapperAgent; L2 U4: the contained Claude transport is installed with the other wrappers, so it is measured too"
+    },
+    "agent-file:kairo-claude": {
+      "baselineBytes": 3138,
+      "baselineChars": 3138,
+      "budgetBytes": 3138,
+      "measuredAt": "2026-12-09",
+      "measuredAtCommit": "6ed6272859f7f851d5e729a9a1c1af20a4ac1056",
+      "input": "full agent definition file rendered by renderWrapperAgent; L2 U4: the contained Claude transport is installed with the other wrappers, so it is measured too"
+    },
     "kit-agent-description:kairo-builder": {
       "baselineBytes": 137,
       "baselineChars": 137,

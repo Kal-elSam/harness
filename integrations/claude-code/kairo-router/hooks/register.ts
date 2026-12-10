@@ -435,6 +435,13 @@ async function readPlan($: EngineInterface, cwd?: string): Promise<PlanRead> {
           : `kairo-${row.provider}`
         row.launchDenial = native ? await agentDenial($, native, cwd)
           : `${row.role}: no native agent is registered for this role (the route names none). Run kairo team roles sync to register agents.`
+        // L2 U4: a Claude role agent that is not installed launches through the contained transport the core's route names (`launchTransport`: it says so
+        // only for an installed kairo-claude and a role that may launch through a transport, so a delivering role never gets one until T6). The launch
+        // verdict of the transport is the core's too; a route-named agent, an absent roleAgentName or a denied transport keep today's denial.
+        const viaTransport = typeof route.launchTransport === 'string' && route.launchTransport.trim() ? route.launchTransport.trim() : null
+        if (row.launchDenial && viaTransport && native && row.provider === 'claude' && !(typeof route.targetAgent === 'string' && route.targetAgent.trim())) {
+          if (!(await agentDenial($, viaTransport, cwd))) row.launchDenial = undefined
+        }
       } catch { /* Preserve the existing fail-open behavior when Kairo is unavailable. */ }
     }))
     if (plan.rows.some((row: PlanRow) => row.launchDenial)) plan.fingerprint += JSON.stringify(plan.rows.map((row: PlanRow) => row.launchDenial ?? null))

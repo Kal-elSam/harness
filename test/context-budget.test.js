@@ -6,7 +6,7 @@ import { buildAdapterContext } from "../src/global/adapter-context.js";
 import claudeAdapter from "../src/global/adapters/claude.js";
 import { loadComponentCatalog } from "../src/global/load-component-catalog.js";
 import { buildManagedBody } from "../src/global/managed-body.js";
-import { WRAPPER_COMMANDS, renderWrapperAgent } from "../src/global/hosts/claude-code.js";
+import { INSTALLED_WRAPPER_COMMANDS, WRAPPER_COMMANDS, renderWrapperAgent } from "../src/global/hosts/claude-code.js";
 import { CLAUDE_MD_END, CLAUDE_MD_START, KIT_AGENTS, renderClaudeMdSection, renderKitAgent } from "../src/global/hosts/claude-kit.js";
 import { filterCodegraphContext } from "../src/global/team/claude-hooks.js";
 import { asks } from "../src/global/team/onboarding.js";
@@ -24,7 +24,8 @@ function renderManagedBody() {
   return buildManagedBody(context, { id: claudeAdapter.id, assets: claudeAdapter.assets });
 }
 
-const providers = Object.keys(WRAPPER_COMMANDS);
+// Every wrapper a sync installs is measured: the provider CLI wrappers and, since L2 U4, the contained Claude transport.
+const providers = Object.keys(INSTALLED_WRAPPER_COMMANDS);
 const descriptionOf = (content) => content.split("\n").find((line) => line.startsWith("description: ")).slice("description: ".length);
 
 // The CodeGraph addition is the stdout of `kairo team prompt-context`, which is filterCodegraphContext's output.

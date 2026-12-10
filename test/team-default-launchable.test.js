@@ -14,6 +14,7 @@ import { writeClaudeEntitlementCache } from '../src/global/observability/claude-
 import { buildDefaultPreset, formatDefaultPreset } from '../src/global/team/default-preset.js';
 import { NATIVE_AGENT_FOR_SEAT, mapSeatsToNativeAgents, parseAgentFile, readInstalledAgents, resolveSeatLaunch } from '../src/global/team/native-agent-map.js';
 import { loadProjectRoleCatalog, roleAgentName } from '../src/global/intelligence/role-catalog.js';
+import { renderWrapperAgent } from '../src/global/hosts/claude-code.js';
 
 const NOW = Date.parse('2026-11-23T12:00:00.000Z');
 const HOUR = 3_600_000;
@@ -158,10 +159,12 @@ async function seedWorld(home, models) {
     { label: 'Current week (all models)', usedPercent: 8, remainingPercent: 92, resetsAt: iso(NOW + 96 * HOUR) }] }, { now: () => at });
 }
 
-async function preset(t, { agents = NATIVE_KIT, withIndices = true } = {}) {
+async function preset(t, { agents = NATIVE_KIT, withIndices = true, wrappers = [] } = {}) {
   const home = await scratch(t);
   await seedWorld(home, aaModels(withIndices));
-  await installAgents(home, agents);
+  const agentsDir = await installAgents(home, agents);
+  // L2 U4: transport wrappers installed by the generator itself (kairo-claude has no fixture file).
+  for (const provider of wrappers) await writeFile(join(agentsDir, `kairo-${provider}.md`), renderWrapperAgent(provider).content);
   const service = createConversationService({ homeDir: home, now: () => NOW, accountScope: true, recoverRuns: async () => {}, writeRoutingInputCache: async () => {},
     readClaudeModels: () => ({ status: 'documented', models: MODELS.claude.map((id) => ({ id })) }) });
   return buildDefaultPreset({ service, homeDir: home, now: () => NOW, env: {}, userHome: home, independentSnapshots: withIndices ? tbench : [], officialSnapshots: [] });
@@ -277,6 +280,42 @@ test('launchability rows keep the canonical kairo-<slug> agent field; a role is 
   }
   assert.match(formatDefaultPreset(result), /Builder: kairo-builder: launchable \(through team-builder\)/);
   assert.ok(result.launchability.some((row) => row.launch.launchable), 'the native kit launches at least one seat');
+});
+
+test('L2 U4: with kairo-claude installed a Claude seat that no role-named agent launches runs through it, and nothing else changes', async (t) => {
+  const without = await preset(t);
+  const result = await preset(t, { wrappers: ['claude'] });
+  const bySeat = (r) => new Map(seatsOf(r).map((seat) => [`${seat.role}/${seat.provider}/${seat.modelId}`, seat]));
+  const before = bySeat(without);
+  let through = 0;
+  for (const [key, seat] of bySeat(result)) {
+    const was = before.get(key);
+    assert.ok(was, key);
+    const delivers = roleCatalog.registry[seat.role]?.permission === 'authorized-delivery';
+    if (delivers && seat.provider === 'claude' && !was.launch.launchable) {
+      // A delivering role never launches through the transport until T6 binds delivery authorization (MA55).
+      assert.equal(seat.launch.launchable, false, key);
+      assert.match(seat.launch.reason, /T6/, key);
+    } else if (seat.provider === 'claude' && !was.launch.launchable) {
+      through += 1;
+      assert.deepEqual({ agent: seat.launch.agent, source: seat.launch.source, launchable: seat.launch.launchable, modelPinned: seat.launch.modelPinned, reason: seat.launch.reason },
+        { agent: 'kairo-claude', source: 'governed-transport', launchable: true, modelPinned: false, reason: null }, key);
+    } else assert.deepEqual(seat.launch, was.launch, `${key}: the verdict of every other seat is what it was`);
+    assert.equal(seat.authorized, false, key);
+  }
+  assert.ok(through > 0, 'the control world has a Claude seat without a role-named agent');
+  assert.equal(result.launchSummary.launchable, without.launchSummary.launchable + through);
+  const seatProvider = (role) => seatsOf(result).find((seat) => seat.role === role)?.provider;
+  for (const row of result.launchability) {
+    const was = without.launchability.find((entry) => entry.role === row.role);
+    const viaTransport = seatProvider(row.role) === 'claude' && !was.launchable && roleCatalog.registry[row.role]?.permission !== 'authorized-delivery';
+    if (viaTransport) assert.deepEqual({ launchable: row.launchable, state: row.state, launchAgent: row.launchAgent, transport: row.transport, agent: row.agent },
+      { launchable: true, state: 'launchable', launchAgent: 'kairo-claude', transport: 'kairo-claude', agent: roleAgentName(row.role) }, row.role);
+    else { assert.equal(Object.hasOwn(row, 'transport'), false, row.role); assert.deepEqual({ ...row, launch: null, reason: null }, { ...was, launch: null, reason: null }, row.role); }
+  }
+  assert.ok(result.launchability.some((row) => row.transport === 'kairo-claude'));
+  assert.match(formatDefaultPreset(result), /: kairo-[a-z-]+: launchable \(through kairo-claude\)/);
+  assert.equal(formatDefaultPreset(without).includes('kairo-claude'), false, 'without the wrapper the output never names it');
 });
 
 test('previous behavior: readInstalledAgents reads names from frontmatter, else the file name, and survives an unreadable entry', async (t) => {

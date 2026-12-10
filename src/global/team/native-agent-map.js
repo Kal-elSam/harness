@@ -25,6 +25,7 @@ import { parseFrontmatterModel } from '../observability/fleet-platforms.js';
 import { roleAgentName } from '../intelligence/role-catalog.js';
 import { DEFAULT_CATALOG_ROLES, roleIdsOnRead } from '../intelligence/role-registry.js';
 import { evaluateAgentLaunch } from './claude-hooks.js';
+import { DELIVERY_PERMISSION, TRANSPORT_DELIVERY_REFUSAL, fallbackTransportFor } from '../hosts/transport-agents.js';
 
 // G1 correction: a seat on Codex never launches through a hand-built wrapper that runs `codex exec` with a model and an effort of its own (the
 // 2026-12-03 consumption incident: team-builder-codex and team-researcher-codex fixed gpt-6.2-sol at medium whatever the route said). It launches
@@ -105,6 +106,23 @@ const seatText = (seat) => `${seat.provider}/${seat.modelId}`;
  * `strictAgent` is the canonical agent name of the role (roleAgentName). Neither the seat nor the agent is ever changed.
  */
 export function resolveSeatLaunch({ seat, strictAgent, installedAgents = new Map(), userAgents = new Set(), roleCatalog }) {
+  const launch = resolveSeatLaunchOwn({ seat, strictAgent, installedAgents, userAgents, roleCatalog });
+  if (launch.launchable || ![LAUNCH_REASON.NO_NATIVE_AGENT, LAUNCH_REASON.NOT_INSTALLED].includes(launch.reasonCode)) return launch;
+  // L2 U4: no agent exists for this role on the seat's provider. A Claude seat then runs through the contained transport `kairo-claude`, which
+  // holds no model or effort (the route hands them over), when it is installed; it is a transport, never the role's agent. Every other seat,
+  // and a Claude seat whose installed agent is wrong (mismatch, unpinned, rejected), keeps the verdict it had.
+  const permission = roleCatalog?.registry?.[mappedRole(seat.role)]?.permission ?? roleCatalog?.registry?.[seat.role]?.permission ?? null;
+  const transport = fallbackTransportFor(seat.provider, permission);
+  const known = new Set([...userAgents, ...installedAgents.keys()]);
+  // A delivering role is never launched through the transport (L2 T6, MA55): the seat stays unlaunchable, and says why when the transport is installed.
+  if (!transport && permission === DELIVERY_PERMISSION && fallbackTransportFor(seat.provider) && known.has(fallbackTransportFor(seat.provider))) {
+    return { ...launch, reason: `${launch.reason}; ${TRANSPORT_DELIVERY_REFUSAL(fallbackTransportFor(seat.provider))}` };
+  }
+  if (!transport || !known.has(transport) || evaluateAgentLaunch(transport, roleCatalog, known).allowed !== true) return launch;
+  return { agent: transport, source: 'governed-transport', launchable: true, modelPinned: false, pinnedModel: null, reasonCode: null, reason: null };
+}
+
+function resolveSeatLaunchOwn({ seat, strictAgent, installedAgents, userAgents, roleCatalog }) {
   const known = new Set([...userAgents, ...installedAgents.keys()]);
   const verdictOf = (name) => evaluateAgentLaunch(name, roleCatalog, known);
   const pinOf = (name) => pinnedModelOf(installedAgents.get(name));

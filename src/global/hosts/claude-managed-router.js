@@ -9,7 +9,7 @@ import { mkdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { writeAtomicText } from "../runtime/write-atomic-json.js";
 import { LEGACY_MARKETPLACE, MANAGED_MARKETPLACE, ROUTER_PLUGIN } from "../runtime/managed-runtime.js";
-import { WRAPPER_COMMANDS, renderWrapperAgent } from "./claude-code.js";
+import { INSTALLED_WRAPPER_COMMANDS, renderWrapperAgent } from "./claude-code.js";
 import { markerText } from "./render.js";
 
 export const MANAGED_PLUGIN_ID = `${ROUTER_PLUGIN}@${MANAGED_MARKETPLACE}`;
@@ -30,7 +30,7 @@ export function renderBoundWrapper(provider, runtime) {
 /** Plans the owned wrappers of `projectDir`; agent files without the ownership marker are never touched. */
 export function planOwnedWrappers({ projectDir, runtime }) {
   const plans = [];
-  for (const provider of Object.keys(WRAPPER_COMMANDS)) {
+  for (const provider of Object.keys(INSTALLED_WRAPPER_COMMANDS)) {
     const name = `kairo-${provider}`;
     const target = join(projectDir, ".claude", "agents", `${name}.md`);
     if (!existsSync(target)) continue;

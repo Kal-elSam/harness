@@ -34,8 +34,8 @@ test('Claude wrappers render fixed provider execution with managed ownership', (
     assert.match(rendered.content, /return its output unchanged/i);
     assert.equal(getHost('claude-code').renderWrapperAgent(provider).content, rendered.content);
   }
-  // L1: kairo-claude (the contained Claude transport) renders through the same function and runs `kairo team exec --provider claude`; it is rendering only,
-  // never part of the wrapper set a sync installs (see redirect-wrapper-exec.test.js).
+  // L1: kairo-claude (the contained Claude transport) renders through the same function and runs `kairo team exec --provider claude`; since L2 U4 a sync
+  // installs it too, but only when a Claude CLI is on PATH (see redirect-wrapper-exec.test.js and l2-u4-claude-transport.test.js).
   const contained = claude.renderWrapperAgent('claude');
   assert.equal(contained.path, '.claude/agents/kairo-claude.md');
   assert.match(contained.content, /^name: kairo-claude$/m);

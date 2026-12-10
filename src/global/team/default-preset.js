@@ -865,10 +865,10 @@ export function composeDefaultPreset({ preflight, aaModels = [], capability = nu
   // The launch state of each role comes from the responsibility registry (L2 U3): `state` is launchable, registered, unregistered or not-a-responsibility.
   const knownAgents = new Set([...userAgents, ...installedAgents.keys()]);
   const launchability = built.roles.map((role) => {
-    const { state, agent, launchable, launchAgent, reason } = responsibilityLaunchState({ role, catalog: roleCatalog, known: knownAgents });
     const seat = [...recommended, ...provisional].find((entry) => entry.role === role);
+    const { state, agent, launchable, launchAgent, transport, reason } = responsibilityLaunchState({ role, catalog: roleCatalog, known: knownAgents, provider: seat?.provider });
     const launch = seat ? seat.launch : { agent, source: null, launchable: false, modelPinned: false, pinnedModel: null, reasonCode: LAUNCH_REASON.NO_SEAT, reason: `${LAUNCH_REASON.NO_SEAT}: the role has no eligible candidate` };
-    return { role, agent, launchable, launchAgent, state, reason, launch };
+    return { role, agent, launchable, launchAgent, ...(transport ? { transport } : {}), state, reason, launch };
   });
   const launchSummary = summarizeLaunch(recommended, provisional);
   const arena = associateLmarenaRows(lmarenaRows ?? [], catalogs).matched;

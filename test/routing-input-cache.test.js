@@ -232,6 +232,40 @@ test('L2 U2 F3: the real route of a built-in role carries roleAgentName beside i
   assert.equal(Object.hasOwn(failed, 'containment'), false, 'previous behavior: containment stays absent');
 });
 
+// ---- L2 U4 follow-up: the route names the contained transport that launches a Claude responsibility with no role agent, when it is installed ----
+async function installTransport(dir, where = ['.claude', 'agents']) {
+  const { mkdir: mk, writeFile: wf } = await import('node:fs/promises');
+  await mk(join(dir, ...where), { recursive: true });
+  await wf(join(dir, ...where, 'kairo-claude.md'), '---\nname: kairo-claude\n---\n');
+}
+const routeOn = (f, userHome, role = 'Explorer', extra = {}) => f.route({ activeHost: 'claude-code', ...extra }, { userHome, ...(role === 'Explorer' ? {} : { readTeamRouteDecided: customStub(role) }) });
+
+test('L2 U4: a Claude route states launchTransport kairo-claude only when kairo-claude is installed (user or project agents), never otherwise', async t => {
+  const f = await claudeRoleFixture(t, 'Explorer');
+  const empty = join(f.home, 'user');
+  assert.equal(Object.hasOwn(await routeOn(f, empty), 'launchTransport'), false, 'not installed: the route is what it was');
+  await installTransport(empty);
+  assert.equal((await routeOn(f, empty)).launchTransport, 'kairo-claude', 'user agents');
+  const other = join(f.home, 'user2');
+  await installTransport(f.root);
+  assert.equal((await routeOn(f, other)).launchTransport, 'kairo-claude', 'project agents');
+});
+
+test('L2 U4: no launchTransport for a delivering role, a role that is not a responsibility, a non-Claude route or a host other than Claude Code', async t => {
+  const f = await claudeRoleFixture(t, 'Explorer');
+  const user = join(f.home, 'user');
+  await installTransport(user);
+  for (const role of ['Deliverer', 'Claude']) {
+    const route = await routeOn(f, user, role);
+    assert.equal(route.decision, 'ROUTED');
+    assert.equal(Object.hasOwn(route, 'launchTransport'), false, role);
+    assert.equal(route.roleAgentName, role === 'Claude' ? null : 'kairo-deliverer', 'the existing field is untouched');
+  }
+  const codex = await f.route({ activeHost: 'claude-code' }, { userHome: user, readTeamRouteDecided: async () => ({ decision: 'ROUTED', role: 'Explorer', provider: 'codex', model: { modelId: 'gpt' } }) });
+  assert.equal(Object.hasOwn(codex, 'launchTransport'), false);
+  assert.equal(Object.hasOwn(await f.route({ activeHost: 'codex' }, { userHome: user }), 'launchTransport'), false);
+});
+
 // ---- L14 R2: the catalog's own failure shape (a roles file that exists but cannot be read, parsed or validated) means the containment of a custom role is UNKNOWN ----
 async function customRolesFile(f, text) {
   const { mkdir: mk, writeFile: wf } = await import('node:fs/promises');
