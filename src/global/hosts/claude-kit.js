@@ -1,11 +1,10 @@
 import { link, mkdir, open, rename, unlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { writeAtomicText } from "../runtime/write-atomic-json.js";
-import { resolveKairoCli } from "../runtime/managed-state.js";
 import { readIfExists } from "../file-safety.js";
 import { contextTools, markerText, quote } from "./render.js";
 import { isOurs } from "./plan.js";
-import claudeCode from "./claude-code.js";
+import claudeCode, { bindCliCommands, boundCliText } from "./claude-code.js";
 import { ROLE_REGISTRY } from "../intelligence/role-registry.js";
 import { WORK_ROLE_ALIASES, loadProjectRoleCatalog, roleAgentName } from "../intelligence/role-catalog.js";
 import { BASELINE_RESPONSIBILITIES } from "../intelligence/responsibility-registry.js";
@@ -270,23 +269,9 @@ function actionFor(existing, content, owned) {
   return existing === content ? "unchanged" : "update";
 }
 
-// The Kairo CLI as shell text for kit documents: the bound node and CLI of runtime.json, or null for the legacy PATH `kairo` (no managed evidence; U7 removes it).
-function kitCliText(homeDir) {
-  const { command } = resolveKairoCli({ homeDir, allowAbsent: true });
-  if (command.length === 1) return null;
-  // Double-quoted POSIX word: `\`, `"`, `$` and a backtick are escaped, so a path with spaces or metacharacters stays one argument.
-  // A control character (newline, NUL...) cannot be quoted into a one-line command, so such a path is refused.
-  for (const part of command) {
-    if (/[\u0000-\u001f\u007f]/.test(part)) throw new Error(`The bound runtime path cannot be written into the Claude kit safely: ${JSON.stringify(part)}`);
-  }
-  return command.map(part => `"${part.replace(/[\\"$`]/g, "\\$&")}"`).join(" ");
-}
-
-// Rebinds the `kairo team` and `kairo continue` invocations of kit text to the bound CLI; without a managed runtime it is unchanged.
-function bindKitCommands(content, cliText) {
-  if (!cliText) return content;
-  return content.replace(/(^|[\s`'"(])kairo (?=(?:team|continue)\b)/gm, (_, lead) => `${lead}${cliText} `);
-}
+// The bound CLI text and the rebinding of `kairo team` / `kairo continue` are the one implementation in claude-code.js (shared with `roles sync` wrappers).
+const kitCliText = boundCliText;
+const bindKitCommands = bindCliCommands;
 
 /**
  * The kit agents to register: the baseline responsibilities (the delegation set the CLAUDE.md block names) plus `activeRoles`, the roles the

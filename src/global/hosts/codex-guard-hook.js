@@ -6,6 +6,7 @@ import { ROLE_REGISTRY } from '../intelligence/role-registry.js';
 import { GENTLE_WORKFLOW_ROLES, WORK_ROLE_ALIASES, roleAgentName } from '../intelligence/role-catalog.js';
 import { hookTarget, planCodexPacing } from './codex-pacing-config.js';
 import { resolveHomeDir } from '../paths.js';
+import { resolveKairoCli } from '../runtime/managed-state.js';
 
 const marker = 'Kairo team write guard (managed)';
 const quote = value => process.platform === 'win32' ? `"${value.replaceAll('"', '\\"')}"` : `'${value.replaceAll("'", "'\\''")}'`;
@@ -49,7 +50,11 @@ export function guardRole(agent) {
 }
 
 // Transport only. All permission decisions belong to the policy-free core CLI.
-export function guardToolCall({ host, role, tool, input }, { nodePath = process.execPath, run = spawnSync, cwd } = {}) {
+// The core CLI is resolved through resolveKairoCli (L2 U1, one runtime authority): a valid managed runtime answers with its bound node and CLI,
+// a home with no managed evidence at all (legacy, never migrated) keeps the CLI of the package that holds this file, and a lost, unavailable,
+// corrupt or incompatible managed runtime denies the call: no core is started and neither this checkout nor PATH stands in for it.
+// An explicit `nodePath` still wins over the bound node (the OpenCode plugin passes its own).
+export function guardToolCall({ host, role, tool, input }, { nodePath, run = spawnSync, cwd, homeDir, env = process.env } = {}) {
   const args = input && typeof input === 'object' ? input : {};
   const normalizedTool = typeof tool === 'string' ? tool.replace(/^(?:functions\.|tools\.)/, '') : tool;
   const isPatch = /^apply_patch$/i.test(normalizedTool ?? '');
@@ -62,8 +67,13 @@ export function guardToolCall({ host, role, tool, input }, { nodePath = process.
     ...(Array.isArray(args.paths) ? args.paths : []),
     ...(typeof patch === 'string' ? [...patch.matchAll(/^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$/gm)].map(match => match[1]) : [])].filter(value => value !== undefined);
   const payload = { host, role, tool: normalizedTool, command: args.command ?? args.cmd, paths, stdin: args.chars };
+  let node = nodePath ?? process.execPath, cli = fileURLToPath(new URL('../../../bin/kairo.js', import.meta.url));
   try {
-    const result = run(nodePath, [fileURLToPath(new URL('../../../bin/kairo.js', import.meta.url)), 'team', 'guard', '--json'], {
+    const bound = resolveKairoCli({ homeDir: homeDir ?? resolveHomeDir(env), allowAbsent: true });
+    if (bound.state === 'valid') { node = nodePath ?? bound.nodePath; cli = bound.cliPath; }
+  } catch { return { allow: false, reason: 'Kairo team guard unavailable: the managed runtime is lost, unavailable or invalid' }; }
+  try {
+    const result = run(node, [cli, 'team', 'guard', '--json'], {
       input: JSON.stringify(payload), encoding: 'utf8', timeout: 5000, maxBuffer: 64 * 1024, ...(cwd ? { cwd } : {}),
     });
     const decision = JSON.parse(result.stdout);
@@ -107,7 +117,8 @@ function nativeSpawnDecision(input, deps) {
 
 export function runCodexGuardHook(input, deps = {}) {
   const decision = input?.hook_event_name === 'PreToolUse'
-    ? nativeSpawnDecision(input, deps) ?? guardToolCall({ host: 'codex', role: guardRole(input.agent_type), tool: input.tool_name, input: input.tool_input })
+    ? nativeSpawnDecision(input, deps) ?? guardToolCall({ host: 'codex', role: guardRole(input.agent_type), tool: input.tool_name, input: input.tool_input },
+      { homeDir: deps.homeDir, env: deps.env, run: deps.run })
     : { allow: false, reason: 'Invalid Codex PreToolUse input' };
   // Codex 0.166.0 embedded pre-tool-use.command.output schema: do not approve
   // allowed calls, since that would bypass the host's ordinary permission checks.

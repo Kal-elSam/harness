@@ -2250,6 +2250,12 @@ before and its exec outcome records `authority: {state: "not_required", reason}`
   `spawn_agent` (the Codex launch hook and per-launch model are unverified, so the
   requested model is not knowable at launch; a spawn without a role is declined too)
   and OpenCode `task`, and name `kairo team exec`.
+- The Codex guard hook and the OpenCode guard plugin start `kairo team guard` through the same resolution
+  (`resolveKairoCli`, one runtime authority): with a valid managed runtime the bound node and CLI of
+  `runtime.json` decide, with no managed evidence at all (legacy) the CLI of the package that holds the hook
+  decides, and a lost, unavailable, corrupt or incompatible managed runtime denies the call with no core started.
+  The decision itself is the core's, the same for every transport: `kairo-codex` gets the delivery denials
+  (`git push`, `gh pr create|edit|merge|ready|comment`, `gh release create`) that `kairo-claude` gets.
 - The run-manager path (`startRun`: `kairo run`, the service, probes) issues and
   consumes the run's grant after admission and before the run record and the spawn,
   under the run id as its execution id (`run_a_b` as `run-a-b`), and settles it when the
@@ -3230,7 +3236,9 @@ On Claude Code, sync also generates `kairo-codex`, `kairo-opencode`,
 the contained Claude transport (`kairo team exec --provider claude`, under the read-only and
 scratch-only containment), when a `claude` CLI is on PATH. Like every owned wrapper it runs the
 CLI of the managed runtime (a lost or corrupt runtime refuses the install) and is re-pinned by a
-managed update. It is a transport, not a role: it opens no delivery path, so `git push` and `gh pr`
+managed update. `kairo team roles sync` binds every wrapper it writes the same way, through the same
+resolution (`resolveKairoCli`): a managed home gets the bound node and CLI, a legacy home with no managed
+evidence keeps `kairo`, and a lost, unavailable or corrupt runtime refuses the sync with nothing written. It is a transport, not a role: it opens no delivery path, so `git push` and `gh pr`
 delivery commands stay denied for it exactly as for the other wrappers.
 OpenCode also gets `kairo-opencode-go` and `kairo-opencode-zen` bridges for
 its distinct routing identities; Cursor requires `cursor-agent`, not an unrelated

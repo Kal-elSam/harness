@@ -18,15 +18,17 @@ export function isOurs(text, hostId, stem) {
  * Preview for one host. Never writes. Roles come from `catalog.registry`, picks by role id.
  * `activeRoles` (L2 U3, selective registration): the responsibilities the project has active (see responsibility-registry.js); a role with a
  * pick outside it gets no file and no registration (`inactive`). Left out, every role with a pick is written, as before.
+ * `homeDir` (L2 U6): the Kairo home whose runtime.json binds the transport wrappers (kairo-codex, ...) to the managed CLI through resolveKairoCli; a lost,
+ * unavailable or corrupt managed runtime throws and nothing is planned. A caller that names no home gets the unbound wrappers, as before.
  */
-export async function planRoleFiles({ host, projectRoot, catalog, picks = {}, env = process.env, activeRoles } = {}) {
+export async function planRoleFiles({ host, projectRoot, catalog, picks = {}, env = process.env, activeRoles, homeDir } = {}) {
   const adapter = getHost(host);
   const active = activeRoles === undefined ? null : new Set(activeRoles);
   const roles = [];
   const registrations = [];
   const seen = new Set();
   const wrappers = [];
-  for (const rendered of [...(adapter.renderWrapperAgents?.({ env }) ?? []), ...(adapter.renderContextFiles?.() ?? [])]) {
+  for (const rendered of [...(adapter.renderWrapperAgents?.({ env, ...(homeDir === undefined ? {} : { homeDir }) }) ?? []), ...(adapter.renderContextFiles?.() ?? [])]) {
     const path = join(projectRoot, rendered.path);
     const existing = await readIfExists(path);
     const action = existing === null ? "create" : !isOurs(existing, adapter.id, rendered.role)

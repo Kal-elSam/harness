@@ -47,8 +47,8 @@ export async function runTeamRolesCli(options, deps = {}) {
           ...(['claude-code', 'codex', 'opencode'].includes(host.id) ? { host: host.id } : {}) });
         result.notes.push(...notes);
         const outcome = yes
-          ? await applyRoleFiles({ host: host.id, projectRoot, catalog, picks, env, yes, now: deps.now, activeRoles })
-          : await planRoleFiles({ host: host.id, projectRoot, catalog, picks, env, activeRoles });
+          ? await applyRoleFiles({ host: host.id, projectRoot, catalog, picks, env, yes, now: deps.now, activeRoles, homeDir })
+          : await planRoleFiles({ host: host.id, projectRoot, catalog, picks, env, activeRoles, homeDir });
         result.hosts.push(stripPlan(outcome));
         if (outcome.registration?.reason) result.warnings.push(`${host.id}: generated agent names not registered: ${outcome.registration.reason}`);
       }

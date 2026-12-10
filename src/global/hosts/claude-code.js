@@ -3,6 +3,7 @@ import { delimiter, join } from "node:path";
 import { createHost, detectDirs, markdownAgent, markerText, quote, contextTools, nullRender } from "./render.js";
 import { catalogRowBillingGate } from "../intelligence/billing-policy.js";
 import { TRANSPORT_PROVIDERS, transportAgentName } from "./transport-agents.js";
+import { resolveKairoCli } from "../runtime/managed-state.js";
 
 export const WRAPPER_COMMANDS = Object.freeze({ codex: ["codex"], opencode: ["opencode"], "opencode-go": ["opencode"], "opencode-zen": ["opencode"], cursor: ["cursor-agent"], gemini: ["gemini"] });
 
@@ -51,6 +52,25 @@ export function renderWrapperAgent(provider) {
   return { path: `.claude/agents/${name}.md`, content };
 }
 
+// The Kairo CLI as shell text for kit and wrapper documents: the bound node and CLI of runtime.json, or null for the legacy PATH `kairo` (no managed evidence; U7 removes it).
+// resolveKairoCli is the one resolution: a lost, unavailable, corrupt or incompatible managed runtime throws, never PATH.
+export function boundCliText(homeDir) {
+  const { command } = resolveKairoCli({ homeDir, allowAbsent: true });
+  if (command.length === 1) return null;
+  // Double-quoted POSIX word: `\`, `"`, `$` and a backtick are escaped, so a path with spaces or metacharacters stays one argument.
+  // A control character (newline, NUL...) cannot be quoted into a one-line command, so such a path is refused.
+  for (const part of command) {
+    if (/[\u0000-\u001f\u007f]/.test(part)) throw new Error(`The bound runtime path cannot be written into the Claude kit safely: ${JSON.stringify(part)}`);
+  }
+  return command.map(part => `"${part.replace(/[\\"$`]/g, "\\$&")}"`).join(" ");
+}
+
+// Rebinds the `kairo team` and `kairo continue` invocations of generated text to the bound CLI; without a managed runtime (cliText null) it is unchanged.
+export function bindCliCommands(content, cliText) {
+  if (!cliText) return content;
+  return content.replace(/(^|[\s`'"(])kairo (?=(?:team|continue)\b)/gm, (_, lead) => `${lead}${cliText} `);
+}
+
 function hasCommand(commands, env) {
   return (env.PATH ?? "").split(delimiter).filter(Boolean).some(dir => commands.some(command => {
     try {
@@ -81,8 +101,12 @@ host.renderRoleFile = (role, pick) => {
   return { ...rendered, wrapperAgent: transportAgentName(pick.adapterId), wrapperPath: renderWrapperAgent(pick.adapterId).path };
 };
 host.renderWrapperAgent = renderWrapperAgent;
-host.renderWrapperAgents = ({ env = process.env } = {}) => Object.entries(INSTALLED_WRAPPER_COMMANDS)
-  .filter(([, commands]) => hasCommand(commands, env))
-  .map(([provider]) => ({ role: transportAgentName(provider), provider, ...renderWrapperAgent(provider) }));
+// With `homeDir` the wrappers run the Kairo CLI that runtime.json binds (L2 U6); without it they are rendered unbound, as before, for a caller that binds them itself (the kit).
+host.renderWrapperAgents = ({ env = process.env, homeDir } = {}) => {
+  const cliText = homeDir === undefined ? null : boundCliText(homeDir);
+  return Object.entries(INSTALLED_WRAPPER_COMMANDS)
+    .filter(([, commands]) => hasCommand(commands, env))
+    .map(([provider]) => { const rendered = renderWrapperAgent(provider); return { role: transportAgentName(provider), provider, ...rendered, content: bindCliCommands(rendered.content, cliText) }; });
+};
 
 export default host;
