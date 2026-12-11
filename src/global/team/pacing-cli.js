@@ -2,11 +2,12 @@
 import { readFile } from 'node:fs/promises';
 import { resolveHomeDir } from '../paths.js';
 import { resolveProjectRoot } from '../architect/architect-store.js';
-import { readRoutingInputCache, refreshRoutingInputs } from './routing-input-cache.js';
+import { readRoutingInputCache, refreshRoutingInputs, readTeamRoute } from './routing-input-cache.js';
+import { configuredDiffers } from './model-identity.js';
 import { isRoutingQuotaUsable, routingQuotaWindows } from './quota-snapshot.js';
 import { readCachedUsage } from '../host/workspace-cache.js';
 import { readUsageSamples } from '../observability/usage-samples.js';
-import { launchLedgerPath } from './launch-ledger.js';
+import { launchLedgerPath, withAttribution } from './launch-ledger.js';
 import { paceQuotaWindows, alignSamplesToWindows, providerPacingWindows, quotaPressure } from '../intelligence/quota-pacing.js';
 import { windowLabel } from '../hosts/pacing-context.js';
 
@@ -29,6 +30,19 @@ export function comparePacingAvailability(claude, codex) {
   return a === null || b === null || Math.abs(a - b) <= 1e-12 ? null : b > a ? 'codex' : 'claude';
 }
 
+/** The writer agent of a provider, or null when the provider has none. */
+const WRITER_OF = Object.freeze({ claude: 'team-builder', codex: 'team-builder-codex' });
+
+/**
+ * L2 U1: the writer SUGGESTION is the writer of the provider the already computed eligible Builder route names, never a quota-only choice: a quota preference for a
+ * provider the Builder route did not authorize would send the orchestrator to a writer Kairo then refuses or redirects. `builderProvider` is that route's provider;
+ * null or an unknown provider (no approved team, no eligible route, a provider with no writer agent) withdraws the suggestion. Undefined keeps the quota-only choice
+ * of chooseNextWriter for a caller that has no route (the pure snapshot builder used on its own).
+ */
+export function writerForRoute(builderProvider) {
+  return typeof builderProvider === 'string' && Object.hasOwn(WRITER_OF, builderProvider) ? WRITER_OF[builderProvider] : null;
+}
+
 export function chooseNextWriter(providers, counts = {}) {
   if (!known(providers.claude) && !known(providers.codex)) return null;
   const preferred = comparePacingAvailability(providers.claude, providers.codex)
@@ -36,7 +50,7 @@ export function chooseNextWriter(providers, counts = {}) {
   return preferred === 'codex' ? 'team-builder-codex' : 'team-builder';
 }
 
-export function buildPacingSnapshot(capacities, samples = {}, launches = [], now = Date.now()) {
+export function buildPacingSnapshot(capacities, samples = {}, launches = [], now = Date.now(), builderProvider = undefined) {
   const providers = Object.fromEntries(Object.entries(capacities).map(([provider, capacity]) => {
     const own = samples[provider] ?? [];
     const windows = providerPacingWindows(capacity, own, now);
@@ -44,12 +58,17 @@ export function buildPacingSnapshot(capacities, samples = {}, launches = [], now
       windows, expectedDeadTimeMs: windows.length ? Math.max(0, ...windows.map(w => w.expectedDeadTimeMs)) : null }];
   }));
   const writerCounts = { claude: 0, codex: 0 };
-  for (const row of launches) {
+  for (const plain of launches) {
+    const row = withAttribution(plain, launches);
     const at = Date.parse(row.at);
-    if (row.source === 'launch' && row.role === 'Builder' && Object.hasOwn(writerCounts, row.adapterId)
-      && at <= now && at >= now - 7 * 24 * HOUR) writerCounts[row.adapterId]++;
+    // L2 U1: a launch whose agent definition dispatched another provider than the requested one consumed THAT provider's quota (configured, unproved): it is counted there,
+    // never as a writer of the requested provider.
+    const worker = configuredDiffers(row) ? row.configuredProvider : row.adapterId;
+    if (row.source === 'launch' && row.role === 'Builder' && Object.hasOwn(writerCounts, worker)
+      && at <= now && at >= now - 7 * 24 * HOUR) writerCounts[worker]++;
   }
-  return { providers, writerCounts, preferredProvider: comparePacingAvailability(providers.claude, providers.codex), nextWriter: chooseNextWriter(providers, writerCounts) };
+  return { providers, writerCounts, preferredProvider: comparePacingAvailability(providers.claude, providers.codex),
+    nextWriter: builderProvider === undefined ? chooseNextWriter(providers, writerCounts) : writerForRoute(builderProvider) };
 }
 
 export function formatDuration(ms) {
@@ -67,6 +86,14 @@ function localReset(iso, now) {
 async function readLedger(home, root) {
   try { return (await readFile(launchLedgerPath(home, root), 'utf8')).split('\n').flatMap(line => { try { return [JSON.parse(line)]; } catch { return []; } }); }
   catch (error) { if (error.code === 'ENOENT') return []; throw error; }
+}
+
+/** The provider of the eligible Builder route as the cached routing already decided it (local reads only, no probe); null when there is none or it cannot be read. */
+async function builderProviderOf(home, root, deps) {
+  try {
+    const route = await (deps.readTeamRoute ?? readTeamRoute)({ role: 'Builder', cwd: root, homeDir: home, admissionContract: 1 }, deps);
+    return route?.decision === 'ROUTED' && typeof route.provider === 'string' ? route.provider : null;
+  } catch { return null; }
 }
 
 export async function runTeamPacingCli(options, deps = {}) {
@@ -125,7 +152,7 @@ export async function runTeamPacingCli(options, deps = {}) {
   const observedAt = Number.isFinite(routing?.generatedAt) ? routing.generatedAt : fresh(cached?.savedAt) ? cached.savedAt : null;
   const result = { ok: true, generatedAt: new Date(now).toISOString(),
     quotaObservedAt: observedAt === null ? null : new Date(observedAt).toISOString(), stale: observedAt !== null && now - observedAt > MAX_AGE,
-    ...buildPacingSnapshot(capacities, samples, await (deps.readLedger ?? readLedger)(home, root), now) };
+    ...buildPacingSnapshot(capacities, samples, await (deps.readLedger ?? readLedger)(home, root), now, await builderProviderOf(home, root, deps)) };
   const unknown = Object.entries(result.providers).filter(([, p]) => !p.windows.length).map(([name]) => name);
   const text = [...Object.entries(result.providers).filter(([, p]) => p.windows.length).map(([name, p]) =>
     `${name}: ${p.windows.map(w => `${windowLabel(w.name)} ${w.remainingPercent}% (resets ${localReset(w.resetsAt, now)})`).join(', ')} - ${p.expectedDeadTimeMs > 0 ? `would sit unused about ${formatDuration(p.expectedDeadTimeMs)}` : 'no expected idle time'}${result.nextWriter ? `; use ${result.nextWriter === 'team-builder-codex' ? 'codex' : 'claude'}` : ''}`),

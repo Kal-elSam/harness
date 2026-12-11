@@ -15,7 +15,7 @@ import { readProjectStrategy } from './project-strategy-store.js';
 import { isCapabilityAcknowledged, isSeatCapabilityVerified } from '../intelligence/role-aptitude-selection.js';
 import { createPersistentRoleAptitudeEvidenceStore } from '../intelligence/role-aptitude-evidence.js';
 import { readUsageSamples } from '../observability/usage-samples.js';
-import { hasIdentity, identityFields, identityLabel, inferProvider, servedIdentityOf, OBSERVED_SOURCES } from './model-identity.js';
+import { hasIdentity, identityFields, identityLabel, inferProvider, servedIdentityOf, OBSERVED_SOURCES, agentDefinitionDispatch, configuredIdentity, configuredDiffers } from './model-identity.js';
 import { SELECTION_MODES, REASSIGNMENT_CODES, sanitizeLaunchFacts } from './effective-launch.js';
 import { writeAtomicText } from '../runtime/write-atomic-json.js';
 import { classifyCursorPool } from '../observability/cursor-entitlement.js';
@@ -96,6 +96,32 @@ export const LAUNCH_CLASSES = Object.freeze(['evidence', 'operational', 'continu
 export const isOperationalLedgerRow = row => row?.launchClass === 'operational' || row?.launchClass === 'continuity';
 const EFFORT_TOKEN = /^[a-z][a-z0-9_-]{0,63}$/;
 const providerToken = value => typeof value === 'string' && /^[a-z][a-z0-9._-]{0,31}$/.test(value) ? value : null;
+/** The configured identity facts of a record, bounded: a provider token, a model id, an effort token. Nothing here is a served identity. */
+function configuredFacts(record) {
+  return providerToken(record?.configuredProvider) ? { configuredProvider: record.configuredProvider,
+    ...(typeof record.configuredModelId === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:/#-]{0,119}$/.test(record.configuredModelId) ? { configuredModelId: record.configuredModelId } : {}),
+    ...(typeof record.configuredEffort === 'string' && EFFORT_TOKEN.test(record.configuredEffort) ? { configuredEffort: record.configuredEffort } : {}),
+    launchTransport: 'provider-cli' } : {};
+}
+
+/**
+ * L2 U1: append-only attribution. A launch row written before the configured identity was recorded (or by a path that could not read the definition) can be reconciled
+ * by a row of source `attribution` beside it, bound to the same executionId and naming the configured provider, model and effort. The original rows are never edited
+ * or removed. An OUTCOME (or any later row) of an execution is joined to its LAUNCH row by execution id before any credit is calculated: when that launch row, or an
+ * attribution row, states a configured identity that differs from what the row records, the row carries the configured fields, configuredDiffers() is true, and no served
+ * identity, per-model credit, aptitude or independence credit follows (its observed consumption is kept). The latest such row wins, so an attribution row appended
+ * after the launch still reconciles it. Every reader that must not credit a requested identity the work did not run under
+ * reads a row through withAttribution. Pure.
+ */
+export function withAttribution(row, rows = []) {
+  const id = validExecutionId(row?.executionId);
+  if (!id || configuredDiffers(row)) return row;
+  const last = (Array.isArray(rows) ? rows : []).filter(other => (other?.source === 'attribution' || other?.source === 'launch') && other.executionId === id && providerToken(other.configuredProvider)).at(-1);
+  if (!last) return row;
+  const merged = { ...row, ...configuredFacts(last) };
+  return configuredDiffers(merged) ? merged : row;
+}
+
 function launchFacts(record) {
   const requestedProvider = providerToken(record.requestedProvider), selectedProvider = providerToken(record.selectedProvider);
   return { ...(typeof record.effort === 'string' && /^[a-z][a-z0-9_-]{0,63}$/.test(record.effort) ? { effort: record.effort } : {}),
@@ -103,6 +129,8 @@ function launchFacts(record) {
     // not applied (a native launch). Neither is ever recorded without its effort, so no row claims an applied effort it does not name.
     ...(record.effortApplied === true && typeof record.effort === 'string' && EFFORT_TOKEN.test(record.effort) ? { effortApplied: true } : {}),
     ...(record.effortApplied === false && typeof record.requestedEffort === 'string' && EFFORT_TOKEN.test(record.requestedEffort) ? { requestedEffort: record.requestedEffort, effortApplied: false } : {}),
+    // L2 U1: the configured identity of a hand-made provider agent (what its definition dispatches), written by the core from the definition, beside the requested one.
+    ...configuredFacts(record),
     ...(LAUNCH_CLASSES.includes(record.launchClass) ? { launchClass: record.launchClass } : {}),
     // Official provisional seats are operational evidence only, even if a caller supplied a conflicting class.
     ...(record.provisional === true ? { provisional: true, launchClass: 'operational', capabilityUsed: 'unverified' } : {}),
@@ -124,7 +152,8 @@ function launchFacts(record) {
  * model comes only from a confirming source (servedIdentityOf); a requested model is never recorded as served. The latest outcome
  * of the same execution is the freshest observation. Pure: it reads the rows it is given.
  */
-export function authorFacts(launchRow, rows = []) {
+export function authorFacts(plainRow, rows = []) {
+  const launchRow = withAttribution(plainRow, rows);
   const same = (Array.isArray(rows) ? rows : []).filter(row => row?.source === 'outcome' && launchRow?.executionId && row.executionId === launchRow.executionId);
   const observed = [launchRow, ...same].filter(row => typeof row?.observedModelId === 'string' && row.observedModelId.trim());
   const latest = observed.at(-1) ?? null;
@@ -133,6 +162,8 @@ export function authorFacts(launchRow, rows = []) {
     provider: providerToken(launchRow?.adapterId),
     requestedModelId: launchRow?.requestedModelId ?? launchRow?.modelId ?? null,
     effort: typeof launchRow?.effort === 'string' ? launchRow.effort : null,
+    // L2 U1: what the launched agent definition dispatches, when it differs from the requested identity (never a served identity).
+    ...(configuredDiffers(launchRow) ? { configuredProvider: providerToken(launchRow.configuredProvider), configuredModelId: launchRow.configuredModelId ?? null, configuredEffort: launchRow.configuredEffort ?? null } : {}),
     reportedModelId: latest?.observedModelId ?? null,
     ...servedIdentityOf(confirmed),
   };
@@ -228,15 +259,31 @@ function identityFromOptions(options, defaultModelId) {
  * file model is never the authority of a selection.
  */
 export function agentFileModel({ agent, projectRoot, userHome }) {
+  const text = agentDefinitionText({ agent, projectRoot, userHome });
+  if (text === null) return null;
+  const field = frontmatterModelField(/^---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1] ?? '');
+  return field.present && typeof field.value === 'string' && field.value.toLowerCase() !== 'inherit' ? field.value : null;
+}
+
+/** The text of the agent definition as the host loads it (the project's agents before the user's, by file name), or null when there is none. */
+export function agentDefinitionText({ agent, projectRoot, userHome }) {
   if (typeof agent !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(agent)) return null;
   for (const dir of [projectRoot ? join(projectRoot, '.claude', 'agents') : null, userHome ? join(userHome, '.claude', 'agents') : null]) {
     if (!dir) continue;
-    let text;
-    try { text = readFileSync(join(dir, `${agent}.md`), 'utf8'); } catch { continue; }
-    const field = frontmatterModelField(/^---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1] ?? '');
-    return field.present && typeof field.value === 'string' && field.value.toLowerCase() !== 'inherit' ? field.value : null;
+    try { return readFileSync(join(dir, `${agent}.md`), 'utf8'); } catch { /* the next directory */ }
   }
   return null;
+}
+
+/**
+ * L2 U1 (ledger attribution): the CONFIGURED identity of a launch, read by the core from the definition of the launched agent (never from the caller). Only a hand-made
+ * agent that runs a provider CLI of its own fixes one; its row names provider, model and effort as the definition states them, beside the requested identity, never
+ * instead of it. Nothing here is a served identity: the row stays unverified until a confirming source observes it, and consumers read configuredDiffers().
+ */
+export function configuredLaunchFields({ agent, projectRoot, userHome }) {
+  const configured = configuredIdentity(agentDefinitionDispatch(agent, agentDefinitionText({ agent, projectRoot, userHome }), { launcherOnly: true }));
+  if (configured?.kind !== 'provider-cli') return {};
+  return { configuredProvider: configured.provider, ...(configured.model ? { configuredModelId: configured.model } : {}), ...(configured.effort ? { configuredEffort: configured.effort } : {}), launchTransport: 'provider-cli' };
 }
 
 /** Serialize prune + append across CLI processes, so compaction cannot lose a launch. */
@@ -457,7 +504,7 @@ export async function runRecordLaunchCli(options, deps = {}) {
     const official = await officialProvisionalLaunch(homeDir, projectRoot, { role, adapterId: options.adapter, modelId: options.model }, deps);
     if (official === true || (official === null && !isOperationalLedgerRow({ launchClass: options.launchClass }))) markers.provisional = true;
     return await appendLaunchRecord(homeDir, projectRoot, {
-      role, agent: options.agent, adapterId: options.adapter, modelId: options.model, ...identityFromOptions(options, options.trackIdentity ? agentFileModel({ agent: options.agent, projectRoot, userHome: deps.userHome ?? homedir() }) : null), ...markers,
+      role, agent: options.agent, adapterId: options.adapter, modelId: options.model, ...identityFromOptions(options, options.trackIdentity ? agentFileModel({ agent: options.agent, projectRoot, userHome: deps.userHome ?? homedir() }) : null), ...configuredLaunchFields({ agent: options.agent, projectRoot, userHome: deps.userHome ?? homedir() }), ...markers,
       taskId: options.taskId, executionId: options.executionId,
       launchClass: options.launchClass, requestedProvider: options.requestedProvider, selectedProvider: options.selectedProvider,
       selectionMode: options.selectionMode, recommendedModelId: options.recommendedModel, reassignmentCode: options.reassignmentCode,
@@ -619,7 +666,15 @@ function attributedOutcomes(text, raw = null) {
 
 /** Read attributed outcomes without converting verdicts into extra task counts. */
 export async function readOutcomeRecords(homeDir, projectRoot, { showSession = false } = {}) {
-  const rows = [...attributedOutcomes(await readText(launchLedgerPath(homeDir, projectRoot))).values()];
+  const text = await readText(launchLedgerPath(homeDir, projectRoot));
+  const all = text.split('\n').map(parseLine).filter(Boolean);
+  // L2 U1: an outcome of an execution whose agent definition dispatched another identity than the requested one carries the configured identity, so no credit moves to the requested model.
+  const raw = new Map();
+  const rows = [...attributedOutcomes(text, raw)].map(([key, row]) => {
+    // The outcome keeps its legacy shape (no execution id); the id is only the key that finds its attribution.
+    const executionId = raw.get(key)?.executionId;
+    return executionId && configuredDiffers(withAttribution({ ...row, executionId }, all)) ? { ...row, ...configuredFacts(withAttribution({ ...row, executionId }, all)) } : row;
+  });
   return showSession ? rows : rows.map(withoutSessionRef);
 }
 
@@ -749,18 +804,25 @@ export async function readRunningLaunches(homeDir, projectRoot, { now = Date.now
 }
 
 /** Launches per model and provider: today (local calendar day) and the last 7 days. */
+/** The model attribution of consumption whose model nothing proved (a launch that ran under another identity than the requested one). */
+export const UNKNOWN_MODEL = 'unknown';
 export async function readModelDistribution(homeDir, projectRoot, { now = Date.now } = {}) {
   const at = now();
   const dayStart = new Date(at); dayStart.setHours(0, 0, 0, 0);
   const windows = { today: dayStart.getTime(), last7Days: at - 7 * 86400000 };
   const counts = { today: new Map(), last7Days: new Map() };
-  for (const row of (await readText(launchLedgerPath(homeDir, projectRoot))).split('\n').map(parseLine)) {
+  const all = (await readText(launchLedgerPath(homeDir, projectRoot))).split('\n').map(parseLine);
+  for (const plain of all) {
+    const row = withAttribution(plain, all);
     const time = Date.parse(row?.at);
     if (row?.source !== 'launch' || !Number.isFinite(time) || time > at
       || ![row.adapterId, row.modelId].every(v => typeof v === 'string' && v)) continue;
+    // L2 U1: a launch whose agent definition dispatched another identity than the requested one is no consumption of the requested model, and nothing proved the
+    // configured model either. It is still consumption: it is kept, under the provider that was configured and the model attribution 'unknown', never dropped.
+    const unattributed = configuredDiffers(row);
     for (const [name, start] of Object.entries(windows)) {
       if (time < start) continue;
-      const key = `${row.modelId}\u0000${row.adapterId}`;
+      const key = unattributed ? `${UNKNOWN_MODEL}\u0000${row.configuredProvider ?? row.adapterId}` : `${row.modelId}\u0000${row.adapterId}`;
       counts[name].set(key, (counts[name].get(key) ?? 0) + 1);
     }
   }

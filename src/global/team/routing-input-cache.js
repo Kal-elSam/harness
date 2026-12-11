@@ -7,7 +7,9 @@ import { isModelCompatibleWithRole, normalizeRoleDocument, normalizeRoleCapabili
 // constructing a service (and therefore without recovery or provider probes).
 import { readUsageSamples } from '../observability/usage-samples.js';
 import { readQuotaView, trustedCapacity } from './quota-view.js';
-import { launchLedgerPath, readExhaustionMarkers, readTaskOccupancy } from './launch-ledger.js';
+import { launchLedgerPath, readExhaustionMarkers, readTaskOccupancy, withAttribution, UNKNOWN_MODEL } from './launch-ledger.js';
+import { configuredDiffers } from './model-identity.js';
+import { staticAgentRedirect } from './claude-hooks.js';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { mkdir, readFile } from 'node:fs/promises';
@@ -159,9 +161,15 @@ export async function readRoutingLaunchLedger(homeDir, projectRoot) {
   let text;
   try { text = await readFile(launchLedgerPath(homeDir, projectRoot), 'utf8'); }
   catch (error) { if (error.code === 'ENOENT') return []; throw error; }
-  return text.split('\n').flatMap(line => {
-    let row;
-    try { row = JSON.parse(line); } catch { return []; }
+  // L2 U1: a launch that ran under another identity than the requested one (its configured provider or model differs, or an attribution row says so) earns no
+  // distribution credit: neither the requested model, which did not run, nor the configured one, which nothing proved.
+  const parsed = text.split('\n').flatMap(line => { try { return [JSON.parse(line)]; } catch { return []; } });
+  return parsed.flatMap(original => {
+    const row = original?.source === 'launch' ? withAttribution(original, parsed) : original;
+    // The launch is kept as consumption of the configured provider with the model attribution 'unknown': it counts toward account-usage overlap, and it credits no model.
+    if (row?.source === 'launch' && configuredDiffers(row) && typeof row.role === 'string' && row.role && Number.isFinite(Date.parse(row.at))) {
+      return [{ adapterId: row.configuredProvider ?? row.adapterId, modelId: UNKNOWN_MODEL, role: row.role, status: 'completed', at: Date.parse(row.at), attribution: 'unknown' }];
+    }
     if (row?.source !== 'launch' || typeof row.role !== 'string' || !row.role
       || typeof row.adapterId !== 'string' || !row.adapterId
       || typeof row.modelId !== 'string' || !row.modelId || !Number.isFinite(Date.parse(row.at))) return [];
@@ -301,12 +309,24 @@ export async function readTeamRoute(args, deps = {}) {
     // T6, MA55) and kairo-claude is installed. The plugin's plan table reads it; nothing is derived there. Same rule as the team tree (fallbackTransportFor).
     // `launchTransportRefusal` (P2): for a delivering role with an installed kairo-claude, the reason it is not launched through it (L2 T6, MA55), so the plan table can say so.
     const transport = launchTransportOf({ route, role, catalog, args, deps, projectRoot });
-    return { ...route, containment: containment ?? null, roleAgentName: roleAgent, ...transport };
+    return { ...staticAgentOf(route, { args, projectRoot }), containment: containment ?? null, roleAgentName: roleAgent, ...transport };
   } catch {
     // L13 (R2): the registry could not be read, so the role's containment is unknown: the field is absent (never a value the upstream reader may have left), and the hook fails closed on it.
     const { containment: _unverified, ...unstated } = route;
     return { ...unstated, roleAgentName: roleAgent };
   }
+}
+
+/**
+ * L2 S15: on Claude Code, a static agent the route maps (roles.json plus an installed definition) is kept when its definition runs the route's provider, model and effort, and
+ * otherwise redirected through the governed transport of that provider or refused (staticAgentRedirect, claude-hooks.js: it never selects anything). The agent definitions are the
+ * ones hostTargetAgent looked for: the project's agents before the user's (the harness home, as there). Any other host, and an answer that names no agent, are unchanged.
+ */
+function staticAgentOf(route, { args, projectRoot }) {
+  try {
+    if (typeof route.targetAgent !== 'string' || resolveActiveHost({ host: args.activeHost }).id !== 'claude-code') return route;
+    return staticAgentRedirect(route, { projectRoot, userHome: args.homeDir ?? resolveHomeDir() });
+  } catch { return route; }
 }
 
 function launchTransportOf(input) {

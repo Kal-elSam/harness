@@ -7,7 +7,7 @@ import { parseArgs } from '../src/cli.js';
 import { runTeamPacingCli, buildPacingSnapshot, chooseNextWriter, comparePacingAvailability } from '../src/global/team/pacing-cli.js';
 import { paceQuotaWindows } from '../src/global/intelligence/quota-pacing.js';
 import { writeCachedUsage } from '../src/global/host/workspace-cache.js';
-import { launchLedgerPath } from '../src/global/team/launch-ledger.js';
+import { launchLedgerPath, runRecordLaunchCli } from '../src/global/team/launch-ledger.js';
 import { dirname } from 'node:path';
 const H = 3600000, now = Date.parse('2026-10-23T12:00:00Z');
 const capacity = (left, hours = 2.5) => ({ quotaWindows: paceQuotaWindows({ primary: { name: '5h', remainingPercent: left, resetsAt: (now + hours * H) / 1000 } }, now) });
@@ -61,12 +61,52 @@ test('public command reads cached account usage and project ledger without chang
   const before = await tree(home), output = [];
   const deps = { homeDir: home, resolveRoot: async () => root, now: () => now, log: s => output.push(s) };
   const result = await runTeamPacingCli({ cwd: root, json: true }, deps);
-  assert.equal(JSON.parse(output.pop()).nextWriter, 'team-builder-codex');
+  // L2 U1 (owner-approved rule C): the writer suggestion comes from the eligible Builder route, never from quota alone. This project has no approved team, so there is no
+  // eligible Builder route and no writer is suggested; the quota preference stays visible as information.
+  const printed = JSON.parse(output.pop());
+  assert.equal(printed.nextWriter, null);
+  assert.equal(printed.preferredProvider, 'codex');
   assert.equal(result.writerCounts.claude, 1);
   await runTeamPacingCli({ cwd: root }, deps);
   assert.match(output.pop(), /claude: .*resets .*unused .*\ncodex: .*resets /);
   assert.deepEqual(await tree(home), before);
 });
+const wrapper = 'team-builder-codex';
+for (const [name, agent, body, configured] of [
+  ['Claude prose mentioning codex exec is not dispatch evidence', 'team-builder', 'Document `codex exec` for the operator.\n', {}],
+  ['provider syntax in frontmatter is not dispatch evidence', 'team-builder', '', {}],
+  ['literal -m and --model in a launcher prompt are not model options', wrapper,
+    'Run:\ncodex exec "Explain -m example and --model other"\n', { configuredProvider: 'codex', launchTransport: 'provider-cli' }],
+  ['model flags after the end of options are not launcher options', wrapper,
+    'Run:\ncodex exec -- -m example\n', { configuredProvider: 'codex', launchTransport: 'provider-cli' }],
+  ['the T9 Codex wrapper keeps its model, effort and writer count', wrapper,
+    'Run:\ncodex exec \\\n  -m gpt-6.2-sol \\\n  -c model_reasoning_effort=medium \\\n  -\n',
+    { configuredProvider: 'codex', configuredModelId: 'gpt-6.2-sol', configuredEffort: 'medium', launchTransport: 'provider-cli' }],
+  ['a launcher --model option is recorded', wrapper, 'Run:\ncodex exec --model="gpt-6.2-sol" -\n',
+    { configuredProvider: 'codex', configuredModelId: 'gpt-6.2-sol', launchTransport: 'provider-cli' }],
+  ['a plain Claude builder keeps its writer count', 'team-builder', 'Build.\n', {}],
+]) test(`launch accounting: ${name}`, async () => {
+  const home = await mkdtemp(join(tmpdir(), 'kairo-launch-accounting-'));
+  const root = join(home, 'project'), agents = join(root, '.claude', 'agents');
+  await mkdir(agents, { recursive: true });
+  const description = name.startsWith('provider syntax') ? 'description: "Help with codex exec -m example"\n' : '';
+  await writeFile(join(agents, `${agent}.md`), `---\nname: ${agent}\nmodel: haiku\n${description}---\n${body}`);
+  const output = [];
+  const deps = { homeDir: home, userHome: home, resolveRoot: async () => root, log: s => output.push(s) };
+  const launch = await runRecordLaunchCli({ agent, adapter: 'claude', model: 'claude-sonnet-5-5', dispatchedAlias: 'sonnet', trackIdentity: true, launchClass: 'operational' }, deps);
+  assert.deepEqual(output, []);
+  const row = JSON.parse(await readFile(launchLedgerPath(home, root), 'utf8'));
+  assert.deepEqual(row, launch);
+  assert.deepEqual([row.source, row.role, row.adapterId, row.modelId, row.requestedModelId, row.dispatchedModelAlias, row.identityStatus, row.observedModelId],
+    ['launch', 'Builder', 'claude', 'claude-sonnet-5-5', 'claude-sonnet-5-5', 'sonnet', 'unverified', undefined]);
+  const launchTime = Date.parse(row.at);
+  await runTeamPacingCli({ cwd: root, json: true }, { ...deps, now: () => launchTime, readCachedUsage: async () => ({ savedAt: launchTime }), readTeamRoute: async () => null });
+  const counts = configured.configuredProvider ? { claude: 0, codex: 1 } : { claude: 1, codex: 0 };
+  assert.deepEqual({ writerCounts: JSON.parse(output[0]).writerCounts,
+    configured: Object.fromEntries(Object.entries(row).filter(([key]) => key.startsWith('configured') || key === 'launchTransport')) },
+  { writerCounts: counts, configured });
+});
+
 test('missing and stale usage stays unknown rather than fabricated HEALTHY', async () => {
   for (const cached of [null, { savedAt: now - H, value: { usage: {} } }]) {
     const result = await runTeamPacingCli({ json: true }, { resolveRoot: async () => '/project', homeDir: '/nonexistent', now: () => now, readCachedUsage: async () => cached, readRoutingInputCache: async () => null, service: { refreshRoutingInputs: async () => { throw new Error('offline'); } }, readUsageSamples: async () => [], readLedger: async () => [], log: () => {} });

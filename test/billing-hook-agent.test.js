@@ -77,7 +77,10 @@ test('hook: with the core gate unavailable, a kairo-* wrapper launch that names 
   const [named, bare] = out.outcomes.filter(o => !o.op);
   for (const outcome of [named, bare]) {
     assert.equal(outcome.launchedOnHost, 0);
-    assert.match(outcome.denied ?? '', /^Kairo is unavailable, so this Agent launch was blocked \(not a billing decision\): kairo team check-agent exited with code 1/);
+    // S12 (supersedes MA2 F5): with no readable contract state the scope of the wrapper launch cannot be resolved, so the transport row denies it (X3) before the
+    // availability check runs; it used to keep the launch (X7 keep) and be denied by the check-agent diagnostic. Still denied, still not a billing decision.
+    assert.match(outcome.denied ?? '', /^Kairo admission denied this launch \(ADMISSION_STATE_UNKNOWN, X3\): .*Fix: run `kairo team admission status --json`/s);
+    assert.doesNotMatch(outcome.denied ?? '', /billing/i, 'an availability denial is not a billing decision');
   }
   assert.deepEqual(out.launches, []);
 });

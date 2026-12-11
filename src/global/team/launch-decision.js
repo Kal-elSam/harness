@@ -78,6 +78,10 @@ export const MATRIX_ROWS = Object.freeze(Object.keys(MATRIX));
 // ---- Declared facts ---------------------------------------------------------------------------------------------------
 
 const token = (value, max = 80) => typeof value === 'string' && value.length > 0 && value.length <= max && !/[\u0000-\u001f]/.test(value);
+// L2 S15 (L52): the closed shape of the record a directive target may carry (mirror of validAgentRedirect in hooks/launch-protocol.ts).
+const validAgentRedirect = value => isObject(value) && ['redirected', 'refused'].includes(value.state) && token(value.code, 64) && token(value.from, 128) && token(value.provider, 40) && token(value.model, 160)
+  && (value.transport === undefined || token(value.transport, 64)) && (value.effort === undefined || value.effort === null || token(value.effort, 40)) && token(value.reason, 1200) && (value.note === undefined || token(value.note, 1600))
+  && (value.state === 'refused' || (token(value.transport, 64) && token(value.note, 1600)));
 const optional = (value, test) => value === undefined || value === null || test(value);
 
 /**
@@ -170,6 +174,8 @@ async function readQualification({ scoringTarget, cwd, homeDir, activeHost, snap
     return { state: 'ok', role, demand: storedProjectDemand(snapshot.strategy), catalog: snapshot.launchCatalog ?? snapshot.cache?.models ?? [], officialTeam: base.teamSelection?.team === 'default' && base.assignmentSource === 'officialTeam',
       qualified: qualified.map(q => ({ provider: q.provider, modelId: q.route.model?.modelId ?? null, agent: q.route.targetAgent ?? null,
       targetModel: q.route.targetModel ?? q.route.model?.modelId ?? null, effort: q.route.effort ?? null,
+      // L2 S15 (L52): the route's record of a static agent it redirected or refused (staticAgentRedirect), carried to the directive target so the launch hook records it too.
+      agentRedirect: q.route.agentRedirect ?? null,
       // Set by the shared route only for the seat's own model under an acknowledgement that matches its role, provider and model (isCapabilityAcknowledged).
       unverifiedSeat: q.route.capability === 'unverified' && q.route.manualAssignment === true,
       // The seat the selector labelled alternative and the router accepted through that label (the ladder judges it again against the task's authors below).
@@ -462,7 +468,8 @@ export function buildDirective(facts, evidence, decision) {
   // role: the role the core resolved for this launch. It travels with the launch to the transport wrapper, whose team exec decides again.
   const target = redirect && evidence.top ? { provider: evidence.top.provider, model: evidence.top.targetModel ?? evidence.top.modelId, agent: evidence.top.agent, effort: evidence.top.effort,
     ...(typeof evidence.qualification.role === 'string' && evidence.qualification.role ? { role: evidence.qualification.role } : {}),
-    ...(decision.containment ? { containment: decision.containment } : {}) } : null;
+    ...(decision.containment ? { containment: decision.containment } : {}),
+    ...(evidence.top.agentRedirect ? { agentRedirect: evidence.top.agentRedirect } : {}) } : null;
   const handoverBlocked = facts.attemptKind === 'handover' && (cls.admissionBound || evidence.roleFacts.independentReview);
   const body = {
     schema: LAUNCH_DIRECTIVE_SCHEMA,
@@ -570,7 +577,8 @@ export function validateLaunchDirective(value) {
   const hasTarget = value.target !== undefined;
   if (hasTarget !== (value.action === 'redirect')) fail('target only on redirect');
   if (hasTarget && !(isObject(value.target) && token(value.target.provider, 40) && token(value.target.model ?? '', 160) && (value.target.role === undefined || token(value.target.role))
-    && (value.target.containment === undefined || (CONTAINMENT_MODES.includes(value.target.containment) && value.target.provider === 'claude')))) fail('target shape');
+    && (value.target.containment === undefined || (CONTAINMENT_MODES.includes(value.target.containment) && value.target.provider === 'claude'))
+    && (value.target.agentRedirect === undefined || validAgentRedirect(value.target.agentRedirect)))) fail('target shape');
   for (const key of ['identity', 'qualification', 'restrictions', 'credit', 'routing', 'attempt', 'activation', 'stamps']) if (!isObject(value[key])) fail(key);
   if (errors.length) return { valid: false, errors };
   const { identity, qualification, restrictions, attempt, activation } = value;
