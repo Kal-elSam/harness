@@ -38,8 +38,8 @@ export function directiveOutcome(answer) {
 
 /**
  * The decision for one launch: { kind: 'legacy' } (explicit contract_inactive, or an unmarked launch the core could not govern),
- * { kind: 'degraded', row: 'X7' } (corrupt contract, unmarked, no confirmed restriction: runs without admission or credit),
- * { kind: 'refuse' } or { kind: 'proceed', target }. Facts are declarations only; credit is the matrix row's.
+ * { kind: 'refuse' } (a corrupt or unreadable contract is ALWAYS a denial: S12 retired the degraded X7 continuity of MA2 F5) or { kind: 'proceed', target }.
+ * Facts are declarations only; credit is the matrix row's.
  */
 export async function decideLaunchGate({ role, provider, model, taskId, attemptKind = 'initial', attemptId, handover, homeDir, projectRoot, launchProtocol = LAUNCH_DIRECTIVE_SCHEMA, deps = {} }) {
   // rows: the core-owned callers can apply (and record without credit) every declarable row; team exec records P12u in the operational class.
@@ -62,15 +62,14 @@ export async function decideLaunchGate({ role, provider, model, taskId, attemptK
     if (!complete) return refuse('Launch refused (the core envelope is not bound to this launch): nothing was launched.', answer);
     if (answer.state === 'contract_inactive') return { kind: 'legacy', answer };
     if (answer.state === 'contract_corrupt') {
-      // MA2 (F5): a corrupt contract is never inactive; the same semantics as the hook rows. A task-marked launch is X3 (denied). An unmarked
-      // one is X6 (denied) while a confirmed current exhaustion restricts the provider, otherwise degraded X7 continuity: it runs unchanged,
-      // without admission and without credit. An unreadable marker source is a doubt, not a restriction (X7), exactly like the hook.
-      if (taskId) return { ...refuse(`Launch denied (ADMISSION_STATE_UNKNOWN, X3): the admission contract is corrupt or unreadable (contract_corrupt); nothing was launched.`, answer), code: 'ADMISSION_STATE_UNKNOWN', row: 'X3' };
-      if (await exhaustionState({ homeDir, projectRoot, provider, readMarkers: deps.readExhaustionMarkers }) === 'marker') {
+      // S12 (supersedes MA2 F5): a corrupt or unreadable contract never authorizes a launch. The scope cannot be resolved, so every launch is denied, marked or not:
+      // X6 while a confirmed current exhaustion restricts the provider (the more specific reason), otherwise X3 with a remedy. The degraded X7 continuity (an unmarked launch
+      // that ran unchanged, without admission and credit) is retired; an explicit contract_inactive envelope above is the only way to the legacy route.
+      if (!taskId && await exhaustionState({ homeDir, projectRoot, provider, readMarkers: deps.readExhaustionMarkers }) === 'marker') {
         return { ...refuse('Launch denied (WAIT_FOR_AVAILABLE_PROVIDER, X6): the original provider has a confirmed restriction and the admission contract is corrupt; nothing was launched.', answer),
           code: 'WAIT_FOR_AVAILABLE_PROVIDER', row: 'X6' };
       }
-      return { kind: 'degraded', row: 'X7', state: answer.state, detail: answer.detail ?? null, credit: { selection: 'none', independence: 'none' }, answer };
+      return { ...refuse(`Launch denied (ADMISSION_STATE_UNKNOWN, X3): the admission contract is corrupt or unreadable (contract_corrupt), so the scope of this launch cannot be resolved; nothing was launched. Fix: run \`kairo team admission status --json\` to see why, repair or disable the contract (\`kairo team admission disable\`), then relaunch.`, answer), code: 'ADMISSION_STATE_UNKNOWN', row: 'X3' };
     }
     return taskId ? refuse(`Launch refused (${answer.state}): no admissible launch directive for a task-marked launch.`, answer) : { kind: 'legacy', answer };
   }
@@ -157,7 +156,7 @@ export async function admitRunLaunch({ homeDir, cwd, agentId, model, role, task,
   }
   const rawTaskId = taskId ?? (typeof task === 'string' ? extractTaskMarker(task) : undefined) ?? undefined;
   const reuse = reusableDirective(launchDirective, { attemptId, projectRoot, taskId: rawTaskId, role, originalProvider, originalModel, provider: agentId, model })
-    // MA2b (B2): a directive cannot outlive a contract that turned corrupt after it was decided; the fresh decision then answers X3/X6/X7.
+    // MA2b (B2): a directive cannot outlive a contract that turned corrupt after it was decided; the fresh decision then answers X3/X6 (S12: never a degraded continuity).
     && (await readAdmissionContractWithActivation(homeDir, projectRoot)).contract.state !== 'invalid'
     && !await exhaustionContradicts({ homeDir, projectRoot, provider: agentId, readMarkers: deps.readExhaustionMarkers });
   const decided = reuse ? directiveOutcome(launchDirective)
@@ -166,9 +165,6 @@ export async function admitRunLaunch({ homeDir, cwd, agentId, model, role, task,
   // The exact admitted directive and decision travel to the spawn, which revalidates them. A reused directive keeps the caller's original pair;
   // a fresh decision was taken for the pair named here.
   const reused = decided.answer === launchDirective;
-  // MA2: a degraded X7 launch has no directive; the decision itself travels to the run so it is never recorded as legacy or inactive.
-  if (decided.kind === 'degraded') return { agentId, model, decided, admission: { kind: 'degraded', row: decided.row, state: decided.state, detail: decided.detail, credit: decided.credit,
-    role: role ?? null, originalProvider: agentId, originalModel: model ?? null, attemptId: attemptId ?? null, projectRoot } };
   const admission = decided.kind === 'proceed' ? { kind: 'proceed', directive: decided.answer, target: decided.target ?? null, role: role ?? null,
     originalProvider: reused ? originalProvider : agentId, originalModel: reused ? originalModel : model ?? null, attemptId: attemptId ?? null, projectRoot } : undefined;
   // Stage 02 Unit 6: admission stays a decision, free of effects on grants. With launch authority active, run-manager (startRun) issues and
@@ -219,7 +215,7 @@ export function readLaunchAuthorityActiveSync(homeDir, projectRoot) {
 
 /** Whether this launch must carry a grant: only a launch the gate admitted (proceed) under an active launch authority. Read only. */
 export async function launchAuthorityRequirement({ homeDir, projectRoot, decided }) {
-  if (decided?.kind !== 'proceed') return { required: false, reason: decided?.kind === 'degraded' ? 'degraded_continuity' : 'not_governed' };
+  if (decided?.kind !== 'proceed') return { required: false, reason: 'not_governed' };
   return await readLaunchAuthorityActive(homeDir, projectRoot) ? { required: true, reason: 'authority_active' } : { required: false, reason: 'authority_not_activated' };
 }
 

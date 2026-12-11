@@ -326,6 +326,16 @@ reset across the provider's windows), then less severe tier, later exhaustion,
 larger projected remainder, and fewer Builder launches in the last seven days.
 An exact tie selects Claude; no quota evidence yields no recommendation.
 
+The `nextWriter` suggestion is not decided by quota alone (L2 U1): it is the writer of the
+provider that the already computed eligible Builder route names (`team-builder` for Claude,
+`team-builder-codex` for Codex), read from the cached routing with local reads only. With no
+approved team, no eligible Builder route, a route that cannot be read, or a provider that has no
+writer agent, `nextWriter` is `null` and the Pacing context line says no writer was selected.
+`preferredProvider` keeps the quota preference as information. `writerCounts` counts a Builder
+launch under the provider that really did the work: a launch whose agent definition dispatched
+another provider than the requested one (see the configured identity under `team record-launch`)
+counts under the configured provider, never as a writer of the requested one.
+
 The Claude Code `kairo-router` plugin injects one short pacing context line per
 prompt and refreshes pacing before subsequent work launches. Delegated launches
 follow Kairo's per-launch route and equal provider split, not pacing
@@ -528,6 +538,50 @@ for a write tool whose path names the authorization store, and for every call of
 agent (complete guard, no scope). A core that cannot answer denies: a delivery call has no
 fail-open path. `--cwd PATH` selects the working directory of the call (default: the process
 directory).
+
+### Control plane (L2 U2)
+
+L2 U2 (T15, S13, L48) and its simplification (T16, S14, L49) add one class to the same `kairo team guard --json` decision, decided by caller surface. The surface comes from
+trusted context only, never from the prompt, a `role` field, `callerAgent` spelling, the payload's `env` or a file the caller can write:
+
+- **Identified descendant**: a delegated Claude Code agent (`"delegated": true`, the type from the host's agent list), a child session of OpenCode or a named subagent of Codex
+  (the host gives the role), or an execution of a scratch-only role whose identity the runtime set in the guard's own environment.
+- **Ambiguous surface**: Claude Code calls that are not delegated, and every Codex call that names no subagent. The top-level session and the own hook of a `team exec` child look the
+  same there, so no ambiguous surface holds main-session authority.
+- Anything else (the OpenCode primary session, a caller with no host) is unchanged.
+
+Every denial carries a stable code (a `code` field in the decision and the code in parentheses at the end of the reason):
+
+| Code | Meaning |
+| --- | --- |
+| `privileged_operation_denied` | The launch class, denied on an ambiguous surface for every caller, and every privileged operation, denied for an identified descendant. Launch class: `team exec`, `team task-stash`, `team grant-agent|settle-agent`, `team admission enable|disable|activate|activate-isolated`, `team delivery authorize|revoke`, `runtime` other than `status`, the global commands (`install`, `setup`, `sync`, `update`, `upgrade`, `uninstall`, `rollback`, `init`, `components`, `run`, `start`, `resume`, `shell`, `orchestrator`, `continue`), a host agent CLI launch (`claude`, `codex`, `opencode`, `gemini`, `cursor-agent`, except version, help, plugin, mcp, config, doctor, auth, completion, update and model queries) and any command word built at run time. Equivalent surfaces are read too: absolute or managed `node .../cli.js`, `bin/kairo.js`, `npx|pnpx|bunx|pnpm dlx` packages, `sh|bash|zsh -c`, `eval`, `env`, `xargs`, `timeout`, `nohup`, and inline interpreter code (`node -e`, `python -c`, heredoc or piped scripts) that names the vocabulary. An identified descendant is also denied the operational records `team verdict`, `team record-*`, `team approve|reject|apply|assign|rebuild|use|default`, `team roles init`, `decisions add`, `intelligence aptitude-run` and the MCP tools `kairo_execute_plan` and `kairo_cancel_execution`; on an ambiguous surface those records stay available (they grant no launch authority). |
+| `delegation_denied` | An identified descendant launched a child (`Agent`, `Task`, Codex `spawn_agent`, OpenCode `task`). Delegation is centralized in the orchestrator; descendants never launch, whatever the agents involved. |
+| `control_plane_write_denied` | A descendant's write (tool path, redirect, `cp`, `mv`, `rm`, `tee`, `sed -i`, `install`, `ln`, `dd`, `tar -C`, `curl -o`, ...) reaches the Kairo home `<home>/.harness` (except `scratch/` and `worktrees/`), an ancestor of it, the plugin install `~/.claude/plugins`, `~/.claude/settings.json` or `~/.codex/hooks.json`. Paths are resolved physically (links, `..`, `.`, `cd`) and `$HOME`, `${HOME}`, `~`, `$HARNESS_HOME` expand; a path built from an unknown variable that still names a control-plane marker is denied. |
+| `control_plane_read_denied` | A descendant's read reaches `authority.key` or the delivery store `delivery-authorization.json`: a read tool, `cat`, a redirect from it, a glob that can match them, a copy, a directory walk that reaches the Kairo home. |
+
+What stays available to an identified descendant: its project files, its worktree under `<home>/.harness/worktrees/`, its scratch root under `<home>/.harness/scratch/`, read-only Kairo
+commands (`team route`, `team admission status`, `team guard`, `team check-agent`, `runtime status`, `decisions list`), `claude plugin test`, `codex --version`, ordinary development commands and
+reading anything else. The delivery class and its denial text for the delivery store are unchanged.
+
+**Administration, recovery and rollback** (`runtime install|sync|rollback|recover`, `team admission`, `team task-stash`, `team exec` ...) run only from an external terminal, the CLI run
+directly. No tool call of an agent surface runs them, the top-level session included: the router hook asks this guard for every command that can name one, and a guard that cannot answer denies.
+
+**The only launch path** is the Agent tool with the router hook's host-side hand-over (`kairo team task-stash` run by the hook). The hook records every hand-over in its in-memory session
+state with the agent type it was handed to. A delegated bridge agent's `team exec --task-sha256 D` is allowed only when the hook sends the fact `handoverBound` (the digest is in this
+session's record, handed to this agent type, unused, and is marked used before the core is asked: single use); the core denies a bridge exec without it, so possessing a digest never
+authorizes. A hook reload or a new session starts with an empty record, so an unknown digest, a lost context or an unlisted agent is denied. The bridge agents: `kairo-codex`; `kairo-claude`
+only for the contained P12 transport (`handoverContained`, which the hook sends only for a hand-over of a contained route). The other bridges (`kairo-opencode`, `kairo-opencode-go`,
+`kairo-opencode-zen`, `kairo-cursor`, `kairo-gemini`) are disabled at the authorization points: the guard (`team exec` from them is denied), `kairo team check-agent` and `kairo team grant-agent` (both refuse them with `<name> is disabled: only kairo-codex (and kairo-claude for the contained transport) are authorized bridges. Nothing was launched.`). Their adapters and registry entries are unchanged. `check-agent` knows names only: `kairo-claude` passes it, and its containment (P12 only) is decided by the guard (`handoverContained`) and the hook. The uncontained `kairo-claude` transport (a routed Claude model
+with no Agent-tool alias) is disabled: the launch is denied with a reason (the T6b rule that no path keeps the agent file's model stays).
+
+Residual paths and limits (not guarantees; L23 stays open):
+
+- Code that builds a command or a path at run time (a script file or an interpreter program that assembles `kairo`, a host CLI or a control-plane path) is a residual path; only inline code that names the vocabulary and command words built at run time are recognized.
+- A same-user process outside the host tool boundary (a shell the user or another program runs, an editor, an OS job) can write `authority.key`, the contract, the hand-over directory and the delivery store. The guard governs tool calls inside the supported host boundary only.
+- The hand-over binding is session + agent type + single use: it is not bound to the agent id of the invocation (a foreground launch gives no id before the child runs), so two bridge agents of the same type in one session are told apart only by which one presents the digest. The attempt record itself (project key, expiry, digest) is enforced by `team exec`, not by the hook.
+- The runtime sets the execution identity (`KAIRO_EXECUTION_ID`) only for scratch-only roles, so a Codex or OpenCode execution child of any other role has no trusted identity channel (it is an ambiguous surface on Codex, where the launch class is denied for every caller, and the primary session on OpenCode); control-plane writes on an ambiguous surface are as before.
+- Codex workers: a governed `team exec` child (a launch with a role: worker or reviewer) is started with `-c agents.enabled=false` (top level, before `exec`), the native Codex setting that removes the collaboration tools (`spawn_agent`, `followup_task`, `interrupt_agent`, `send_message`, `list_agents`, `wait_agent`) from the tool list the model is given (L2 L52). That is tool exposure, observed on codex-cli 0.175.0 with `codex debug prompt-input` (it renders the model-visible tool list without a model run): with the setting the `collaboration` namespace is absent, under the default config and under the user's. The earlier pairs `--disable multi_agent --disable multi_agent_v2` are still passed (the CLI accepts them) but were observed NOT to remove the namespace, so they are credited with nothing. The effect on a real launch is credited only by that run's rollout (`additional_tools` without `collaboration`); no model run verifies it here. `checkCodexArgv` accepts exactly `-c agents.enabled=false`, once, and no other `agents.*` setting. A launch with no role (and a strict write launch with no role) does not get them. The guard's denial of a named subagent's `spawn_agent` is the backstop, but a Codex call that names no subagent (the exec root child with no agent_type, and the interactive session's own) is an ambiguous surface: its `spawn_agent` is allowed by the guard (so the orchestrator keeps delegating), and only the launch authority (while active) and the setting above restrict it. Claude contained workers (`--tools Read,Grep,Glob[,Edit,Write[,Bash]]`, `claude-write-containment.js`) have no Agent tool.
+- No operating-system sandbox is claimed: the writable roots of the Codex sandbox are not verified here.
 
 ### Delivery authorization (L2 U5, MA55)
 
@@ -1691,8 +1745,18 @@ their previous launch. Residual limits: the sandbox contains writes,
 not reads; processes of the same user outside the sandbox are not constrained; live containment is macOS
 only. With no valid directive the hook (row `X7`) now denies a native Claude subagent
 (`CONTAINMENT_UNVERIFIED`, with the remedy to launch it through its `kairo-*` wrapper or restore the
-core) instead of launching it unchanged; wrappers, gentle-ai actors, `X1` and the other rows keep their
-behavior, and a missing, invalid or expired reviewer snapshot never authorizes a launch.
+core) instead of launching it unchanged; `X1` and the other rows keep their behavior, and a missing,
+invalid or expired reviewer snapshot never authorizes a launch. S12 (owner decision, supersedes the earlier
+MA2 F5 contract) retires `X7` as a launch authorization when the scope of the launch cannot be resolved: a
+corrupt or unreadable admission contract, an effective contract with no decision of the Router, or conflicting
+admission evidence is INDETERMINATE and is denied for every launch (a native subagent, a `kairo-*` wrapper
+and a gentle-ai actor, marked or not) with `X3` (corrupt or unreadable, `ADMISSION_STATE_UNKNOWN`, remedy
+`kairo team admission status --json`), `X2`, `X4` or `X5`, in the hook, in the protocol mirror and in the
+core (`team exec` and `kairo run` refuse with `X3`, and `task-stash` issues no attempt: there is no degraded
+continuity; the conversation service route answers an unmarked corrupt contract with `WAIT_FOR_AVAILABLE_PROVIDER` carrying `X3`
+and the remedy, or `X6` while a confirmed exhaustion restricts the provider, never a ROUTED legacy route flagged degraded). A confirmed restriction is still `X6`. The `X7` keep for a wrapper or a gentle-ai actor remains
+only where the contract is not effective at all (nothing governs the launch), and a disabled contract (an
+explicit `contract_inactive`, `X1`) stays the legacy route.
 
 A gentle-ai actor name launched through the hook keeps its unchanged pass-through
 and writes one trace row with `nameClaim: unauthenticated` and governance
@@ -2306,7 +2370,7 @@ admission enable` lists only the launch directive protocol), so the authority is
 connected but not activated in real operation; every launch then runs exactly as
 before and its exec outcome records `authority: {state: "not_required", reason}` with
 `reason` one of `authority_not_activated`, `not_governed` (legacy launch) or
-`degraded_continuity`. With it active:
+`degraded_continuity` (never produced since S12; the name stays accepted only so an older persisted outcome still reads). With it active:
 
 - `kairo team exec` (the governed external adapter, also behind the Claude Code
   `kairo-PROVIDER` bridges) issues and consumes ONE grant at the launch boundary, after
@@ -2514,7 +2578,7 @@ separate from `kairo team plan`, which shows quota phases.
 printf '%s\n' 'Implement the task described here.' | kairo team exec --provider codex --model MODEL --role odd-worker
 ```
 
-`kairo team exec --provider P --model M [--effort LEVEL] [--cwd PATH] [--role R] [--no-record] [--verify-provider] [--task-id ID] [--sandbox read-only|workspace-write] [--no-git-check] [--output-file PATH] [--search]` reads the
+`kairo team exec [--provider P --model M] [--task-sha256 HEX] [--effort LEVEL] [--cwd PATH] [--role R] [--no-record] [--verify-provider] [--task-id ID] [--sandbox read-only|workspace-write] [--no-git-check] [--output-file PATH] [--search]` reads the
 whole task from stdin. Kairo calls the provider execution adapter's `buildLaunch`
 with that model, then starts a child with an argv array, never a shell. Backticks,
 dollar signs and angle brackets in the task are passed unchanged. Stdout and
@@ -2881,6 +2945,22 @@ installed `kairo-claude` (user or project agents), and the router still asks `ch
 about the transport; a route-named agent, a missing `roleAgentName` or a denied transport
 keep the denial above. The route carries the optional field `launchTransportRefusal` (the refusal reason) only when
 the host is Claude Code, the provider is Claude, the responsibility is excluded from transport launch and `kairo-claude` is installed; it never appears together with `launchTransport`.
+A static hand-built agent that the route maps (`targetAgent`, from `roles.json` and an installed definition; Claude Code host only) is judged once, in the route (L2 S15). The
+definition is read as the host loads it (the project's agents before the user's) with the same recognition the launch conformance uses. When it runs the route's provider, model and
+effort, the agent is kept exactly as before. When it does not (another model, another effort or none named, another provider, a Claude-native definition of a codex agent), the answer
+carries the optional field `agentRedirect`. `state: "redirected"` replaces only `targetAgent` by the managed `kairo-codex` transport (the provider, model, effort and role of the route
+are unchanged and nothing is reselected; the task still travels as data, bound to that pair, and the Reviewer keeps its read-only containment because the role travels with it); the
+field names `code: "AGENT_DISPATCH_REDIRECTED"`, `from` (the original agent), `transport`, `provider`, `model`, `effort` and the `reason`, and the sentence is appended to `why`, which the
+hook trace keeps as the selection reason. The hook launches the transport only while `check-agent` allows it, and denies otherwise (`AGENT_DISPATCH_REDIRECT_REFUSED`).
+`state: "refused"` (`code: "AGENT_DISPATCH_REDIRECT_REFUSED"`) leaves the agent in place and gives the reason no equivalent transport exists (the managed `kairo-codex` is not installed, or
+the provider has no authorized bridge, as for the disabled bridges): the launch is denied and never receives the agent's own model. An agent whose definition cannot be read, a
+transport agent and a host other than Claude Code are not judged here (the launch conformance still decides them, fail closed). `check-agent` follows the same rule in the advice of an
+unregistered name: it recommends a static provider agent only when its provider has a valid redirect path (an installed, managed `kairo-codex`), so it never names a launch no path
+would admit. Its verdict for a name that is registered is unchanged. The ledger row of a redirected launch stays attributed to the agent that was asked and keeps that agent's configured
+identity beside the requested one, so it earns no model credit (the conservative reading).
+The same decision travels in the launch directive (L2 L52): the directive `target` carries the optional `agentRedirect` record (same fields, plus the `note` sentence; `redirected` requires the
+transport and the note), the hook applies it as it applies the route's, and the sentence is the selection reason of the one hook trace row of the launch (it carries the directive's attempt id),
+so a redirect is recorded once and correlated with the authorized attempt. A `refused` target is denied with the reason; a malformed record makes the directive invalid.
 A delivering role (Deliverer) never gets `launchTransport` until the
 delivery authorization of L2 T6 (MA55) is bound to the launch. Routing a Deliverer role does
 not authorize push or publish; existing delivery permissions still apply.
@@ -3262,7 +3342,130 @@ transport launch carries the effort in its metadata and `team exec` binds it: on
 its trace row say `effortApplied: true`, beside the `effort` it bound (a `--verify-provider` launch binds none).
 A route with no effort records neither field. The route has no field that tells a preferred effort from a
 mandatory one: dynamic effort selection is therefore not fully met, and routing a mandatory effort through a
-transport (or another authorized route) is pending L6, which owns the selector. Built-in wrapper launches and outcomes are
+transport (or another authorized route) is pending L6, which owns the selector.
+
+Task hand-over (L2 U1). A transport wrapper (`kairo-codex`, `kairo-claude` and the other
+`kairo-PROVIDER` agents) is a model agent. It used to write the delegated task into a file by re-typing it,
+and a model that re-types can change bytes: in 68 historical `kairo-codex` heredoc task-file writes, 61 were
+byte-exact, 2 dropped the `Kairo-Execution-Id:` line, 2 added harness `<system-reminder>` text, and 3 changed
+bytes inside a line (a lost backslash, a dropped comma, a rewritten path); no `$` loss was observed. The hook now
+hands the task over as data. It runs one `kairo team task-stash --provider P --model M [--effort E] [--role R] [--cwd PATH] [--sandbox read-only|workspace-write]` process
+with the exact bytes the wrapper would pipe (the `kairo-role:` and `Kairo-Execution-Id:` lines, then the task
+unchanged) on stdin; the core writes them to `<home>/.harness/task-handover/<digest>.txt` (directory 0700, file
+0600, created exclusively and never through a link, files a day old pruned) and prints `DIGEST PATH`. The
+digest is bound to the attempt: it is the SHA-256 of the provider, model, effort, role and execution id followed
+by the task bytes, so a file or digest of another attempt never matches. The launched prompt carries
+`kairo-task-file: PATH` and `kairo-task-sha256: HEX` after the route lines, then the `kairo-role:` and
+`Kairo-Execution-Id:` lines, and no task text at all: an LLM wrapper has nothing to re-type. The wrapper feeds the file to
+`kairo team exec ... --task-sha256 HEX`. Exec, the last controlled point, recomputes the digest from the stdin
+bytes and the attempt record it names (see below), refuses the launch with `task_digest_mismatch` on any difference,
+an explicit `--task-id` must equal the task the attempt was decided for (`task_digest_mismatch`), and a recorded read-only sandbox the launch cannot carry is refused with `attempt_permission_unenforceable`,
+and claims the hand-over only after every policy refusal has passed and after the launch grant is consumed, immediately before the launch row and the spawn (L40, S11, S12): a refusal of any earlier step, a quota or grant refusal included, leaves the hand-over unclaimed.
+The digest is mandatory for a task the hook handed over, and that is decided by state, never by the wrapper's text:
+`task-stash` also records the execution id (`<sha256 of the id>.id`, created exclusively, holding the digest), and
+exec refuses a task that carries a recorded execution id and names no `--task-sha256` (`task_digest_mismatch`,
+"must name its digest"), so omitting the flag is no bypass. Consumption is an atomic claim: exec creates
+`<digest>.claim` exclusively before it removes the file, so two concurrent consumers have exactly one winner, and
+the claim and the id record are never removed, so a consumed attempt cannot be handed over again
+(`task-stash` refuses an execution id it already handed over) or consumed again, not even after its file is
+recreated. A replay, a missing file, a file older than a day, a file that is not a private regular file of this user and
+a file the hook has no record for are refused with `task_handover_unavailable`. Either refusal says nothing was
+launched and writes no ledger row. A launch whose task cannot be handed over (the process fails, times out or
+prints no digest), and a redirected wrapper launch whose prompt is not the one the hook built, are denied by the hook
+with `TASK_HANDOVER_FAILED`; the task is never re-typed. A direct wrapper launch the hook did not redirect (no hand-over
+lines, no recorded execution id) keeps the previous behavior. The exception that lets a delegated independent review
+run through the Kairo CLI keeps its guarantees: `kairo team task-stash` on stdin prints `DIGEST PATH`, and
+`kairo team exec ... --task-sha256 DIGEST < PATH` runs exactly those bytes (read-only with `--sandbox read-only`),
+consumes the file once and refuses a replay (pinned in `test/l2-u1-routing-pep.test.js`). Residual, not claimed
+closed: a wrapper that discards every reference and writes a task of its own is a plain `team exec` launch, covered only by
+the exec-side route checks (L23 and S3 stay open). `[no-redirect]` is not needed for a Codex role.
+
+Attempt record (L40, S11). `task-stash` obtains ONE decision from the core, never from its flags: the launch gate decides the role for the
+execution id (the same decision `team route` makes, constrained to the host; under an active admission contract the negotiated directive, bound
+to the attempt). The caller's provider, model and effort are only compared with that decision (a different one is refused, nothing is written), and
+a read-only role asked for workspace-write is resolved to read-only and the attempt is issued read-only (the record keeps `requestedSandbox` beside the
+authorized `sandbox`); at exec an effective sandbox wider than the attempt's is refused with `attempt_permission_widened`, and a transport that cannot
+apply read-only is denied. The record
+`<digest>.attempt` (JSON, `kairo.task-attempt/v1`, 0600) binds the execution id, project key, task id, role, provider, model, effort, sandbox,
+`requestedSandbox`, digest, `issuedAt` and `expiresAt` (at most the directive window), and holds the directive when the contract governs the launch. `kairo team exec
+--task-sha256 DIGEST` then runs exactly that pair, role and sandbox: `--provider`, `--model` and `--effort` may be omitted. A different role
+or a role supplied for a roleless attempt is refused, as is an effective sandbox wider than the attempt's. Without a digest, both
+`--provider` and `--model` are required. Both `team exec` and `team task-stash` accept `--provider=P` and `--effort=LEVEL`.
+Exec uses the frozen target: the directive is revalidated (project, attempt, role, pair, window) and an
+expired attempt is refused with `task_attempt_expired`. Under an active contract a launch with no live attempt is refused with
+`launch_attempt_required`, and a launch that names no digest and no execution id is refused while a live hand-over of its project, provider and
+model exists (a wrapper that drops both cannot run ungoverned). The ledger and trace rows carry the attempt's execution id. Residual, not claimed
+closed: the claim marker is per digest, so a live attempt that is never launched stays live until it expires (5 minutes).
+Attempt records are published atomically. An unreadable record is reported by path: a launch naming it is refused, but an unrelated project is not blocked.
+
+Order of an exec launch from an attempt (S12). Every mandatory check comes first (the binding, the permissions, the provider limit, the confirmed exhaustion, the acknowledged
+seat, billing, effort, the session), then the launch authority issues and consumes its grant (`authorizeLaunch`), then the hand-over is claimed, then the launch row is written,
+then `stillConsumed` is checked immediately before the spawn. A refusal before the claim never consumes the payload. A claim that fails after the grant was consumed
+leaves no launch row and no credit: the grant is settled as failed (`settleGrant`), and a crash in that window is released by the reconcile (a consumed grant with no launch row);
+no other transaction exists. Route stability: for a legacy attempt (no contract) a role launch's routed target or approved seat is resolved once, when the attempt is issued
+(`task-stash`); exec checks that the role still routes and uses the current route as evidence, not as a replacement target.
+An ordinary rotation does not refuse a live attempt. A corrupt admission contract, or disabled or ineffective admission for a governed attempt, refuses before claim.
+Exec also checks the provider limit, a confirmed exhaustion of the provider (P11), the acknowledged manual seat (P9) and the loss of the approved
+seat the pair stands on (a policy substitution, a generation succession, an availability fallback, an independent-review constraint or a model cap), which still refuse the launch with
+nothing consumed. A capacity handover (G4) still issues a NEW authorized attempt for the replacement.
+
+Policy enforcement point (L2 U1). Before a routed launch runs, the hook compares the authorized
+decision (the route's provider and model) with what the launched agent would really dispatch, read from
+the agent definition as the host loads it (project agents before user agents). A definition is classified
+as a Claude-native agent, the managed transport for one provider (the owned marker and its
+`team exec --provider`), a copy or edit that only claims to be a transport, or a hand-made agent that runs a
+provider CLI itself (`codex exec -m MODEL`, `opencode run`, `cursor-agent`, `gemini -p`), with the model and effort
+it fixes. The parser is a signal, never the boundary: a definition that is not a recognized way to run the
+authorized provider and model is denied with `AGENT_DISPATCH_MISMATCH`, naming the authorized
+provider and model and what the agent would dispatch. No model or agent is substituted and no launch is
+recorded; launch through the Kairo transport for the authorized provider, or ask Kairo for a route the
+agent can run.
+
+Launch scope (S10). The enforcement points first classify the launch in one of three states, deterministically and only from
+trusted facts (the route or directive the core decided, the actor identity the core or the hook establishes, the transport,
+the project state the core reports); never from model-written text, and never from a missing field: no role, task id, model,
+effort or metadata makes a launch ungoverned, and an inactive contract is not by itself a proof. A launch inside a governed
+parent stays governed. `GOVERNED` (reason `SCOPE_ROUTE_DECIDED` or `SCOPE_GOVERNED_PARENT`): the policies apply and conformity must be
+verifiable, otherwise the launch is denied (fail closed, no model swapped). `UNGOVERNED` (`SCOPE_OUT_OF_SCOPE_PROVEN`, with the
+proof named): only when trusted context proves the operation is outside the governed scope; it keeps its previous behavior and never
+earns governance, qualification or independence credit. `INDETERMINATE` (`SCOPE_INDETERMINATE`): denied inside the controlled
+surfaces. The general safety controls and the control plane stay as they are whatever the scope, and nothing here claims control
+over arbitrary processes of the same user (L23 stays open). The classifier is `launchScope` and `launchConformance` in
+`src/global/team/model-identity.js` beside `dispatchMismatch`; the plugin mirrors it in `launch-protocol.ts` (parity-tested), and
+the Codex guard uses the same functions. In the Claude hook a launch that reaches the PEP carries a decided route, so it is
+`GOVERNED`; a definition the hook cannot read is then verified only through a trusted identity (the core named this very agent
+in its route answer, resolved the asked agent to a role of the approved team, applied a core directive that names the role of this very
+launch, or the hook composed the Kairo transport of the route's provider itself) and is otherwise denied with `AGENT_DISPATCH_UNVERIFIABLE`; a readable definition is always compared with the
+route. The core `team exec` checks the hand-over digest above, not the agent definition. The Codex host guard applies the same
+rule to a native `spawn_agent` that the launch authority admits (it is not active for the project), reading the role's route
+(`kairo team route --role ROLE --json`): `UNGOVERNED` only when `git rev-parse` says the directory is no Git project or when the
+core itself says no project team is persisted or approved (`WAIT_FOR_PROJECT_TEAM` with `bootstrap.persisted` and `bootstrap.approved` false);
+`GOVERNED` when a role is named and the core decided a route; `INDETERMINATE` otherwise (a spawn that names no role in a governed
+project, an undecided route, a core that fails or answers something unreadable), denied with `SCOPE_INDETERMINATE`. For a governed spawn:
+another model or effort than the route authorized is `AGENT_DISPATCH_MISMATCH`, a route that is another provider is
+`MODEL_UNREPRESENTABLE` (a native Codex spawn can only run Codex), and a route that names an effort when the spawn names none is
+`AGENT_DISPATCH_UNVERIFIABLE` (the effective effort would be the session's and cannot be established); nothing is launched and
+no model is substituted. A spawn that matches passes unchanged, and the launch-authority denial is unchanged. `kairo team exec` called from a
+shell on the Codex host is not judged by the guard: it stays covered by the exec-side digest and route checks.
+
+Configured identity (L2 U1). `team record-launch` reads the definition of the launched agent and, for a
+hand-made agent that runs a provider CLI, records `configuredProvider`, `configuredModelId`,
+`configuredEffort` and `launchTransport: "provider-cli"` beside the requested identity (`modelId`,
+`requestedModelId`, `dispatchedModelAlias`); the observed and the served identity stay empty until a
+confirming source observes them. When the configured provider or model differs from the requested one
+the work ran under an identity nothing proved, so no consumer credits the requested model: no outcome
+credit (`creditedIdentity` is null), no per-model consumption in the distribution, authorship lists both
+plausible authors (the configured one with `basis: "configured"` and no served model), so neither can be the
+independent reviewer, and the writer split counts the configured provider. Observed consumption is never dropped: the
+outcome row keeps its tokens, cost and duration, and the model distribution and the routing ledger input keep the launch
+as consumption of the configured provider with the model `unknown`, crediting no model. A launch row written before this,
+or by a path that could not read the definition, is reconciled by appending a row of source `attribution`
+bound to the same `executionId` with the configured fields; the original rows are never edited, and
+every reader goes through `withAttribution`, which also joins an outcome (or any later row) to its launch row by execution id
+before any credit is calculated, so an outcome inherits the configured identity of its matching launch row. Without such a row
+everything reads exactly as before.
+
+Built-in wrapper launches and outcomes are
 accounted against the original catalog agent, preserving role distribution and
 the existing one-time quota handover.
 No prompt or Agent text skips routing, including a bracketed `no-redirect`;
@@ -4324,6 +4527,9 @@ kairo runtime deactivate [--project PATH] [--yes] [--json]
 kairo runtime rollback [--yes] [--json]
 ```
 
+`kairo runtime detect` also reports legacy-unmanaged wrappers: Claude agents in `~/.claude/agents` (typically skillshare symlinks) that launch another provider with a fixed model or a fixed model-choice rule instead of a route. Each is shown with its provenance, `retirable`, and `reappeared` (it was retired by a migration and came back). Routed wrappers (`kairo team route|exec`) and ordinary agents are never reported.
+`kairo runtime migrate ... [--retire-wrapper NAME]...` retires a wrapper only when named, once per item. `--yes` alone retires none. The preview shows the rest as `candidates`. Retirement removes the link and journals the link, its target and the target content; it never edits or deletes the skillshare target. `kairo runtime rollback --yes` restores the link and target exactly. It never overwrites a later change (kept and reported). A symlinked `~/.claude/agents` directory refuses (fail closed).
+
 These commands are thin wrappers over `src/global/runtime/managed-runtime.js`
 (described below); every decision stays in that module.
 
@@ -4408,6 +4614,12 @@ These commands are thin wrappers over `src/global/runtime/managed-runtime.js`
   `runtime rollback --yes` or `runtime migrate --yes` (the retry plans its
   removals after that recovery); until then a crash before the managed state is
   written fails closed (`lost`), it never falls back silently.
+  A recovery whose native undo (for example `plugin marketplace remove`) fails or
+  stopped inside the call has an unknown effect (L2 L52): the journal is
+  `needs-reconcile`, no undo is repeated, and the runtime and the receipt the
+  transaction created are KEPT (the journal still names them as `createdRuntime`),
+  because the native registration may still point at them. A pass that finds no
+  unresolved undo removes them.
   Recovery and rollback are safe against a tampered or damaged journal and an
   incomplete undo: (1) the legacy agents of a migration are removed only after
   the managed runtime validated, each one only while it still holds the bytes

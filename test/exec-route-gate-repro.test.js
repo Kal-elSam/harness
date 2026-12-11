@@ -24,6 +24,7 @@ import { loadProjectRoleCatalog } from '../src/global/intelligence/role-catalog.
 import { admissionContractPath } from '../src/global/team/admission-contract.js';
 import { launchLedgerPath, appendLaunchRecord, appendOutcomeRecord } from '../src/global/team/launch-ledger.js';
 import { runTeamExecCli } from '../src/global/team/team-exec.js';
+import { handedExec } from './core-hook/handover.js';
 import { LAUNCH_DIRECTIVE_SCHEMA, collectLaunchEvidence, parseLaunchFacts, decideLaunch } from '../src/global/team/launch-decision.js';
 import { fixture } from './team-route-fixture.test.js';
 import { withEvidence } from './helpers/synthetic-evidence.js';
@@ -92,9 +93,11 @@ async function approvedTeam(t) {
 }
 
 /** exec through its public entry: fake spawn, stubbed executability, scratch home; the real project resolution runs. */
-async function exec(w, options, { task = 'do the work\n', deps = {} } = {}) {
+async function exec(w, options, { task = 'do the work\n', deps = {}, handed = false } = {}) {
   const errors = [], spawns = [], saved = process.exitCode;
-  const code = await runTeamExecCli({ provider: 'codex', model: 'gpt-any', cwd: w.root, ...options },
+  // `handed`: a governed launch (the admission contract is active) reaches exec through its attempt, as the hook hands it over (S11 rule 2); the core decision is the one the attempt
+  // takes, and exec runs it by digest. Every other launch (no contract) keeps the plain entry.
+  const code = await (handed ? handedExec : runTeamExecCli)({ provider: 'codex', model: 'gpt-any', cwd: w.root, ...options },
     { homeDir: w.home, env: { PATH: process.env.PATH }, stdin: Readable.from([task]), stdout: { write() {} }, stderr: { write: x => errors.push(String(x)) },
       isModelExecutable: async () => true, readCatalogs: async () => [], requireSubscriptionSession: false,
      containmentDeps: containmentFake(), verifyClaudeReadOnlySandbox: async () => ({ verified: true }), verifyCodexReadOnlySandbox: async () => ({ verified: true }), // B2 test seam: a Reviewer launch never runs a real sandbox canary here (the canary has its own tests)
@@ -103,6 +106,7 @@ async function exec(w, options, { task = 'do the work\n', deps = {} } = {}) {
   process.exitCode = saved;
   return { code, errors: errors.join(''), spawns, ledger: await rowsOf(launchLedgerPath(w.home, w.root)) };
 }
+const governedExec = (w, options, extra = {}) => exec(w, options, { ...extra, handed: true });
 /** The launch and outcome ledger rows reduced to what is asserted. */
 const shape = ledger => ledger.map(row => [row.source, row.role, row.adapterId, row.modelId, row.status ?? null, row.taskIdStatus]);
 /** Wraps the real core decision and keeps every directive exec asked for. */
@@ -139,7 +143,7 @@ test('CHARACTERIZATION: an active admission contract does not close the hole for
   const w = await bare(t);
   await activate(w.home, w.root);
   const seen = [];
-  const ran = await exec(w, { role: 'Builder' }, { deps: { readTeamRoute: spyRoute(seen) } });
+  const ran = await governedExec(w, { role: 'Builder' }, { deps: { readTeamRoute: spyRoute(seen) } });
   assert.equal(seen.length, 1, 'the negotiated protocol was implied by the active contract and the core was asked once');
   assert.deepEqual([seen[0].row, seen[0].action, seen[0].reasonCode, seen[0].identity.state, seen[0].credit], ['P15', 'keep', 'CONTINUITY_KEEP', 'none', { selection: 'none', independence: 'none' }]);
   assert.deepEqual([ran.code, ran.errors, ran.spawns.length], [0, '', 1]);
@@ -186,7 +190,7 @@ test('case 5: the governed path (linked task, launch protocol, active contract) 
   await activate(w.home, w.root);
   await linkedTask(w.root);
   const seen = [];
-  const ran = await exec(w, { role: 'Builder', taskId: 'task-1', launchProtocol: V1 }, { deps: { readTeamRoute: spyRoute(seen) } });
+  const ran = await governedExec(w, { role: 'Builder', taskId: 'task-1', launchProtocol: V1 }, { deps: { readTeamRoute: spyRoute(seen) } });
   assert.equal(seen.length, 1);
   assert.deepEqual([seen[0].row, seen[0].action, seen[0].reasonCode, seen[0].identity, seen[0].credit],
     ['P17', 'deny', 'NO_AUTHORIZED_ROUTE', { state: 'linked', taskId: 'task-1', admissionBound: false }, { selection: 'none', independence: 'none' }]);
@@ -203,7 +207,7 @@ test('CHARACTERIZATION: the governed path with an approved team refuses a linked
   await appendLaunchRecord(w.home, w.root, row);
   await appendOutcomeRecord(w.home, w.root, { ...row, status: 'completed' });
   const before = (await rowsOf(launchLedgerPath(w.home, w.root))).length;
-  const ran = await exec(w, { provider: 'claude', model: 'claude-sonnet-5-5', role: 'Quality Lead', taskId: 'task-1', launchProtocol: V1 });
+  const ran = await governedExec(w, { provider: 'claude', model: 'claude-sonnet-5-5', role: 'Quality Lead', taskId: 'task-1', launchProtocol: V1 });
   assert.notEqual(ran.code, 0);
   assert.match(ran.errors, /Launch denied \(MODEL_UNREPRESENTABLE, P6\): nothing was launched\./);
   assert.equal(ran.spawns.length, 0);
@@ -444,7 +448,7 @@ test('CHARACTERIZATION C9 (SIMULATED provider, negotiated gate): the directive f
   const w = await seatedProject(t, { role: 'Reviewer', alternatives: [['claude', 'claude-sonnet-5-5']] });
   await activate(w.home, w.root);
   const seen = [];
-  const seat = await exec(w, { provider: 'codex', model: 'gpt-a', role: 'Reviewer', taskId: 'ghost-task' }, { deps: { readTeamRoute: spyRoute(seen) } });
+  const seat = await governedExec(w, { provider: 'codex', model: 'gpt-a', role: 'Reviewer', taskId: 'ghost-task' }, { deps: { readTeamRoute: spyRoute(seen) } });
   assert.deepEqual([seat.code, seat.errors, seat.spawns.length], [0, '', 1]);
   assert.equal(seen.length, 1);
   assert.deepEqual([seen[0].row, seen[0].action, seen[0].reasonCode, seen[0].identity, seen[0].credit],
@@ -452,7 +456,7 @@ test('CHARACTERIZATION C9 (SIMULATED provider, negotiated gate): the directive f
   assert.deepEqual([seen[0].target.provider, seen[0].target.model, seen[0].target.role], ['codex', 'gpt-a', 'Reviewer']);
   assert.deepEqual(seat.ledger.map(row => [row.source, row.taskId, row.taskIdStatus]), [['launch', null, 'not_found'], ['outcome', null, 'not_found']]);
   const outside = [];
-  const kept = await exec(w, { provider: 'codex', model: 'gpt-outside-team', role: 'Reviewer', taskId: 'ghost-task' }, { deps: { readTeamRoute: spyRoute(outside) } });
+  const kept = await governedExec(w, { provider: 'codex', model: 'gpt-outside-team', role: 'Reviewer', taskId: 'ghost-task' }, { deps: { readTeamRoute: spyRoute(outside) } });
   assert.deepEqual([kept.code, kept.errors, kept.spawns.length], [0, '', 1]);
   assert.deepEqual([outside[0].row, outside[0].action, outside[0].reasonCode, outside[0].identity.state, outside[0].credit], ['P7', 'keep', 'MODEL_UNREPRESENTABLE', 'unlinked', { selection: 'none', independence: 'none' }]);
   for (const row of [...kept.ledger, ...(await traceRows(w))]) for (const key of NO_INDEPENDENCE_EVIDENCE) assert.equal(Object.hasOwn(row, key), false, `no ${key} on a ${row.source ?? 'trace'} row`);

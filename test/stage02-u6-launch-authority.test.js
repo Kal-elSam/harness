@@ -4,7 +4,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { handedOverAttempt, stashTask } from '../src/global/team/team-exec.js';
+import { projectKeyForPath } from '../src/global/next/project-key.js';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { matrixWorld, BUILDER_TEAM, ACTIVE, V1, KAIRO_BIN, coreEnv, registerAgents } from './core-hook/helpers.js';
@@ -12,13 +15,14 @@ import { appendObservedWindows } from '../src/global/observability/usage-samples
 import { accountLedgerPath, authorityKeyPath, consumeGrant, readAuthorityState } from '../src/global/team/launch-authority.js';
 import { launchLedgerPath } from '../src/global/team/launch-ledger.js';
 import { admitRunLaunch, LAUNCH_AUTHORITY_PROTOCOL, reconcileLaunchAuthority } from '../src/global/team/launch-gate.js';
-import { runTeamExecCli } from '../src/global/team/team-exec.js';
+import { handedExec } from './core-hook/handover.js';
 import { runTeamCheckAgentCli } from '../src/global/team/claude-hooks.js';
 import { loadLaunchGate, runCodexGuardHook } from '../src/global/hosts/codex-guard-hook.js';
 
 const MIN = 60000, HOUR = 3600000;
 const AUTHORITY = { ...ACTIVE, activation: { ...ACTIVE.activation, protocolVersions: [V1, LAUNCH_AUTHORITY_PROTOCOL] } };
 const TEAM_EXEC_URL = pathToFileURL(join(process.cwd(), 'src/global/team/team-exec.js')).href;
+const HANDOVER_URL = pathToFileURL(join(process.cwd(), 'test/core-hook/handover.js')).href;
 
 /** A project with admission and the launch authority active (scratch only) and trusted observed Codex quota. */
 async function governed(label, { authority = true, quota = true } = {}) {
@@ -39,10 +43,10 @@ async function snapshot(w) {
 const ledgerRows = async w => ((await bytes(launchLedgerPath(w.dirs.harness, w.dirs.project)))?.toString() ?? '').trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
 const state = (w, now) => readAuthorityState({ homeDir: w.dirs.harness, ...(now ? { now } : {}) });
 
-/** In-process team exec against the world; `onSpawn` sees the authority state at the moment of the spawn. */
+/** In-process team exec against the world, through the real attempt protocol (the core decides the attempt, exec runs it by its digest); `onSpawn` sees the authority state at the moment of the spawn. */
 async function exec(w, options = {}, { exitCode = 0, env = {}, onSpawn, task = 'do the work\n' } = {}) {
   const spawns = [], err = [];
-  const code = await runTeamExecCli({ provider: 'codex', model: 'sol', role: 'Builder', cwd: w.dirs.project, ...options }, {
+  const code = await handedExec({ provider: 'codex', model: 'sol', role: 'Builder', cwd: w.dirs.project, ...options }, {
     homeDir: w.dirs.harness, env: { PATH: process.env.PATH, CODEX_HOME: w.dirs.tmp, ...env }, isModelExecutable: async () => true, requireSubscriptionSession: false,
     stdin: [Buffer.from(task)], stderr: { write: chunk => err.push(String(chunk)) }, stdout: { write: () => {} },
     spawn: (command, args) => {
@@ -58,9 +62,9 @@ async function exec(w, options = {}, { exitCode = 0, env = {}, onSpawn, task = '
 // A child process running team exec (no preload: explicit scratch homes only). `crash` kills it at a launch boundary.
 const WORKER = `
 import { EventEmitter } from 'node:events';
-const [url, raw] = process.argv.slice(2);
+const [url, handoverUrl, raw] = process.argv.slice(2);
 const a = JSON.parse(raw);
-const { runTeamExecCli } = await import(url);
+const { handedExec } = await import(handoverUrl);
 const err = []; let spawns = 0;
 const deps = { homeDir: a.home, env: { PATH: process.env.PATH, CODEX_HOME: a.codexHome }, isModelExecutable: async () => true, requireSubscriptionSession: false,
   stdin: [Buffer.from('do the work\\n')], stderr: { write: c => err.push(String(c)) }, stdout: { write: () => {} },
@@ -72,14 +76,14 @@ const deps = { homeDir: a.home, env: { PATH: process.env.PATH, CODEX_HOME: a.cod
     return child;
   } };
 if (a.crash === 'record') deps.appendLaunchRecord = async () => process.kill(process.pid, 'SIGKILL');
-const code = await runTeamExecCli({ provider: 'codex', model: 'sol', role: 'Builder', cwd: a.project }, deps);
+const code = await handedExec({ provider: 'codex', model: 'sol', role: 'Builder', cwd: a.project }, deps);
 console.log(JSON.stringify({ code, spawns, err: err.join('') }));
 `;
 async function worker(w, args) {
   const path = join(w.dirs.tmp, 'u6-exec-worker.mjs');
   await writeFile(path, WORKER);
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [path, TEAM_EXEC_URL, JSON.stringify({ home: w.dirs.harness, project: w.dirs.project, codexHome: w.dirs.tmp, ...args })], { stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, [path, TEAM_EXEC_URL, HANDOVER_URL, JSON.stringify({ home: w.dirs.harness, project: w.dirs.project, codexHome: w.dirs.tmp, ...args })], { stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '', err = '';
     child.stdout.on('data', chunk => { out += chunk; });
     child.stderr.on('data', chunk => { err += chunk; });
@@ -294,8 +298,11 @@ test('U6 rule 12: the Codex guard (isolated configuration) declines a native spa
     assert.match(verdict.hookSpecificOutput.permissionDecisionReason, /kairo team exec/);
   }
   // The governed external adapter stays reachable through the guard.
-  assert.deepEqual(runCodexGuardHook({ hook_event_name: 'PreToolUse', agent_type: 'default', tool_name: 'exec_command', cwd: w.dirs.project,
-    tool_input: { cmd: 'kairo team exec --provider codex --model sol --role Builder < task.md' } }, { homeDir: w.dirs.harness }), {});
+  // L2 S14: exceptional transport retired; Codex surface is ambiguous
+  const exec = runCodexGuardHook({ hook_event_name: 'PreToolUse', agent_type: 'default', tool_name: 'exec_command', cwd: w.dirs.project,
+    tool_input: { cmd: 'kairo team exec --provider codex --model sol --role Builder < task.md' } }, { homeDir: w.dirs.harness });
+  assert.equal(exec.hookSpecificOutput?.permissionDecision, 'deny');
+  assert.match(exec.hookSpecificOutput.permissionDecisionReason, /privileged_operation_denied/);
   // Previous behavior: without the authority, spawn_agent is admitted as before.
   const v = await governed('u6-codex-guard-previous', { authority: false });
   assert.deepEqual(runCodexGuardHook({ hook_event_name: 'PreToolUse', agent_type: 'default', tool_name: 'spawn_agent', cwd: v.dirs.project, tool_input: { message: 'x' } },
@@ -312,4 +319,139 @@ test('U6 rule 13: the four directions share one authority ledger (exec from Code
   assert.notEqual(second.code, 0);
   assert.match(second.err, /launch authority: unknown_amount_open/);
   assert.equal((await state(w)).grants.length, first);
+});
+
+function previewCli(w, args, input) {
+  return spawnSync(process.execPath, [KAIRO_BIN, ...args], {
+    cwd: w.dirs.project, env: coreEnv(w.dirs), encoding: 'utf8', input, timeout: 30000,
+  });
+}
+
+test('preview CLI help documents the digest on team exec, not roles retire', async () => {
+  const w = await matrixWorld('preview-help');
+  const result = previewCli(w, ['--help']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /^  team exec .+\[--task-sha256 HEX\]/m);
+  assert.doesNotMatch(result.stdout, /^  team roles retire .*--task-sha256/m);
+});
+
+for (const flag of ['provider', 'effort']) {
+  test(`preview task-stash accepts --${flag}=VALUE and persists it`, async () => {
+    const w = await matrixWorld('preview-stash-equals');
+    await w.setContract({ ...ACTIVE, enabled: false });
+    const args = ['team', 'task-stash', '--model', 'sol',
+      ...(flag === 'provider' ? ['--provider=codex', '--effort', 'medium'] : ['--provider', 'codex', '--effort=medium'])];
+    const task = 'Kairo-Execution-Id: preview-stash-equals\nFixture task\n';
+    const result = previewCli(w, args, task);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stderr, '');
+    const [digest, path] = result.stdout.trim().split(' ');
+    assert.match(digest, /^[0-9a-f]{64}$/);
+    assert.equal(await readFile(path, 'utf8'), task);
+    const record = JSON.parse(await readFile(path.replace(/\.txt$/, '.attempt'), 'utf8'));
+    assert.deepEqual([record.digest, record.provider, record.model, record.effort, record.role], [digest, 'codex', 'sol', 'medium', null]);
+  });
+}
+
+test('preview digest-bound refusal identifies the damaged attempt file', async () => {
+  const w = await matrixWorld('preview-attempt-diagnostic');
+  await w.setContract({ ...ACTIVE, enabled: false });
+  const task = 'Kairo-Execution-Id: preview-attempt-diagnostic\nFixture task\n';
+  const stashed = previewCli(w, ['team', 'task-stash', '--provider', 'codex', '--model', 'sol'], task);
+  assert.equal(stashed.status, 0, stashed.stderr);
+  const [digest, path] = stashed.stdout.trim().split(' ');
+  const attemptPath = path.replace(/\.txt$/, '.attempt');
+  assert.equal((await stat(attemptPath)).mode & 0o777, 0o600);
+  await writeFile(attemptPath, '{');
+  const result = previewCli(w, ['team', 'exec', '--task-sha256', digest], task);
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout, '');
+  assert.match(result.stderr, /task_handover_unavailable/);
+  assert.ok(result.stderr.includes(attemptPath), result.stderr);
+  assert.equal(await readFile(path, 'utf8'), task);
+  assert.equal(await readFile(attemptPath, 'utf8'), '{');
+  assert.equal(await bytes(path.replace(/\.txt$/, '.claim')), null);
+});
+
+test('preview an unreadable attempt does not block a different project', async () => {
+  const w = await matrixWorld('preview-corrupt-owner');
+  const other = await matrixWorld('preview-unrelated');
+  await w.setContract({ ...ACTIVE, enabled: false });
+  const stashed = previewCli(w, ['team', 'task-stash', '--provider', 'codex', '--model', 'sol'],
+    'Kairo-Execution-Id: preview-corrupt-owner\nFixture task\n');
+  assert.equal(stashed.status, 0, stashed.stderr);
+  const [, path] = stashed.stdout.trim().split(' ');
+  const attemptPath = path.replace(/\.txt$/, '.attempt');
+  await writeFile(attemptPath, '{');
+  const { runTeamExecCli } = await import('../src/global/team/team-exec.js');
+  const errors = [];
+  let spawns = 0;
+  const status = await runTeamExecCli({ cwd: other.dirs.project, provider: 'codex', model: 'sol', noRecord: true }, {
+    homeDir: w.dirs.harness, env: coreEnv(w.dirs), stdin: ['Unrelated task\n'],
+    stderr: { write: chunk => errors.push(String(chunk)) }, stdout: { write: () => {} },
+    isModelExecutable: async () => true, requireSubscriptionSession: false,
+    spawn: () => {
+      spawns++;
+      const child = new EventEmitter(); child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
+      setImmediate(() => child.emit('close', 0, null));
+      return child;
+    },
+  });
+  assert.equal(status, 0, errors.join(''));
+  assert.equal(spawns, 1);
+  assert.ok(errors.join('').includes(attemptPath), errors.join(''));
+  assert.equal(await readFile(attemptPath, 'utf8'), '{');
+  assert.equal(await bytes(path.replace(/\.txt$/, '.claim')), null);
+});
+
+for (const [reason, contract] of [['disabled', { ...ACTIVE, enabled: false }], ['corrupt', '{']]) {
+  test(`preview governed attempt reports ${reason} admission before model checks`, async () => {
+    const w = await governed('preview-contract', { authority: false });
+    const task = 'Kairo-Execution-Id: preview-contract\nkairo-role: Builder\nFixture task\n';
+    const stashed = previewCli(w, ['team', 'task-stash', '--provider', 'codex', '--model', 'sol'], task);
+    assert.equal(stashed.status, 0, stashed.stderr);
+    const [digest, path] = stashed.stdout.trim().split(' ');
+    const attemptPath = path.replace(/\.txt$/, '.attempt');
+    const recordBefore = await bytes(attemptPath);
+    assert.equal(JSON.parse(recordBefore).scope, 'governed');
+    await w.setContract(contract);
+
+    const { runTeamExecCli } = await import('../src/global/team/team-exec.js');
+    const errors = [];
+    let modelChecks = 0;
+    const result = await runTeamExecCli({ cwd: w.dirs.project, taskSha256: digest, role: 'Builder' }, {
+      homeDir: w.dirs.harness, stdin: [task], stderr: { write: chunk => errors.push(String(chunk)) },
+      isModelExecutable: async () => { modelChecks++; throw new Error('Fixture stops at model lookup.'); },
+    });
+    assert.equal(result, 1);
+    assert.match(errors.join(''), new RegExp(`attempt_contract_changed.*${reason}`));
+    assert.equal(modelChecks, 0);
+    assert.deepEqual(await bytes(attemptPath), recordBefore);
+    assert.equal(await readFile(path, 'utf8'), task);
+    assert.equal(await bytes(path.replace(/\.txt$/, '.claim')), null);
+  });
+}
+
+// Hand-over binding (L2 correction): the attempt's recorded read-only restriction and task bind the exec; nothing depends on the caller repeating them.
+test('hand-over: a recorded read-only attempt is applied or refused for every provider, and the attempt binds its task', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'kairo-handover-bind-')), project = await mkdtemp(join(tmpdir(), 'kairo-handover-proj-'));
+  t.after(() => Promise.all([rm(home, { recursive: true, force: true }), rm(project, { recursive: true, force: true })]));
+  let n = 0;
+  const stash = ({ provider, sandbox = null, role = null, taskId = null }) => {
+    const bytes = Buffer.from(`Kairo-Execution-Id: bind-${++n}\nwork\n`);
+    const attempt = { scope: 'legacy', provider, model: 'm', effort: null, sandbox, role, taskId, projectKey: projectKeyForPath(project), expiresAt: new Date(Date.now() + 60000).toISOString() };
+    return { bytes, sha256: stashTask({ homeDir: home, provider, model: 'm', bytes, attempt }).sha256 };
+  };
+  const use = (h, extra = {}) => handedOverAttempt({ options: { taskSha256: h.sha256, ...extra }, task: h.bytes, homeDir: home, projectRoot: project });
+  // R1: Claude without a read-only role cannot carry the restriction: refused, never launched unrestricted. Codex still applies it.
+  assert.throws(() => use(stash({ provider: 'claude', sandbox: 'read-only' })), /\(attempt_permission_unenforceable\)/);
+  assert.throws(() => use(stash({ provider: 'claude', sandbox: 'read-only', role: 'Builder' })), /attempt_permission_unenforceable/);
+  assert.equal(use(stash({ provider: 'codex', sandbox: 'read-only' })).options.sandbox, 'read-only');
+  assert.equal(use(stash({ provider: 'claude', sandbox: 'read-only', role: 'Reviewer' })).options.role, 'Reviewer');
+  assert.equal(use(stash({ provider: 'claude', sandbox: 'workspace-write' })).options.provider, 'claude');
+  // R2: an explicit --task-id must equal the task the attempt was decided for.
+  assert.throws(() => use(stash({ provider: 'codex', taskId: 'X' }), { taskId: 'Y' }), /\(task_digest_mismatch\): task/);
+  assert.throws(() => use(stash({ provider: 'codex' }), { taskId: 'Y' }), /\(task_digest_mismatch\): task/);
+  assert.equal(use(stash({ provider: 'codex', taskId: 'X' }), { taskId: 'X' }).attempt.taskId, 'X');
+  assert.equal(use(stash({ provider: 'codex', taskId: 'X' })).attempt.taskId, 'X');
 });

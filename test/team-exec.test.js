@@ -589,7 +589,7 @@ test('R2b the CLI parses --verify-provider next to --no-record and lists it in h
   const refused = run(['team', 'exec', '--provider', 'claude', '--model', 'claude-sonnet-5-5', '--verify-provider', '--no-record']);
   assert.notEqual(refused.status, 0);
   assert.match(refused.stderr, /Explicit --verify-provider is only supported for codex\./);
-  assert.match(run(['help']).stdout, /team exec --provider P --model M \[--effort LEVEL\] \[--cwd PATH\] \[--role R\] \[--no-record\] \[--verify-provider\]/);
+  assert.match(run(['help']).stdout, /team exec \[--provider P --model M\] \[--task-sha256 HEX\] \[--effort LEVEL\] \[--cwd PATH\] \[--role R\] \[--no-record\] \[--verify-provider\]/);
 });
 
 test('adapter options: --verify-provider keeps one -- after every Kairo flag, with --sandbox read-only, an output file and a dash-led task', async t => {

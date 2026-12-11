@@ -16,6 +16,7 @@ import { routingTracePath, runRecordTraceCli } from '../src/global/team/routing-
 import { MATRIX, validateLaunchDirective } from '../src/global/team/launch-decision.js';
 import { computeTaskState } from '../src/global/team/task-governance.js';
 import { runTeamExecCli } from '../src/global/team/team-exec.js';
+import { handedExec } from './core-hook/handover.js';
 import { NOW, aa, seedWorld, serviceFor, terminalBenchFor } from './helpers/official-team-world.js';
 import { runTeamCli } from '../src/global/team/team-cli.js';
 import { writeProjectStrategy } from '../src/global/team/project-strategy-store.js';
@@ -61,10 +62,11 @@ function assertBlocked(answer, reason) {
   }
 }
 
-async function exec(w, { officialTeamState = state(), options = {}, deps = {} } = {}) {
+// `handed`: a launch the admission contract governs reaches exec through its attempt, as the hook hands it over (S11 rule 2); every other launch keeps the plain entry.
+async function exec(w, { officialTeamState = state(), options = {}, deps = {}, handed = false } = {}) {
   const spawns = [], errors = [], previous = process.exitCode;
   try {
-    const code = await runTeamExecCli({ provider: 'codex', model: 'gpt-official', role: 'Builder', taskId: 'task-1', cwd: w.root, ...options }, {
+    const code = await (handed ? handedExec : runTeamExecCli)({ provider: 'codex', model: 'gpt-official', role: 'Builder', taskId: 'task-1', cwd: w.root, ...options }, {
       homeDir: w.home, env: { HOME: w.home, PATH: '/usr/bin:/bin' }, stdin: Readable.from(['Implement the fixture.\n']),
       stdout: { write() {} }, stderr: { write: text => errors.push(String(text)) },
       isModelExecutable: async () => true, requireSubscriptionSession: false,
@@ -168,7 +170,7 @@ test('S6: negotiated linked launch qualifies the official model without project 
   // status belongs on both ledger rows and must not grant directive credit.
   assert.equal(answer.reasonCode, 'ROUTED_OPERATIONAL');
   assert.deepEqual(answer.credit, { selection: 'none', independence: 'none' });
-  const ran = await exec(w);
+  const ran = await exec(w, { handed: true });
   assert.equal(ran.code, 0, ran.errors);
   assert.equal(ran.spawns.length, 1);
   assert.deepEqual(ran.ledger.map(row => [row.source, row.provisional, row.launchClass, row.capabilityUsed]),

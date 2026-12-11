@@ -258,7 +258,9 @@ test('F2 an entitlement-denied approved model is replaced by a candidate outside
 
 // G4: nextExecRoute is internal; its behavior is observable through `team exec` switching after a provider capacity failure.
 test('G4 team exec switches providers after a capacity failure for a split team only when the contract is enabled', async t => {
-  const { runTeamExecCli } = await import('../src/global/team/team-exec.js');
+  // A2 (S11 rule 2): a governed launch reaches exec through its hand-over (the core decides the attempt, exec runs it); a plain exec under an effective contract is
+  // launch_attempt_required. Only the route into exec changed: the contract-disabled branch (legacy, WAIT_FOR_PROJECT_TEAM) and the enabled one keep their assertions.
+  const { handedExec } = await import('./core-hook/handover.js');
   const { EventEmitter } = await import('node:events');
   const { PassThrough, Readable } = await import('node:stream');
   const attempt = async contract => {
@@ -266,7 +268,7 @@ test('G4 team exec switches providers after a capacity failure for a split team 
     // Only one model per provider, so the only alternative to codex/sol is the other provider.
     await w.cache({ models: [sol, sonnet], roles: { Builder: { pool: [sol, sonnet] }, 'Data Builder': { pool: [sonnet] } }, eligibility: { codex: { ok: true }, claude: { ok: true } }, providerCapacity: { codex: { quotaRemainingPercent: 60 }, claude: { quotaRemainingPercent: 60 } } });
     const spawned = [], errors = [];
-    const code = await runTeamExecCli({ provider: 'codex', model: 'sol', cwd: w.cwd, role: 'Builder' }, { homeDir: w.home, resolveRoot: async () => w.cwd,
+    const code = await handedExec({ provider: 'codex', model: 'sol', cwd: w.cwd, role: 'Builder' }, { homeDir: w.home, resolveRoot: async () => w.cwd,
       stdin: Readable.from(['do it\n']), stdout: { write() {} }, stderr: { write: x => errors.push(String(x)) }, isModelExecutable: async () => true, readCatalogs: async () => [],
       spawn: (command) => { spawned.push(command); const child = new EventEmitter(); child.stdout = new PassThrough(); child.stderr = new PassThrough();
         const limited = spawned.length === 1 && command === 'codex';

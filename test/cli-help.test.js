@@ -101,7 +101,7 @@ test("team exec help lists the Codex adapter options and keeps the existing syno
   const { tmpdir } = await import("node:os");
   const run = (args) => spawnSync(process.execPath, [resolve("bin/kairo.js"), ...args], { input: "", encoding: "utf8", env: { ...process.env, HOME: tmpdir(), HARNESS_HOME: tmpdir() } });
   const help = run(["help"]).stdout;
-  assert.match(help, /team exec --provider P --model M \[--effort LEVEL\] \[--cwd PATH\] \[--role R\] \[--no-record\] \[--verify-provider\] \[--task-id ID\] \[--sandbox read-only\|workspace-write\] \[--no-git-check\] \[--output-file PATH\] \[--search\]/);
+  assert.match(help, /team exec \[--provider P --model M\] \[--task-sha256 HEX\] \[--effort LEVEL\] \[--cwd PATH\] \[--role R\] \[--no-record\] \[--verify-provider\] \[--task-id ID\] \[--sandbox read-only\|workspace-write\] \[--no-git-check\] \[--output-file PATH\] \[--search\]/);
   assert.match(help, /--sandbox read-only launches Codex read-only \(never --approve-for-me\)/);
   const refused = run(["team", "exec", "--provider", "codex", "--model", "m", "--sandbox", "read-only", "--sandbox", "workspace-write"]);
   assert.equal(refused.status, 1);

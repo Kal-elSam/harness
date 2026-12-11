@@ -397,9 +397,11 @@ test('U5 Codex guard (isolated configuration): the orchestrator reaches kairo te
   const hooks = JSON.parse(await readFile(join(homeDir, '.codex/hooks.json'), 'utf8'));
   assert.ok(hooks.hooks.PreToolUse.some(group => /codex-guard-hook\.js/.test(group.hooks[0].command)), 'registered in the isolated home only');
   // The governed external adapter is reachable from the Codex orchestrator under the guard.
+  // L2 S14: exceptional transport retired; Codex surface is ambiguous
   const exec = runCodexGuardHook({ hook_event_name: 'PreToolUse', agent_type: 'default', tool_name: 'exec_command',
     tool_input: { cmd: `kairo team exec --provider claude --model ${CLAUDE_MODEL} --role Builder --cwd /tmp/u5 < task.md` } });
-  assert.deepEqual(exec, {});
+  assert.equal(exec.hookSpecificOutput?.permissionDecision, 'deny');
+  assert.match(exec.hookSpecificOutput.permissionDecisionReason, /privileged_operation_denied/);
   // A native spawn is admitted as host coordination whatever model it would run: the guard does not enforce the routed model.
   const spawnAny = runCodexGuardHook({ hook_event_name: 'PreToolUse', agent_type: 'default', tool_name: 'spawn_agent', tool_input: { message: 'x', model: 'any-model' } });
   assert.deepEqual(spawnAny, {});

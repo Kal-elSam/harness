@@ -3123,11 +3123,11 @@ export function createConversationService(deps = {}) {
         const wait = (decision, why) => ({ decision, role, provider: null, model: null, assignmentSource: null, strategyFingerprint: null, blockedAssignment: null, suggestedAlternative: null, why, launchDirective: answer });
         if (answer?.schema === "kairo.launch-envelope/v1") {
           if (answer.state === "contract_corrupt") {
-            // MA2 (F6): same semantics as the shared gate. X3 for a task-marked launch; X6 while a confirmed current exhaustion restricts the original
-            // provider; otherwise degraded X7 continuity (the legacy candidate runs, flagged degraded, no admission and no credit).
+            // S12 (supersedes MA2 F5, F6 core route): same semantics as the shared gate. X3 for a task-marked launch; X6 while a confirmed current exhaustion restricts the original
+            // provider; otherwise X3 with a remedy. The degraded X7 continuity (a ROUTED legacy candidate flagged degraded) is retired: no degraded answer remains in core.
             if (context.taskId) return wait("WAIT_FOR_AVAILABLE_PROVIDER", "Launch denied (ADMISSION_STATE_UNKNOWN, X3): the admission contract is corrupt or unreadable (contract_corrupt); nothing was launched.");
             if (await exhaustionState({ homeDir, projectRoot, provider: context.originalProvider }) === "marker") return wait("WAIT_FOR_AVAILABLE_PROVIDER", "Launch denied (WAIT_FOR_AVAILABLE_PROVIDER, X6): the original provider has a confirmed restriction and the admission contract is corrupt (contract_corrupt); nothing was launched.");
-            return { ...await this.routeProjectExecution(role, projectRoot, legacyContext), degraded: { kind: "degraded", row: "X7", state: answer.state, credit: { selection: "none", independence: "none" } } };
+            return wait("WAIT_FOR_AVAILABLE_PROVIDER", "Launch denied (ADMISSION_STATE_UNKNOWN, X3): the admission contract is corrupt or unreadable (contract_corrupt), so the scope of this launch cannot be resolved; nothing was launched. Fix: run `kairo team admission status --json` to see why, repair or disable the contract (`kairo team admission disable`), then relaunch.");
           }
           if (answer.state === "contract_inactive" || !context.taskId) return this.routeProjectExecution(role, projectRoot, legacyContext);
           return wait("WAIT_FOR_AVAILABLE_PROVIDER", `Launch refused (${answer.state}): no admissible launch directive for a task-marked launch.`);

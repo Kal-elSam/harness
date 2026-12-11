@@ -22,6 +22,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { runTeamExecCli } from '../src/global/team/team-exec.js';
+import { handedExec } from './core-hook/handover.js';
 import { launchLedgerPath, appendLaunchRecord } from '../src/global/team/launch-ledger.js';
 import { writeProjectStrategy } from '../src/global/team/project-strategy-store.js';
 import { admissionContractPath } from '../src/global/team/admission-contract.js';
@@ -601,10 +602,10 @@ async function governed(label, team) {
   return w;
 }
 
-/** exec with the V1 launch protocol in a governed world; every deps entry is an override. */
+/** exec with the V1 launch protocol in a governed world, through the real attempt protocol (the core decides the attempt, exec runs it by its digest); every deps entry is an override. */
 async function negotiated(w, options, deps = {}, plan) {
   const calls = [], errors = [], saved = process.exitCode;
-  const code = await runTeamExecCli({ cwd: w.dirs.project, launchProtocol: V1, ...options }, { homeDir: w.dirs.harness,
+  const code = await handedExec({ cwd: w.dirs.project, launchProtocol: V1, ...options }, { homeDir: w.dirs.harness,
     env: { HOME: w.dirs.home, CLAUDE_CONFIG_DIR: join(w.dirs.home, '.claude'), PATH: process.env.PATH, CODEX_HOME: w.dirs.tmp },
     stdin: Readable.from([TASK]), stdout: { write() {} }, stderr: { write: x => errors.push(String(x)) }, isModelExecutable: async () => true, readCatalogs: async () => [], requireSubscriptionSession: false,
     spawn: fakeSpawn(calls, plan), ...canaries(), ...deps });

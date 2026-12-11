@@ -1,16 +1,18 @@
 import { readTeamSelection, TEAM_SELECTION } from './team-selection.js';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { resolveTaskIdentity, extractTaskMarker } from './task-identity.js';
 import { spawn } from 'node:child_process';
-import { rmSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { projectKeyForPath } from '../next/project-key.js';
+import { LAUNCH_SCOPE, launchScope } from './model-identity.js';
 import { mkdtemp, readFile, realpath, stat } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { resolveExecutionAdapter } from '../runtime/execution-adapters/index.js';
 import { claudeReportedModels } from '../runtime/execution-adapters/claude.js';
 import gemini from '../runtime/execution-adapters/gemini.js';
 import { resolveCodexHomeDir } from '../runtime/execution-adapters/codex-trust.js';
-import { resolveHomeDir } from '../paths.js';
+import { harnessHomePaths, resolveHomeDir } from '../paths.js';
 import { assertSafeTempEnv, resolveScopedOutputFile } from '../runtime/provider-env.js';
 import { classifyCodexLoginStatus } from '../architect/architect-codex.js';
 import { assertCodexSubscriptionSession, scrubCodexBillingEnv, SubscriptionSessionError, SUBSCRIPTION_SESSION_ERRORS } from '../runtime/execution-adapters/subscription-env.js';
@@ -21,10 +23,10 @@ import { buildSessionLink, captureProviderSession, resolveProviderCliVersion } f
 import { superviseChild, persistOutcome, writeRecoveryEvidence, resolveExecTimeoutMs, resolveKillGraceMs, cancelExitCode, EXEC_EXIT } from './exec-lifecycle.js';
 import { appendRoutingTrace } from './routing-trace.js';
 import { evaluateReviewAdmission, ADMISSION_DECISIONS } from './task-governance.js';
-import { LAUNCH_DIRECTIVE_SCHEMA } from './launch-decision.js';
-import { authorizeLaunch, decideLaunchGate, exhaustionState, launchAuthorityRequirement } from './launch-gate.js';
+import { DIRECTIVE_TTL_MS, LAUNCH_DIRECTIVE_SCHEMA } from './launch-decision.js';
+import { authorizeLaunch, decideLaunchGate, directiveBindingError, exhaustionContradicts, exhaustionState, launchAuthorityRequirement } from './launch-gate.js';
 import { isolatedLaunchScope } from './isolated-scope.js';
-import { readNegotiationRequired } from './admission-contract.js';
+import { readAdmissionContractWithActivation, readNegotiationRequired } from './admission-contract.js';
 import { classifyCodexExecution, prepareVerifiedCodexLaunch } from './codex-provider-evidence.js';
 import { detectExhaustion } from './exhaustion.js';
 import { codexAgentMessageText } from '../runtime/codex-agent-message.js';
@@ -49,6 +51,7 @@ import { readClaudeModels } from '../observability/claude-models.js';
 import { isCursorAutoModel, readCursorModels } from '../observability/cursor-models.js';
 import { checkEffort } from './effort-policy.js';
 import { readDeclaredEfforts } from '../catalog/model-details.js';
+import { writeAtomicFileSync } from '../runtime/write-atomic-json.js';
 
 // Providers whose effort levels the effort policy knows (slice 7). OpenCode variants keep their own unchecked syntax.
 const EFFORT_CHECKED_PROVIDERS = new Set(['codex', 'claude']);
@@ -338,6 +341,41 @@ async function requireRoutedSeat({ role, provider, model, homeDir, projectRoot, 
 }
 
 /**
+ * S12 (route stability): the route of a LEGACY attempt was resolved ONCE, when the attempt was issued (decideAttempt calls requireRoutedSeat). Exec revalidates only the
+ * mandatory constraints of the frozen pair, never the selection: a route that rotated (rotation, deficit, an ordinary ranking change) to another model does not refuse a live
+ * attempt. What still refuses is the loss of the approved seat the pair stands on (seatLossNow: a policy substitution, a generation succession, an availability fallback, an
+ * independent-review constraint, a model cap, a provider the strict team limit no longer authorizes). The current route supplies evidence, not a new target.
+ */
+async function revalidateFrozenSeat({ role, provider, model, homeDir, projectRoot, env, taskId, readRoute, readStrategy, readProfileFile }) {
+  const remedy = `Run kairo team route --role "${role}" to see the routed seat (approve a project team or refresh routing inputs first when it has none).`;
+  let route;
+  try {
+    const host = resolveActiveHost({ env });
+    route = await readRoute({ role, cwd: projectRoot, homeDir, activeHost: host.id ? host : undefined, admissionContract: 1, ...(taskId ? { taskId } : {}) });
+  } catch (error) {
+    throw new Error(`Launch refused (role "${role}" has no ROUTED route: ${error?.code ?? 'route_failed'}): ${String(error?.message ?? error)} Nothing was launched. ${remedy}`);
+  }
+  if (route?.decision !== 'ROUTED' || !route.provider || !route.model?.modelId) {
+    throw new Error(`Launch refused (role "${role}" has no ROUTED route: ${route?.decision ?? 'no_route'}): ${route?.why ?? 'no seat'} Nothing was launched. ${remedy}`);
+  }
+  if (route.excludedProviders?.includes(provider) || route.exhaustedProviders?.includes(provider)) {
+    throw new Error(`Launch refused (role "${role}"): frozen provider ${provider} is no longer eligible. Nothing was launched. ${remedy}`);
+  }
+  if (route.provider === provider && route.model.modelId === model) return;
+  const official = route.teamSelection?.team === TEAM_SELECTION.DEFAULT;
+  const held = route.officialTeam?.seat;
+  if (official && (!held?.available || held.provider !== provider || held.modelId !== model)) {
+    throw new Error(`Launch refused (role "${role}"): ${provider}/${model} is no longer the approved official seat. Nothing was launched. ${remedy}`);
+  }
+  const seat = official ? { adapterId: held.provider, modelId: held.modelId }
+    : (await readStrategy(homeDir, projectRoot))?.projectTeam?.find(entry => entry.role === (route.role ?? role) && entry.model)?.model;
+  if (seat?.adapterId === provider && seat.modelId === model) {
+    const lost = await seatLossNow({ route, seat, homeDir, projectRoot, readFile: readProfileFile });
+    if (lost) throw new Error(`Launch refused (role "${role}" approved seat ${provider}/${model} is no longer admissible: ${lost}; the current route is ${route.provider}/${route.model.modelId}): nothing was launched. ${remedy}`);
+  }
+}
+
+/**
  * Executability of the selected official team's seat (governed first run, step 2): true only when the role's route answers ROUTED from the
  * official team for this linked task (valid approval, active admission) and the requested provider and model are that seat. The official
  * composition seats a model only on fresh access and billing evidence, so the seat is the executability evidence a project without a
@@ -479,9 +517,296 @@ async function readOnlyIsolationRefusal({ role, provider, cwd, deps }) {
 }
 
 /** Execute one routed task, preserving argv, output bytes, and the child's exit code. */
+// ---- L2 U1: the task of a transport wrapper travels as data -------------------------------------------------------------------------------------------------
+// A transport wrapper is a model agent: it used to re-type the delegated task into a file, and a model that re-types can change bytes (drop the execution id line,
+// append host text). The router hook hands the exact bytes to `kairo team task-stash`, which writes them to a private file and prints `DIGEST PATH`; the wrapper
+// feeds that file to `kairo team exec --task-sha256 DIGEST`, and exec (the last controlled point) refuses the launch when the bytes it reads are not those.
+// The digest is bound to the attempt: it covers the provider, model, effort, role and execution id the launch is authorized for, then the task bytes, so a file
+// or a digest of another attempt never matches. The file is named by its digest, written once (O_EXCL, never through a link) and never reused once a day old.
+// Whether a digest is REQUIRED is deterministic state, never the wrapper's text: stashing records the execution id (`<sha256 of the id>.id`, O_EXCL, holding the digest),
+// and exec refuses a task carrying a recorded execution id when it names no digest, so omitting the flag is no bypass. Consumption is an atomic claim: an O_EXCL
+// marker (`<digest>.claim`) that is never removed, so two concurrent consumers have one winner, and a consumed attempt can never be handed over or consumed again,
+// not even after its file is recreated (the id record and the claim stay; both are tiny and are not pruned).
+export const TASK_HANDOVER_DIR = 'task-handover';
+export const TASK_HANDOVER_MAX_AGE_MS = 86400000;
+const lineOf = (task, label) => new RegExp(`^${label}: ([^\\r\\n]+?)\\r?$`, 'm').exec(task)?.[1]?.trim() ?? null;
+/** The attempt a task is bound to: what the launch is authorized for, plus the role and execution id lines the hook put in the task. */
+export const taskBinding = (task, { provider, model, effort }) => [provider ?? null, model ?? null, effort ?? null, lineOf(task, 'kairo-role'), lineOf(task, 'Kairo-Execution-Id')];
+export const boundTaskDigest = (task, authorized) => createHash('sha256').update(JSON.stringify(taskBinding(task, authorized))).update('\0').update(task).digest('hex');
+const handoverDir = homeDir => join(harnessHomePaths(homeDir).root, TASK_HANDOVER_DIR);
+const executionRecordName = executionId => `${createHash('sha256').update(executionId).digest('hex')}.id`;
+// S11 (L40): ONE attempt record per hand-over, named by its digest. It is the core's decision, frozen: the pair, role, sandbox, project and expiry the launch may use.
+export const TASK_ATTEMPT_SCHEMA = 'kairo.task-attempt/v1';
+const ATTEMPT_SUFFIX = '.attempt';
+const attemptRecordName = digest => `${digest}${ATTEMPT_SUFFIX}`;
+const SANDBOX_RANK = { 'read-only': 0, 'workspace-write': 1 };
+/** True when a permission asked for is wider than the one allowed; an absent ask is never wider, an absent allowance is the widest one. */
+export const sandboxWider = (asked, allowed) => asked !== undefined && asked !== null && (SANDBOX_RANK[asked] ?? 1) > (SANDBOX_RANK[allowed ?? 'workspace-write'] ?? 1);
+const ownerOnly = (info, mask) => (info.mode & mask) === 0 && (typeof process.getuid !== 'function' || info.uid === process.getuid());
+/** True when the hook handed the task of this execution id over (the id record exists, whether or not the attempt was consumed since). */
+export function handoverRecorded({ homeDir, executionId }) {
+  if (typeof executionId !== 'string' || !executionId) return false;
+  try { return lstatSync(join(handoverDir(homeDir), executionRecordName(executionId))).isFile(); } catch { return false; }
+}
+/** Writes the task to <home>/.harness/task-handover/<digest>.txt (directory 0700, file 0600, never overwritten, never through a link); files a day old are pruned first. */
+export function stashTask({ homeDir, provider, model, effort, bytes, now = Date.now(), attempt = null, projectRoot = null }) {
+  const task = Buffer.from(bytes).toString('utf8');
+  // S11: the attempt is the core's decision (decideAttempt). A caller without one (a library call) records its declared pair as a legacy attempt: no role, and it
+  // is bound to the project it names (when given), never to another.
+  const pair = attempt ?? { scope: 'legacy', provider, model, effort: effort ?? null, sandbox: null, role: null, taskId: null,
+    projectKey: projectRoot ? projectKeyForPath(projectRoot) : null, expiresAt: new Date(now + DIRECTIVE_TTL_MS).toISOString() };
+  if (typeof pair.provider !== 'string' || !pair.provider || typeof pair.model !== 'string' || !pair.model) throw new Error('A task hand-over needs --provider and --model: the digest is bound to the authorized attempt.');
+  const executionId = lineOf(task, 'Kairo-Execution-Id');
+  if (!executionId) throw new Error('A task hand-over needs the Kairo-Execution-Id line: the digest is bound to the attempt.');
+  const dir = handoverDir(homeDir);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const info = lstatSync(dir);
+  if (info.isSymbolicLink() || !info.isDirectory() || !ownerOnly(info, 0o077) && (chmodSync(dir, 0o700), !ownerOnly(lstatSync(dir), 0o077))) throw new Error(`The hand-over directory ${dir} is not a private directory of this user; nothing was written.`);
+  for (const name of readdirSync(dir)) {
+    try { const entry = join(dir, name); if ((name.endsWith('.txt') || name.endsWith(ATTEMPT_SUFFIX)) && now - lstatSync(entry).mtimeMs > TASK_HANDOVER_MAX_AGE_MS) rmSync(entry, { force: true }); } catch { /* a racing prune is fine */ }
+  }
+  const sha256 = boundTaskDigest(task, { provider: pair.provider, model: pair.model, effort: pair.effort ?? undefined });
+  const path = join(dir, `${sha256}.txt`), attemptPath = join(dir, attemptRecordName(sha256)), pointerPath = join(dir, executionRecordName(executionId));
+  const record = { schema: TASK_ATTEMPT_SCHEMA, digest: sha256, attemptId: executionId, scope: pair.scope, projectKey: pair.projectKey ?? null, role: pair.role ?? null,
+    taskId: pair.taskId ?? null, provider: pair.provider, model: pair.model, effort: pair.effort ?? null, sandbox: pair.sandbox ?? null, requestedSandbox: pair.requestedSandbox ?? null,
+    issuedAt: new Date(now).toISOString(), expiresAt: pair.expiresAt, ...(pair.directive ? { directive: pair.directive } : {}), ...(pair.state ? { state: pair.state } : {}) };
+  writeFileSync(path, bytes, { flag: 'wx', mode: 0o600 });
+  // Every file this call creates is removed when a later step refuses; a record that already exists (a consumed attempt) is never touched.
+  let pointerMade = false;
+  try { writeFileSync(pointerPath, `${sha256}\n`, { flag: 'wx', mode: 0o600 }); pointerMade = true; }
+  catch (error) {
+    // The payload just written is not left behind: an execution id is handed over once, so a consumed (or already handed over) attempt is never stashed again.
+    try { rmSync(path, { force: true }); } catch { /* the payload is private and a day old at most */ }
+    throw error?.code === 'EEXIST' ? new Error(`The task of execution id ${executionId} was already handed over (an attempt is handed over once); nothing was written.`) : error;
+  }
+  try {
+    // The exclusive execution-id pointer owns this digest: the execution id is part of the digest.
+    // Keep that reservation while publishing. Refuse an existing name, including a dangling symlink.
+    if (lstatSync(attemptPath, { throwIfNoEntry: false })) throw new Error(`EEXIST: attempt record already exists: ${attemptPath}`);
+    writeAtomicFileSync(attemptPath, `${JSON.stringify(record)}\n`, { mode: 0o600 });
+  }
+  catch (error) {
+    try { rmSync(path, { force: true }); if (pointerMade) rmSync(pointerPath, { force: true }); } catch { /* private files a day old at most */ }
+    throw error;
+  }
+  return { path, sha256, attempt: record };
+}
+
+/** The attempt record of `digest` (`<digest>.attempt`), or null when none exists. A record that is not this user's private regular file, or names another digest, is refused. */
+export function readAttemptRecord({ homeDir, digest }) {
+  const path = join(handoverDir(homeDir), attemptRecordName(digest));
+  let info;
+  try { info = lstatSync(path); }
+  catch (error) {
+    if (error?.code === 'ENOENT') return null;
+    throw new Error(`the attempt record is unreadable: ${path}`);
+  }
+  if (!info.isFile() || info.isSymbolicLink() || !ownerOnly(info, 0o077)) throw new Error(`the attempt record is not a private regular file of this user: ${path}`);
+  let record;
+  try { record = JSON.parse(readFileSync(path, 'utf8')); } catch { throw new Error(`the attempt record is unreadable: ${path}`); }
+  if (record?.schema !== TASK_ATTEMPT_SCHEMA || record.digest !== digest) throw new Error(`the attempt record does not name this digest: ${path}`);
+  return record;
+}
+
+/** The hand-over payload of `digest` is present, private, fresh and not yet claimed. Read-only: nothing is consumed here. */
+function handoverPayloadPath({ homeDir, digest, now = Date.now() }) {
+  const dir = handoverDir(homeDir), path = join(dir, `${digest}.txt`);
+  if (existsSync(join(dir, `${digest}.claim`))) throw new Error('the hand-over was already used (an attempt is consumed once and is never replayed)');
+  let info;
+  try { info = lstatSync(path); } catch { throw new Error('the hand-over file does not exist (it was never written, was already used, or was pruned)'); }
+  if (!info.isFile() || info.isSymbolicLink() || !ownerOnly(info, 0o077)) throw new Error('the hand-over file is not a private regular file of this user');
+  if (now - info.mtimeMs > TASK_HANDOVER_MAX_AGE_MS) { rmSync(path, { force: true }); throw new Error('the hand-over file is stale'); }
+  return path;
+}
+
+/** The atomic claim of a hand-over: an O_EXCL marker, then the payload is removed. Exactly one consumer wins; the marker is never removed. */
+export function claimHandover({ homeDir, digest }) {
+  const dir = handoverDir(homeDir);
+  try { closeSync(openSync(join(dir, `${digest}.claim`), 'wx', 0o600)); }
+  catch (error) { throw new Error(error?.code === 'EEXIST' ? 'the hand-over was already used (an attempt is consumed once and is never replayed)' : `the hand-over could not be claimed (${error?.code ?? error})`); }
+  rmSync(join(dir, `${digest}.txt`), { force: true });
+}
+/**
+ * Consumes the hand-over of `digest`: the file must be a private regular file written by this user within a day, and the hook's own record of the execution id (when
+ * `executionId` is given) must name this digest. The claim is an O_EXCL marker created before the file is removed, so concurrent consumers have exactly one winner and
+ * a replay (even of a recreated file) is refused for good.
+ */
+export function consumeTask({ homeDir, digest, executionId, now = Date.now() }) {
+  const dir = handoverDir(homeDir);
+  handoverPayloadPath({ homeDir, digest, now });
+  if (executionId !== undefined) {
+    let recorded = null;
+    try { recorded = readFileSync(join(dir, executionRecordName(executionId)), 'utf8').trim(); } catch { /* no record */ }
+    if (recorded !== digest) throw new Error('the hook did not hand this task over for this execution id (no matching record)');
+  }
+  claimHandover({ homeDir, digest });
+}
+
+/**
+ * S11 rule 1: the ONE decision of a hand-over, taken from the core and never from the caller. The core's launch gate decides the role (the same decision `team route`
+ * makes, constrained to the host; under an active contract the negotiated directive, bound to this attempt). The caller's pair is only compared with that decision,
+ * and its permissions may be narrower than the core's, never wider. Refused decisions throw and write nothing.
+ * @returns the fields of the attempt record: scope governed | legacy (never degraded: S12), provider, model, effort, sandbox, role, taskId, projectKey, expiresAt, directive
+ */
+export async function decideAttempt({ homeDir, projectRoot, role, provider, model, effort, taskId, executionId, sandbox, attemptKind = 'initial', handover, now = Date.now(), deps = {} }) {
+  // The same active-host read exec does (decideExecV1): the attempt is decided for the host that will launch, never for a default host.
+  const gateDeps = deps.gateDeps ?? {};
+  let host = null;
+  try { host = resolveActiveHost({ env: gateDeps.env ?? process.env }); } catch { host = null; }
+  const read = gateDeps.readTeamRoute ?? readTeamRoute;
+  const hosted = host?.id ? { ...gateDeps, readTeamRoute: (args, routeDeps) => read({ ...args, activeHost: args.activeHost ?? host }, routeDeps) } : gateDeps;
+  const decision = await (deps.decideLaunchGate ?? decideLaunchGate)({ role, provider, model, taskId, attemptKind, ...(handover ? { handover } : {}), attemptId: executionId, homeDir, projectRoot,
+    launchProtocol: LAUNCH_DIRECTIVE_SCHEMA, deps: hosted });
+  if (decision.kind === 'refuse') throw new Error(decision.reason);
+  const declared = { provider, model: model ?? null, effort: effort ?? null, sandbox: sandbox ?? null };
+  // C1 (permissions): requested (what the caller asked for), effective (what the role and provider resolve to: effectivePermissions, the one helper the launch and its grant use),
+  // authorized (what the attempt carries) and applied (what the launch binds and runs under) are different things. A read-only role asked for workspace-write is not refused:
+  // its effective permission is read-only, and the attempt is issued read-only.
+  const allowedSandbox = roleRequiresReadOnly(role) ? 'read-only' : null;
+  const expiry = new Date(now + DIRECTIVE_TTL_MS).toISOString();
+  const common = { role: role ?? null, taskId: taskId ?? null, projectKey: projectKeyForPath(projectRoot) };
+  const bounded = (pair, scope, extra = {}) => ({ ...common, scope, ...pair, sandbox: allowedSandbox ?? declared.sandbox, requestedSandbox: declared.sandbox, expiresAt: expiry, ...extra });
+  if (decision.kind === 'legacy') {
+    // S12 (route stability): a role launch on the legacy path runs only on the role's routed target or approved seat. That is resolved HERE, once, when the attempt is issued;
+    // exec revalidates only the mandatory constraints of the frozen pair afterwards (revalidateFrozenSeat) and never selects again.
+    let effort = declared.effort;
+    if (role) {
+      const route = await requireRoutedSeat({ role, provider, model, homeDir, projectRoot, env: gateDeps.env ?? process.env, taskId, readRoute: gateDeps.readTeamRoute ?? readTeamRoute,
+        readStrategy: gateDeps.readProjectStrategy ?? readProjectStrategy, readProfileFile: gateDeps.readProfileFile });
+      // G1: the effort is part of the route's authority at the moment of issue: an omitted effort is supplied from it, a different one is refused (the attempt freezes the result).
+      const routedEffort = route.provider === provider && route.model?.modelId === model && typeof route.effort === 'string' && route.effort && EFFORT_CHECKED_PROVIDERS.has(provider) ? route.effort : null;
+      if (routedEffort) {
+        if (effort !== null && effort !== routedEffort) throw new Error(`Launch refused (effort_not_routed): role "${role}" is routed to ${provider}/${model} at effort ${routedEffort}, not ${effort}. Nothing was launched. Launch the routed effort or leave it unset.`);
+        effort = routedEffort;
+      }
+    }
+    return bounded({ provider, model, effort }, 'legacy');
+  }
+  // S12 (supersedes MA2 F5): a gate that does not answer legacy or proceed (a degraded continuity of an older gate included) never issues an attempt.
+  if (decision.kind !== 'proceed') throw new Error(`Launch refused (launch_attempt_required): the core gave no governed decision for this launch (${decision.kind}); nothing was handed over.`);
+  // proceed: the directive names the original pair, and a redirect names the target the launch will run. The caller names one of the two, never another.
+  const directive = decision.answer, target = decision.target ?? null;
+  const original = { provider: directive.stamps.originalProvider, model: directive.stamps.model ?? null };
+  const pair = target ? { provider: target.provider, model: target.model ?? null, effort: target.effort ?? null } : { ...original, effort: null };
+  const named = [original, pair].some(candidate => candidate.provider === provider && candidate.model === (model ?? null));
+  if (!named) throw new Error(`Launch refused (attempt_mismatch): the core decided ${pair.provider}/${pair.model}, not ${provider}/${model ?? ''}; nothing was handed over.`);
+  if (declared.effort !== null && pair.effort !== null && declared.effort !== pair.effort) throw new Error(`Launch refused (attempt_mismatch): the core decided effort ${pair.effort}, not ${declared.effort}; nothing was handed over.`);
+  const directiveEnd = Date.parse(String(directive.stamps.expiresAt));
+  return bounded({ provider: pair.provider, model: pair.model, effort: pair.effort ?? declared.effort }, 'governed',
+    { directive, expiresAt: new Date(Math.min(directiveEnd, now + DIRECTIVE_TTL_MS)).toISOString() });
+}
+/** `kairo team task-stash --provider P --model M [--effort E]` (stdin: the task bytes). Prints `DIGEST PATH`; a failure prints nothing on stdout and exits 1. */
+export async function runTaskStashCli(options, deps = {}) {
+  const log = deps.log ?? console.log, errorLog = deps.errorLog ?? console.error;
+  try {
+    const chunks = [];
+    for await (const chunk of deps.stdin ?? process.stdin) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    const bytes = Buffer.concat(chunks), task = bytes.toString('utf8');
+    if (typeof options.provider !== 'string' || !options.provider || typeof options.model !== 'string' || !options.model) throw new Error('A task hand-over needs --provider and --model: the digest is bound to the authorized attempt.');
+    const executionId = lineOf(task, 'Kairo-Execution-Id');
+    if (!executionId) throw new Error('A task hand-over needs the Kairo-Execution-Id line: the digest is bound to the attempt.');
+    const homeDir = deps.homeDir ?? resolveHomeDir(process.env), workDir = resolve(options.cwd ?? process.cwd());
+    let projectRoot = workDir;
+    try { projectRoot = await (deps.resolveRoot ?? resolveProjectRoot)(workDir); } catch { /* a directory outside a Git project is bound to itself */ }
+    // The decision is the core's: a role from --role or the task's own kairo-role line, the caller's pair and sandbox are only compared with it.
+    const attempt = await decideAttempt({ homeDir, projectRoot, role: options.role ?? lineOf(task, 'kairo-role') ?? undefined, provider: options.provider, model: options.model,
+      effort: options.effort, taskId: options.taskId ?? extractTaskMarker(task), executionId, sandbox: options.sandbox, deps: deps.decision ?? {} });
+    const { path, sha256 } = stashTask({ homeDir, bytes, attempt });
+    log(`${sha256} ${path}`);
+    return 0;
+  } catch (error) {
+    errorLog(`kairo: ${error?.message ?? error}`);
+    return 1;
+  }
+}
+
+/**
+ * S11 rules 3-5: a launch that names the digest of a hand-over runs the attempt record the core issued for it, never the caller's pair. The bytes must be the ones the
+ * attempt was decided for; the caller's pair, role and sandbox may only agree with the record or be narrower. Nothing is claimed here: the claim comes later, after
+ * every refusal that is policy, so a refused attempt stays unconsumed.
+ */
+export function handedOverAttempt({ options, task, homeDir, projectRoot, now = Date.now() }) {
+  const digest = options.taskSha256;
+  // `code: detail` becomes `Launch refused (code): detail.`, the shape every other launch refusal of this command has.
+  const refuse = why => { const at = why.indexOf(': '); return new Error(`Launch refused (${why.slice(0, at)}): ${why.slice(at + 2)}. Nothing was launched. Relaunch through the Kairo transport.`); };
+  let attempt;
+  try { attempt = readAttemptRecord({ homeDir, digest }); }
+  catch (error) { throw refuse(`task_handover_unavailable: ${error.message}`); }
+  if (!attempt) throw refuse('task_digest_mismatch: no hand-over of this digest exists; the task was never handed over for it');
+  try { handoverPayloadPath({ homeDir, digest, now }); }
+  catch (error) { throw refuse(`task_handover_unavailable: ${error.message}`); }
+  if (boundTaskDigest(task, { provider: attempt.provider, model: attempt.model, effort: attempt.effort ?? undefined }) !== digest) {
+    throw refuse('task_digest_mismatch: the task read on stdin is not the task the hook handed over for this attempt');
+  }
+  if (attempt.projectKey !== null && attempt.projectKey !== projectKeyForPath(projectRoot)) throw refuse('attempt_mismatch: the hand-over belongs to another project');
+  if (!(Date.parse(String(attempt.expiresAt)) > now)) throw refuse('task_attempt_expired: the attempt is no longer valid; ask for a new hand-over');
+  // The pair, effort and role are part of the digest binding: a caller naming another one is a digest mismatch, and nothing is launched or consumed.
+  for (const key of ['provider', 'model', 'effort']) {
+    const authorized = attempt[key] ?? undefined;
+    if (options[key] !== undefined && options[key] !== authorized) throw refuse(`task_digest_mismatch: ${key} "${options[key]}" is not the ${key} the attempt was decided for ("${authorized ?? 'none'}")`);
+  }
+  if (options.role !== undefined && options.role !== attempt.role) throw refuse(`task_digest_mismatch: role "${options.role}" is not the role the attempt was decided for ("${attempt.role ?? 'none'}")`);
+  // The permission that would EFFECTIVELY apply (effectivePermissions, the launch's own helper) may not exceed the authorized one. A request wider than the effective permission is
+  // only narrowed (a Reviewer asking for workspace-write runs read-only), never a widening; an effective permission wider than the attempt's is refused.
+  if (options.sandbox !== undefined && sandboxWider(effectivePermissions({ role: options.role ?? attempt.role ?? undefined, provider: attempt.provider, sandbox: options.sandbox })[0], attempt.sandbox)) {
+    throw refuse(`attempt_permission_widened: the attempt allows ${attempt.sandbox}, not ${options.sandbox}`);
+  }
+  // The attempt binds the task it was decided for (the digest covers no flag): an explicit --task-id equals the recorded one, and an attempt of no task takes none.
+  if (options.taskId !== undefined && options.taskId !== null && String(options.taskId) !== (attempt.taskId ?? undefined)) {
+    throw refuse(`task_digest_mismatch: task "${options.taskId}" is not the task the attempt was decided for ("${attempt.taskId ?? 'none'}")`);
+  }
+  const frozen = { ...options, provider: attempt.provider, model: attempt.model, ...(attempt.effort !== null ? { effort: attempt.effort } : {}),
+    role: attempt.role ?? undefined,
+    // --sandbox is a Codex option; another provider keeps the role's own containment, so the attempt's sandbox is only the Codex one it names.
+    ...(options.sandbox === undefined && attempt.sandbox !== null && attempt.provider === 'codex' ? { sandbox: attempt.sandbox } : {}) };
+  // The recorded restriction never depends on the caller repeating it: what the frozen launch EFFECTIVELY runs under may not be wider than the attempt's sandbox.
+  // A transport that carries no containment for it (Claude without a read-only role, other providers) is refused, never launched unrestricted.
+  if (sandboxWider(effectivePermissions(frozen)[0], attempt.sandbox)) {
+    throw refuse(`attempt_permission_unenforceable: the attempt allows ${attempt.sandbox} and the ${attempt.provider} launch cannot guarantee it`);
+  }
+  return { options: frozen, attempt };
+}
+
+async function revalidateAttemptContract({ attempt, homeDir, projectRoot }) {
+  const { contract, activation } = await readAdmissionContractWithActivation(homeDir, projectRoot);
+  const effective = contract.state === 'active' && activation?.protocolVersions?.includes(LAUNCH_DIRECTIVE_SCHEMA) && activation.consumers?.includes('hook');
+  const changed = contract.state === 'invalid'
+    || (attempt.scope === 'governed' && !effective)
+    || (attempt.scope === 'legacy' && effective);
+  if (changed) {
+    const reason = contract.state === 'active' ? (effective ? 'now active' : 'activation no longer effective') : contract.reason;
+    throw new Error(`Launch refused (attempt_contract_changed): the admission contract is ${reason}. Nothing was launched. Request a new hand-over.`);
+  }
+  return Boolean(effective);
+}
+
+/**
+ * S11 R3: a launch that names no digest and carries no hook-recorded execution id (a wrapper that dropped both) is not ungoverned while a live hand-over of this
+ * project names the same provider and model: an unconsumed, unexpired record whose payload is still there. Report corrupt records without attributing
+ * them to every project; an explicit digest or an indexed execution id still fails closed.
+ */
+export function liveHandoverFor({ homeDir, projectRoot, provider, model, now = Date.now(), warn = () => {} }) {
+  const dir = handoverDir(homeDir), key = projectKeyForPath(projectRoot);
+  let names;
+  try { names = readdirSync(dir); } catch { return false; }
+  for (const name of names) {
+    if (!name.endsWith(ATTEMPT_SUFFIX)) continue;
+    const digest = name.slice(0, -ATTEMPT_SUFFIX.length);
+    let attempt;
+    try { attempt = readAttemptRecord({ homeDir, digest }); }
+    catch (error) { warn(error.message); continue; }
+    if (!attempt || attempt.projectKey !== key || attempt.provider !== provider || attempt.model !== model) continue;
+    if (!(Date.parse(String(attempt.expiresAt)) > now) || existsSync(join(dir, `${digest}.claim`)) || !existsSync(join(dir, `${digest}.txt`))) continue;
+    return true;
+  }
+  return false;
+}
+
 export async function runTeamExecCli(options, deps = {}) {
   const stderr = deps.stderr ?? process.stderr;
   let sessionState = null, record, projectRoot, homeDir, childResult, launchAttempted = false, traceInput, launchRecorded = false, startedAt = Date.now();
+  // S11: the hand-over attempt of this launch (null when none), whether its claim was taken, and the stdin task read once.
+  let attemptRecord = null, handoverClaimed = false, taskText = null;
   const oneLine = value => String(value ?? '').replace(/[\r\n]+/g, ' ');
   const writeTrace = async (evidence, outcome) => {
     try {
@@ -535,6 +860,23 @@ export async function runTeamExecCli(options, deps = {}) {
   const writeOutcome = async row => (await persistOutcome({ append: deps.appendOutcomeRecord ?? appendOutcomeRecord, args: [homeDir, projectRoot],
     ledgerPath: launchLedgerPath(homeDir, projectRoot), intended: row, stderr })).ok;
   try {
+    // S11: stdin is read once (the task of a hand-over is decided by its digest before any other refusal, and the launch reads it again only from this copy).
+    const readTask = async () => {
+      if (taskText === null) {
+        const chunks = [];
+        for await (const chunk of deps.stdin ?? process.stdin) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+        taskText = Buffer.concat(chunks).toString('utf8');
+      }
+      return taskText;
+    };
+    if (options.taskSha256 !== undefined) {
+      // A launch that names a digest runs the attempt the core issued for it: its pair, role and sandbox are read from the record (never from the caller alone).
+      homeDir = deps.homeDir ?? resolveHomeDir();
+      const handWork = await validateExecCwd(options.cwd);
+      try { projectRoot = await (deps.resolveRoot ?? resolveProjectRoot)(handWork); }
+      catch (error) { if (options.noGitCheck !== true || !/^Architect requires a Git repository/.test(String(error?.message))) throw error; projectRoot = handWork; }
+      ({ options, attempt: attemptRecord } = handedOverAttempt({ options, task: await readTask(), homeDir, projectRoot }));
+    }
     for (const key of ['provider', 'model']) {
       if (typeof options[key] !== 'string' || !options[key].trim() || options[key].startsWith('-')) {
         throw new Error(`Missing --${key}. Use kairo team exec --provider P --model M.`);
@@ -585,7 +927,24 @@ export async function runTeamExecCli(options, deps = {}) {
     isolatedLaunchScope(homeDir);
     // S121: with an effective activation (read through the core's one activation reader) the protocol is mandatory for exec too; an absent
     // launchProtocol cannot opt out. MA2: a corrupt contract is negotiated as well (never collapsed into inactive). An explicit value stays accepted for tests and compatibility.
-    if (options.launchProtocol === undefined && await readNegotiationRequired(homeDir, projectRoot)) options = { ...options, launchProtocol: LAUNCH_DIRECTIVE_SCHEMA };
+    const contractActive = attemptRecord === null ? await readNegotiationRequired(homeDir, projectRoot)
+      : await revalidateAttemptContract({ attempt: attemptRecord, homeDir, projectRoot });
+    const hasLiveHandover = () => liveHandoverFor({ homeDir, projectRoot, provider: options.provider, model: options.model,
+      warn: message => stderr.write(`kairo: warning: ${message}\n`) });
+    if (options.launchProtocol === undefined && contractActive) options = { ...options, launchProtocol: LAUNCH_DIRECTIVE_SCHEMA };
+    // S11 rule 2: the scope comes from trusted context only (the core's activation and the hand-over record), never from stdin lines or flags. A launch the contract
+    // governs and no attempt names is INDETERMINATE and refused; only a proven contract_inactive (or a live attempt that the core decided) is accepted.
+    const scope = launchScope({ decided: attemptRecord !== null && attemptRecord.scope !== 'legacy',
+      outOfScope: attemptRecord !== null ? (attemptRecord.scope === 'legacy' ? 'contract_inactive' : null) : (contractActive ? null : 'contract_inactive') });
+    // A digest-less launch that meets a live hand-over is refused with the digest code, whether or not it names the hand-over's execution id (the same rule as below).
+    if (scope.scope === LAUNCH_SCOPE.INDETERMINATE && options.taskSha256 === undefined) {
+      const idHere = lineOf(await readTask(), 'Kairo-Execution-Id');
+      const live = idHere === null ? hasLiveHandover() : handoverRecorded({ homeDir, executionId: idHere });
+      if (live) throw new Error('Launch refused (task_digest_mismatch): a live hand-over of this project names this launch, and it passes neither --task-sha256 nor a matching digest, so it cannot run ungoverned. Nothing was launched. Relaunch through the Kairo transport so the hand-over file and its --task-sha256 digest are used.');
+    }
+    if (scope.scope === LAUNCH_SCOPE.INDETERMINATE) {
+      throw new Error(`Launch refused (launch_attempt_required): the admission contract governs this launch and no hand-over attempt names it (${scope.reasonCode}); nothing was launched. Relaunch through the Kairo transport so the attempt is decided and handed over.`);
+    }
     const executable = await (deps.isModelExecutable ?? isTeamModelExecutable)({ homeDir, projectRoot, provider: options.provider, model: options.model })
       || await (deps.isCatalogModelExecutable ?? isCatalogModelExecutable)({ provider: options.provider, model: options.model, cwd: projectRoot, readCatalogs: deps.readCatalogs });
     const notExecutable = () => new Error(`Model "${options.model}" is not executable for ${options.provider}; refresh with kairo team route --refresh.`);
@@ -602,11 +961,6 @@ export async function runTeamExecCli(options, deps = {}) {
       if (!await officialSeatExecutable({ role: options.role, provider: options.provider, model: options.model, homeDir, projectRoot,
         env: deps.env ?? process.env, taskIdentity: identity, readRoute: deps.readTeamRoute ?? readTeamRoute })) throw notExecutable();
     };
-    const readTask = async () => {
-      const chunks = [];
-      for await (const chunk of deps.stdin ?? process.stdin) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-      return Buffer.concat(chunks).toString('utf8');
-    };
     // Refusal order of a deferred launch: the deferred "not executable" keeps its place before the timeout and kairo-role refusals. With
     // --task-id it is decided here, before stdin is read; with the task marker only, stdin is read first (the marker is in the task), then
     // the timeout is resolved.
@@ -621,52 +975,75 @@ export async function runTeamExecCli(options, deps = {}) {
     const execEnv = deps.env ?? process.env;
     const timeoutMs = resolveExecTimeoutMs(options.timeoutMs, execEnv), killGraceMs = resolveKillGraceMs(execEnv);
     task ??= await readTask();
+    // L2 U1 (the last controlled point): the wrapper names the digest the hook handed over. The bytes exec reads must be exactly those, else nothing is launched
+    // (no ledger row, no trace, no provider process). A launch with no digest whose execution id the hook never handed over is a plain launch and is unchanged.
+    // S10 (R3): whether the digest is required is the hook's own record of the execution id, never the wrapper's text: a task the hook handed over cannot run without it.
+    const handoverId = lineOf(task, 'Kairo-Execution-Id');
+    if (options.taskSha256 === undefined && handoverRecorded({ homeDir, executionId: handoverId })) {
+      throw new Error('Launch refused (task_digest_mismatch): the hook handed the task of this execution id over as data, so the launch must name its digest with --task-sha256 (omitting it is not a way around the check). Nothing was launched. Relaunch through the Kairo transport so the hand-over file is used.');
+    }
+    // S11 R3: a launch that names no digest and whose task carries no execution id is not a way around a live hand-over of this project, provider and model.
+    if (options.taskSha256 === undefined && handoverId === null && hasLiveHandover()) {
+      throw new Error('Launch refused (task_digest_mismatch): a live hand-over of this project names this provider and model, and this launch passes neither --task-sha256 nor its execution id, so it cannot run ungoverned. Nothing was launched. Relaunch through the Kairo transport so the hand-over file and its --task-sha256 digest are used.');
+    }
+    // The digest of a hand-over was checked against the attempt record above; the claim (consumption) is taken later, before the first write (S11 rule 4).
     // The hook names the role the core resolved for a task-marked redirect in a kairo-role line, and a wrapper generated before that line existed
     // leaves it in the task. It is only a declared fact: the decision below runs on it exactly as on --role, so a role the team does not have is
     // still refused (P17), and a line that disagrees with --role, or with another such line, refuses the launch.
     const roleLines = [...new Set([...task.matchAll(/^kairo-role: ([^\r\n]+?)\r?$/gm)].map(match => match[1].trim()))];
     if (roleLines.length > 1) throw new Error('The task carries conflicting kairo-role lines; nothing was launched.');
     if (roleLines.length === 1) {
+      if (attemptRecord !== null && attemptRecord.role !== roleLines[0]) throw new Error('Launch refused (task_digest_mismatch): the task role does not match the frozen attempt role. Nothing was launched.');
       if (options.role !== undefined && options.role !== roleLines[0]) throw new Error(`The task names role "${roleLines[0]}" but --role is "${options.role}"; nothing was launched.`);
       if (options.role === undefined && roleLines[0].length <= 80 && !/[\u0000-\u001f]/.test(roleLines[0])) options = { ...options, role: roleLines[0] };
     }
     taskIdentity ??= await resolveTaskIdentity(projectRoot, options.taskId ?? extractTaskMarker(task));
     // The hook's execution id links the ledger rows of this launch. It is a label, not an authorization: nothing is granted or bound because it is present.
-    const firstExecutionId = extractTaskMarker(task, 'execution') ?? randomUUID();
+    // S11: the execution id of the ledger and trace rows is the attempt's own id when a hand-over is attempted, never a line the stdin task carries.
+    const firstExecutionId = attemptRecord !== null ? attemptRecord.attemptId : (extractTaskMarker(task, 'execution') ?? randomUUID());
     // The same predicate as `team route`, applied to the provider about to be spawned, including after a capacity switch.
     // exec is core, so the project file alone decides here; inactive or invalid configuration changes nothing, with an explicit error when invalid.
     let reportedInvalid = false;
     const rawTaskId = options.taskId ?? extractTaskMarker(task);
-    let handoverFacts = null, degraded = null, governed = false, unverified = null, admittedDecision = null;
+    let handoverFacts = null, governed = false, unverified = null, admittedDecision = null;
     const admit = async attemptKind => {
-      degraded = null;
       governed = false;
       unverified = null;
       admittedDecision = null;
-      if (options.launchProtocol !== undefined) {
-        // Negotiated V1: the directive is the only decision. An explicit contract_inactive envelope falls through to the legacy gate below.
+      if (attemptRecord !== null && attemptRecord.scope !== 'legacy') {
+        // S11: the decision was taken once, at the hand-over (decideAttempt), and is frozen in the attempt record. Exec revalidates the binding (project, attempt, role,
+        // pair, expiry, the directive window) and the provider's confirmed exhaustion; it never asks the core to select again (no rotation, no deficit, no substitution).
+        // S12: a degraded attempt (an old record of the retired X7 continuity) authorizes nothing.
+        if (attemptRecord.scope !== 'governed') throw new Error(`Launch refused (task_attempt_mismatch: the attempt scope "${attemptRecord.scope}" authorizes no launch (S12)). Nothing was launched.`);
+        const directive = attemptRecord.directive;
+        const why = directive ? directiveBindingError(directive, { attemptId: attemptRecord.attemptId, projectRoot, role: options.role, originalProvider: directive.stamps.originalProvider,
+          originalModel: directive.stamps.model, provider: options.provider, model: options.model }) : 'the attempt carries no directive';
+        if (why) throw new Error(`Launch refused (task_attempt_mismatch: ${why}). Nothing was launched.`);
+        if (await exhaustionContradicts({ homeDir, projectRoot, provider: options.provider })) {
+          throw new Error(`Launch denied (WAIT_FOR_AVAILABLE_PROVIDER, P11): ${options.provider} has a confirmed restriction since the attempt was decided; nothing was launched.`);
+        }
+        // A P12u is the acknowledged manual seat when its target names no containment or it is admission-bound (the base rule of `unverified`; L1/L6). A P12u that redirects to the
+        // contained Claude transport is not the seat: its target is not the acknowledged model and it carries no seat marker.
+        const seatDirective = directive.row === 'P12u' && (directive.target?.containment === undefined || directive.identity?.admissionBound === true);
+        // The acknowledged manual seat is a mandatory constraint of the seat's P12u: an acknowledgement reset since the attempt refuses (P9), it never runs.
+        if (seatDirective && !(await acknowledgedSeatLaunch(homeDir, projectRoot, { role: options.role, adapterId: options.provider, modelId: options.model }))) {
+          throw new Error('Launch denied (ELIGIBILITY_FAILURE, P9): the acknowledged manual seat is no longer acknowledged since the attempt was decided; nothing was launched.');
+        }
+        governed = true;
+        // Stage 02 Unit 6: the admitted decision the launch authority binds its grant to (the directive id is the strategy fingerprint).
+        admittedDecision = { kind: 'proceed', answer: directive, target: directive.action === 'redirect' ? directive.target : null };
+        // P12u (MA30-A): an acknowledged manual seat with capability unverified; the same rule the base exec marked it with (L1/L6).
+        unverified = seatDirective ? directive : null;
+        return;
+      }
+      if (options.launchProtocol !== undefined && attemptRecord === null) {
+        // Negotiated V1 without a hand-over: the core is asked only to recognise an explicit contract_inactive envelope. A governed answer is refused, because a
+        // governed launch is decided and handed over by its attempt (S11 rule 2); it is never re-selected here.
         const decided = await decideExecV1({ options, rawTaskId, attemptKind, handover: handoverFacts, homeDir, projectRoot, deps, host: launchHost });
         if (decided.kind === 'refuse') throw new Error(decided.reason);
         if (decided.kind === 'proceed') {
-          governed = true;
-          // Stage 02 Unit 6: the admitted decision the launch authority binds its grant to (the directive id is the strategy fingerprint).
-          admittedDecision = decided;
-          // P12u (MA30-A): an acknowledged manual seat with capability unverified. It runs, and is recorded in the operational class with no credit.
-          // L1/L6: a P12u whose target names a containment and is not admission-bound is the contained Claude redirect, not an acknowledged seat: it
-          // carries no seat marker. An admission-bound one (the linked review of an acknowledged seat) keeps its seat markers and stays contained:
-          // the containment is applied from the role's permission below, never from this marker.
-          unverified = decided.answer?.row === 'P12u' && (decided.answer.target?.containment === undefined || decided.answer.identity?.admissionBound === true) ? decided.answer : null;
-          if (decided.target && (decided.target.provider !== options.provider || decided.target.model !== options.model)) {
-            options = { ...options, provider: decided.target.provider, model: decided.target.model, effort: decided.target.effort ?? undefined };
-            adapter = resolveExecutionAdapter(options.provider);
-            // A redirect to another provider would run without the explicit codex-only options: refused, never downgraded.
-            const pinned = explicitCodexOptions(options);
-            if (options.provider !== 'codex' && pinned.length) throw new Error(`Launch redirected to ${options.provider}/${options.model}, which cannot honor the explicit codex-only options (${pinned.join(', ')}); nothing was launched.`);
-          }
-          return;
+          throw new Error(`Launch refused (launch_attempt_required): the core governs this launch (${decided.answer?.row ?? 'directive'}) and no hand-over attempt names it; nothing was launched. Relaunch through the Kairo transport so the attempt is decided and handed over.`);
         }
-        // MA2: degraded X7 continuity (corrupt contract, unmarked): no admission, no credit, and no legacy gate (which would call it inactive).
-        if (decided.kind === 'degraded') { degraded = decided; governed = true; return; }
       }
       if (!options.role) return;
       if (taskIdentity.taskIdStatus === 'linked') {
@@ -699,9 +1076,10 @@ export async function runTeamExecCli(options, deps = {}) {
       if (!isolation.has(provider)) isolation.set(provider, await readOnlyIsolationRefusal({ role: options.role, provider, cwd: projectRoot, deps }));
       return isolation.get(provider);
     };
-    let switchedFrom = null, switchReason = null, verifiedCodex = null, routedHandover = false;
+    let switchedFrom = null, switchReason = null, verifiedCodex = null, routedHandover = false, replacementAttemptId = null;
     for (let attempt = 0; attempt < 2; attempt++) {
-      const executionId = attempt === 0 ? firstExecutionId : randomUUID();
+      // A governed hand-over runs its replacement under the NEW attempt the core decided (nextAttempt below), so its execution id is that attempt's own id.
+      const executionId = attempt === 0 ? firstExecutionId : (replacementAttemptId ?? randomUUID());
       // Each attempt records only its own launch facts.
       launchIdentity = {};
       await admit(attempt === 0 ? 'initial' : 'handover');
@@ -733,7 +1111,11 @@ export async function runTeamExecCli(options, deps = {}) {
       const selected = options.role && taskIdentity.taskIdStatus === 'linked'
         ? await readTeamSelection({ homeDir, projectRoot }) : null;
       let seatRoute = null;
-      if (options.role && ((attempt === 0 && !governed) || selected?.team === TEAM_SELECTION.DEFAULT || selected?.unreadable)) seatRoute = await requireRoutedSeat({ role: options.role, provider: options.provider, model: options.model, homeDir, projectRoot,
+      // S12: a LEGACY attempt froze its route when it was issued; exec revalidates only the mandatory constraints of its pair and never compares it with the current route.
+      const frozenLegacy = attempt === 0 && attemptRecord !== null && attemptRecord.scope === 'legacy';
+      if (options.role && frozenLegacy) await revalidateFrozenSeat({ role: options.role, provider: options.provider, model: options.model, homeDir, projectRoot,
+        env: deps.env ?? process.env, taskId: taskIdentity.taskId ?? undefined, readRoute: deps.readTeamRoute ?? readTeamRoute, readStrategy: deps.readProjectStrategy ?? readProjectStrategy, readProfileFile: deps.readProfileFile });
+      else if (options.role && ((attempt === 0 && !governed) || selected?.team === TEAM_SELECTION.DEFAULT || selected?.unreadable)) seatRoute = await requireRoutedSeat({ role: options.role, provider: options.provider, model: options.model, homeDir, projectRoot,
         env: deps.env ?? process.env, taskId: taskIdentity.taskId ?? undefined, readRoute: deps.readTeamRoute ?? readTeamRoute, readStrategy: deps.readProjectStrategy ?? readProjectStrategy, readProfileFile: deps.readProfileFile });
       // G1: the effort is part of the route's effective authority, never a free parameter of the prompt. The authority is what this attempt's own decision
       // says (the live route of a role launch, or the admitted directive), not a marker in the task text: the execution id line only links the ledger rows,
@@ -797,7 +1179,7 @@ export async function runTeamExecCli(options, deps = {}) {
       sessionState = session;
       // The authorized model: what the route (legacy seat check) or the admitted directive allowed for this role launch; a launch without
       // a role or an admission records none. The dispatched model is read back from the argv about to be spawned.
-      launchIdentity = { ...((seatRoute || (governed && !degraded) || routedHandover) && options.role ? { authorizedModel: options.model } : {}) };
+      launchIdentity = { ...((seatRoute || frozenLegacy || governed || routedHandover) && options.role ? { authorizedModel: options.model } : {}) };
       // Keep effort translation at this CLI boundary; ordinary adapter callers and
       // launches without an explicit effort retain their existing argv unchanged.
       const verifying = options.verifyProvider === true && options.provider === 'codex';
@@ -848,8 +1230,17 @@ export async function runTeamExecCli(options, deps = {}) {
       if (record && options.role && (await launchAuthorityRequirement({ homeDir, projectRoot, decided: admittedDecision })).required) {
         await assertTaskModelCapRoom(homeDir, projectRoot, { taskIdentity, role: options.role, adapterId: options.provider, modelId: options.model }, { now: deps.now });
       }
+      // S11 rule 4 (S12 order): every mandatory check comes first (above), then the launch authority, and the hand-over is claimed only after the grant is consumed and before the
+      // first launch write (the launch row) and the spawn. A refusal of any earlier step (a policy refusal, a quota or grant refusal) never consumes the hand-over; a claimed one never
+      // runs again, even if its files are recreated (the claim marker is never removed).
       authority = await authorizeLaunch({ homeDir, projectRoot, decided: admittedDecision, role: options.role, agent: `kairo-${options.provider}`, provider: options.provider,
         model: options.model, effort: options.effort, taskId: taskIdentity.taskId ?? rawTaskId ?? undefined, executionId, permissions: launchPermissions });
+      if (attemptRecord !== null && !handoverClaimed) {
+        // A claim that fails after the grant was consumed leaves no launch row: the catch below settles the grant as failed (settleAuthority), and a crash here is released by the
+        // reconcile (a consumed grant with no launch row). The existing authority protocol is the only transaction; nothing else is added.
+        try { (deps.claimHandover ?? claimHandover)({ homeDir, digest: attemptRecord.digest }); handoverClaimed = true; }
+        catch (error) { throw new Error(`Launch refused (task_handover_unavailable): ${error.message}. Nothing was launched. Relaunch through the Kairo transport.`); }
+      }
       launchIdentity = { ...launchIdentity, authority: authority.kind === 'granted' ? { state: 'granted', grantId: authority.grantId } : { state: 'not_required', reason: authority.reason } };
       if (record) {
         try { await (deps.appendLaunchRecord ?? appendLaunchRecord)(homeDir, projectRoot, record); launchRecorded = true; }
@@ -862,15 +1253,15 @@ export async function runTeamExecCli(options, deps = {}) {
       traceInput = {
         source: 'exec', ...taskIdentity, taskIdentity, executionId, parentExecutionId: attempt === 0 ? null : firstExecutionId, role: options.role, agent: `kairo-${options.provider}`,
         selectedProvider: switchedFrom?.adapterId ?? options.provider, selectedModel: switchedFrom?.modelId ?? options.model,
-        routingDecision: degraded ? { kind: 'continuity', code: degraded.row, reason: `degraded continuity (${degraded.state}); no admission, no credit` }
-          : unverified ? { kind: unverified.traceClass, code: unverified.reasonCode, reason: `directive ${unverified.row}: manual seat with unverified capability; recorded, no credit` } : { kind: 'caller_selected' },
+        routingDecision: unverified ? { kind: unverified.traceClass, code: unverified.reasonCode, reason: `directive ${unverified.row}: manual seat with unverified capability; recorded, no credit` } : { kind: 'caller_selected' },
         ...(unverified ? { directive: { id: unverified.id, protocolVersion: unverified.stamps.protocolVersion, row: unverified.row, action: unverified.action, reasonCode: unverified.reasonCode,
           traceClass: unverified.traceClass, credit: unverified.credit, attemptId: unverified.stamps.attemptId, identityState: unverified.identity.state, activation: unverified.activation,
           ...(unverified.identity.admissionBound === true ? { admissionBound: true } : {}), ...(unverified.target?.containment ? { containment: unverified.target.containment } : {}) } } : {}),
+        ...(unverified ? { override: true, capabilityUsed: 'unverified' } : {}),
         selectionReason: switchReason, attempts: attempt + 1, ...(sessionState ? { session: sessionState } : {}),
         effectiveLaunch: { agent: `kairo-${options.provider}`, provider: options.provider, model: options.model },
       };
-      // MA2b (B1): an admitted (negotiated or degraded) launch is rechecked against a confirmed exhaustion of the provider that will run, after
+      // MA2b (B1): an admitted (negotiated) launch is rechecked against a confirmed exhaustion of the provider that will run, after
       // every awaited preparation step; no await between this result and the spawn. An unreadable source does not refuse (MA1d). A legacy launch
       // (no contract, or an explicit contract_inactive) is not governed and is unchanged.
       // Stage 02 Unit 6 (protocol point 1 of launch-authority.js): the grant must still be consumed now that the launch row exists.
@@ -938,8 +1329,25 @@ export async function runTeamExecCli(options, deps = {}) {
       // A timeout or cancellation is final: never replayed on another provider.
       const capacityReason = terminated ? null : capacityFailure(childResult, options.provider);
       if (!capacityReason || attempt === 1) break;
-      let next = null;
-      if (options.launchProtocol !== undefined) {
+      let next = null, nextAttempt = null;
+      if (attemptRecord !== null && attemptRecord.scope !== 'legacy') {
+        // S11 rule 4 (G4): a capacity handover of a governed attempt is a NEW attempt. The attempt that ran is settled (its hand-over was claimed before the spawn and is
+        // never reusable); the replacement is the core's decision over the handover facts (decideAttempt, the authority the hook's task-stash uses), written and claimed
+        // by the same stashTask and claimHandover below, only after every refusal of the replacement. Nothing here selects by rotation or deficit, and a refusal keeps
+        // the original failure.
+        try {
+          handoverFacts = { priorProvider: options.provider, priorModel: options.model, failureCategory: 'capacity', attempt: attempt + 1, budget: 1 };
+          const successor = randomUUID();
+          const decided = await decideAttempt({ homeDir, projectRoot, role: options.role, provider: options.provider, model: options.model, taskId: rawTaskId, executionId: successor,
+            sandbox: attemptRecord.sandbox ?? undefined, attemptKind: 'handover', handover: handoverFacts, deps: { gateDeps: deps } });
+          const directive = decided.directive;
+          if (decided.scope === 'governed' && directive?.attempt?.replacementAllowed !== false && directive?.action === 'redirect' && directive.target
+              && ['codex', 'claude'].includes(directive.target.provider) && (directive.target.provider !== options.provider || directive.target.model !== options.model)) {
+            next = { provider: directive.target.provider, model: { modelId: directive.target.model }, effort: directive.target.effort ?? undefined };
+            nextAttempt = { decided, successor };
+          }
+        } catch { /* No decision: preserve the original failure. */ }
+      } else if (options.launchProtocol !== undefined) {
         // V1: a replacement is a new decision with attempt kind handover. Keep or a non-replaceable attempt means no replacement launch.
         try {
           handoverFacts = { priorProvider: options.provider, priorModel: options.model, failureCategory: 'capacity', attempt: attempt + 1, budget: 1 };
@@ -978,6 +1386,21 @@ export async function runTeamExecCli(options, deps = {}) {
       if (nextRefusal) {
         stderr.write(`Capacity switch to ${next.provider}/${next.model?.modelId} refused: ${nextRefusal}.\n`);
         next = null;
+      }
+      // The replacement attempt is written only now, after every refusal above (a refused replacement leaves nothing runnable behind). It carries the task bytes with the
+      // replacement's own execution id line, and is claimed before its spawn exactly like the first attempt (the claim runs in the launch path, not here).
+      if (next && nextAttempt) {
+        try {
+          const bytes = Buffer.from(task.replace(/^Kairo-Execution-Id: [^\r\n]+/m, `Kairo-Execution-Id: ${nextAttempt.successor}`), 'utf8');
+          const issued = stashTask({ homeDir, bytes, attempt: nextAttempt.decided, projectRoot });
+          task = bytes.toString('utf8');
+          attemptRecord = issued.attempt;
+          replacementAttemptId = nextAttempt.successor;
+          handoverClaimed = false;
+        } catch (error) {
+          stderr.write(`Capacity switch to ${next.provider}/${next.model?.modelId} refused: the replacement attempt could not be issued (${error?.message ?? error}).\n`);
+          next = null;
+        }
       }
       if (!next) {
         stderr.write('No in-band alternative is available; failing with the original provider error.\n');

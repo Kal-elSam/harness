@@ -18,7 +18,7 @@ import { createPersistentRoleAptitudeEvidenceStore } from '../src/global/intelli
 import { loadProjectRoleCatalog } from '../src/global/intelligence/role-catalog.js';
 import { admissionContractPath } from '../src/global/team/admission-contract.js';
 import { launchLedgerPath, appendLaunchRecord, appendOutcomeRecord } from '../src/global/team/launch-ledger.js';
-import { runTeamExecCli } from '../src/global/team/team-exec.js';
+import { handedExec } from './core-hook/handover.js';
 import { shippedStandardTeam } from '../src/global/intelligence/standard-team.js';
 
 const V1 = 'kairo.launch-directive/v1';
@@ -85,10 +85,10 @@ test('B4 a standard seat formed from unscored models is approved, routed, admitt
   const decision = await w.decide('kairo-quality-lead', { model: 'claude-haiku-5-5' });
   assert.notEqual(decision.row, 'P6', JSON.stringify(decision).slice(0, 400));
   assert.equal(decision.row, 'P12', JSON.stringify(decision).slice(0, 400));
-  // A real team exec of the linked review records the launch.
+  // A real team exec of the linked review records the launch, through the real attempt protocol (the core decides the attempt, exec runs it by its digest).
   const spawns = [];
   const errors = [];
-  const code = await runTeamExecCli({ provider: 'claude', model: 'claude-haiku-5-5', role: 'Quality Lead', cwd: w.h.root }, { homeDir: w.h.home, readTeamRoute, env: { PATH: process.env.PATH },
+  const code = await handedExec({ provider: 'claude', model: 'claude-haiku-5-5', role: 'Quality Lead', cwd: w.h.root }, { homeDir: w.h.home, readTeamRoute, env: { PATH: process.env.PATH },
     isModelExecutable: async () => true, containmentDeps: containmentFake(), stdin: [Buffer.from('Review it.\nKairo-Task-Id: task-1\n')], stderr: { write: text => errors.push(String(text)) }, stdout: { write() {} },
     spawn: command => { spawns.push(command); const child = new EventEmitter(); child.stdout = new EventEmitter(); child.stderr = new EventEmitter(); setImmediate(() => child.emit('close', 0, null)); return child; } });
   assert.equal(code, 0, errors.join(''));
