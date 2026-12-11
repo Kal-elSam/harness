@@ -86,7 +86,11 @@ const PUBLISHED_DOCS = [
   "docs/mcp-per-project.md",
   "docs/kairo-pane.md",
   "docs/context-budget.md",
-  "docs/mcp.md"
+  "docs/mcp.md",
+  "docs/public-preview/README.md",
+  "docs/public-preview/quickstart.md",
+  "docs/public-preview/supported-providers.md",
+  "docs/public-preview/known-limitations.md"
 ];
 
 const SECRET_STORE_NAME = /^(\.env(\..*)?|\.npmrc|\.netrc|id_rsa.*|id_ed25519.*|credentials(\..*)?|secrets?\.(json|ya?ml|env|txt|toml)|.*secret-store.*)$/i;
@@ -97,14 +101,14 @@ function packedPaths() {
   return files.map((entry) => entry.path);
 }
 
-test("packed tarball publishes exactly the thirteen linked guides under docs/", () => {
+test("packed tarball publishes exactly the seventeen linked guides under docs/", () => {
   const paths = packedPaths();
   const docsEntries = paths.filter((path) => path.startsWith("docs/")).sort();
 
   for (const doc of PUBLISHED_DOCS) {
     assert.ok(paths.includes(doc), `missing ${doc} in the packed package`);
   }
-  assert.deepEqual(docsEntries, [...PUBLISHED_DOCS].sort(), "docs/ must contain only the thirteen published guides");
+  assert.deepEqual(docsEntries, [...PUBLISHED_DOCS].sort(), "docs/ must contain only the seventeen published guides");
 });
 
 test("packed tarball excludes internal, private and secret-shaped paths", () => {
