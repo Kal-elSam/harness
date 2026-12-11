@@ -301,12 +301,18 @@ test('wrapper shell block runs the command detached and prints its output and ex
   await writeFile(fake, '#!/bin/sh\ncat >/dev/null\necho "answer from $*"\nexit 3\n', { mode: 0o755 });
   const task = join(f.root, 'task.md');
   await writeFile(task, 'do it\n');
-  const block = /```sh\n([\s\S]*?)```/.exec(renderWrapperAgent('codex').content)[1];
-  const ran = spawnSync('sh', ['-c', block], {
-    encoding: 'utf8', env: { PATH: `${f.bin}:${process.env.PATH}`, model: 'gpt-x', task_file: task, TMPDIR: f.root }
-  });
-  assert.match(ran.stdout, /answer from team exec --provider codex --model gpt-x --no-record/);
-  assert.equal(ran.status, 3);
+  const [launchBlock, pollBlock] = [...renderWrapperAgent('codex').content.matchAll(/```sh\n([\s\S]*?)```/g)].map(match => match[1]);
+  const digest = 'a'.repeat(64);
+  const env = { PATH: `${f.bin}:${process.env.PATH}`, model: 'gpt-x', task_file: task, sha: digest, TMPDIR: f.root };
+  // Launch and polling are separate (S7): the launch block detaches the command and prints where its answer goes; the poll block, given only that path, prints the answer and the status.
+  const launched = spawnSync('sh', ['-c', launchBlock], { encoding: 'utf8', env });
+  assert.equal(launched.status, 0, launched.stderr);
+  const out = /^kairo-running: out=(.+)$/m.exec(launched.stdout)?.[1];
+  assert.ok(out, launched.stdout);
+  const polled = spawnSync('sh', ['-c', pollBlock], { encoding: 'utf8', env: { PATH: `${f.bin}:${process.env.PATH}`, out, TMPDIR: f.root } });
+  assert.match(polled.stdout, /answer from team exec --provider codex --model gpt-x --no-record/);
+  assert.match(polled.stdout, new RegExp(`--task-sha256 ${digest}`));
+  assert.equal(polled.status, 3);
 });
 
 test('kairo setup installs the Claude Code kit, a Kairo CLAUDE.md section and keeps the existing managed block', async t => {

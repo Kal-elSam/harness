@@ -2,7 +2,7 @@
 // plugin: agent enforcement, plan-approval dispatch and relevant-only CodeGraph
 // prompt context. Every command is read-mostly and the plugin fails open when
 // any of them is unavailable.
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { spawnSync } from 'node:child_process';
@@ -11,9 +11,10 @@ import { harnessHomePaths, resolveHomeDir } from '../paths.js';
 import { projectKeyForPath } from '../next/project-key.js';
 import { resolveProjectRoot } from '../architect/architect-store.js';
 import { loadProjectRoleCatalog, agentNameToRole, resolveAgentRole, roleAgentName, WORK_ROLE_ALIASES } from '../intelligence/role-catalog.js';
-import { isTransportAgentName } from '../hosts/transport-agents.js';
+import { AUTHORIZED_BRIDGE_PROVIDERS, disabledBridgeReason, isDisabledBridgeName, isTransportAgentName, transportAgentName } from '../hosts/transport-agents.js';
 import { agentLaunchBilling } from '../intelligence/effective-model.js';
 import { validExecutionId } from './task-identity.js';
+import { agentDefinitionDispatch, dispatchMismatch } from './model-identity.js';
 
 /** Claude Code's own helper agents, never routed through Kairo roles. */
 const HOST_AGENTS = new Set(['claude-code-guide', 'statusline-setup']);
@@ -32,20 +33,24 @@ function namesForRole(catalog, id) {
  * (namespace:name), Claude Code's own helpers and the agents the user defined
  * (userAgents). Anything else, including the default general-purpose agent,
  * inherits the orchestrator's model and skips the per-launch route.
+ * `reachable(agent)` (L2 S15, optional) says whether a launch of that agent would be admitted by some valid path; the advice of an unregistered name only
+ * recommends agents it accepts (default: all, as before).
  */
-export function evaluateAgentLaunch(subagentType, catalog, userAgents = new Set()) {
+export function evaluateAgentLaunch(subagentType, catalog, userAgents = new Set(), { reachable = () => true } = {}) {
   const name = typeof subagentType === 'string' ? subagentType.trim() : '';
   const { byAgent } = agentNameToRole(catalog);
   const registered = Object.values(catalog.registry).some(entry => (entry.agents ?? [])
     .some(agent => (typeof agent === 'string' ? agent : agent.name) === name));
   const wrapper = isTransportAgentName(name);
+  // L2 S14: a provider wrapper other than the authorized bridges is disabled at the authorization point (the adapter stays registered).
+  if (isDisabledBridgeName(name)) return { allowed: false, reason: disabledBridgeReason(name) };
   if (name.startsWith('kairo-') && !registered && !wrapper && !name.includes(':') && !userAgents.has(name)) {
     const role = byAgent.get(name) ?? name;
     const targets = [
       ...(catalog.registry[role]?.agents ?? []).filter(agent => typeof agent === 'string' || agent.adapterId === 'claude')
         .map(agent => typeof agent === 'string' ? agent : agent.name),
       ...[...userAgents].filter(agent => byAgent.get(agent) === role || catalog.registry[byAgent.get(agent)]?.sourceRole === role),
-    ].filter(agent => agent !== name);
+    ].filter(agent => agent !== name && reachable(agent));
     return {
       allowed: false,
       reason: `${role}: no native agent is registered for '${name}'. `
@@ -195,6 +200,87 @@ async function mayActivateLaunchAuthority(homeDir, root) {
   catch { return false; }
 }
 
+// ---- L2 S15: a static agent the route maps but whose definition does not run the authorized provider, model and effort -------------------------------------------
+// The route names an agent by role and provider (roles.json plus the installed definitions). When that agent's definition (read as the host loads it: the project's agents
+// before the user's, with agentDefinitionDispatch, the one parser) runs something other than the authorized provider, model and effort, the launch conformance of the hook
+// refuses it (AGENT_DISPATCH_MISMATCH, unchanged). The route therefore decides it here, once, for every consumer: a compatible agent is kept as it is; an incompatible one is
+// redirected through the governed transport of the SAME provider (kairo-codex: the hook hands it the route's provider, model, effort and role, and its task as data, so the
+// route is never reselected); when no equivalent transport exists the answer says `refused` and the launch is denied. The record is the answer's `agentRedirect` field and a
+// sentence appended to `why`, which the hook's trace keeps as the selection reason. Nothing here selects a provider, a model or an effort.
+/**
+ * The text of an agent definition as the host loads it (the project's agents before the user's), or null. The same reading as agentDefinitionText (launch-ledger.js), kept
+ * local only because launch-ledger's import graph reaches this module (a static import closes a cycle that breaks the module load order of native-agent-map).
+ */
+function definitionText({ agent, projectRoot, userHome }) {
+  if (typeof agent !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(agent)) return null;
+  for (const dir of [projectRoot ? join(projectRoot, '.claude', 'agents') : null, userHome ? join(userHome, '.claude', 'agents') : null]) {
+    if (!dir) continue;
+    try { return readFileSync(join(dir, `${agent}.md`), 'utf8'); } catch { /* the next directory */ }
+  }
+  return null;
+}
+
+export const AGENT_REDIRECTED = 'AGENT_DISPATCH_REDIRECTED';
+export const AGENT_REDIRECT_REFUSED = 'AGENT_DISPATCH_REDIRECT_REFUSED';
+
+/**
+ * The governed transport that can run `provider` for a redirected launch: `{ transport }` when its wrapper is installed as the managed one (the same recognition the
+ * launch conformance applies), else `{ refusal }`. Only an authorized bridge qualifies (L2 S14), and kairo-claude is the contained P12 path of the hook, never a redirect.
+ */
+export function governedTransportFor(provider, { projectRoot, userHome }) {
+  const name = transportAgentName(provider);
+  if (isDisabledBridgeName(name)) return { refusal: disabledBridgeReason(name) };
+  if (provider === 'claude' || !AUTHORIZED_BRIDGE_PROVIDERS.includes(provider)) return { refusal: `no governed Kairo transport exists for ${provider}` };
+  const dispatch = agentDefinitionDispatch(name, definitionText({ agent: name, projectRoot, userHome }));
+  return dispatch.kind === 'transport' && dispatch.provider === provider ? { transport: name }
+    : { refusal: `${name} is not installed as the managed Kairo transport for ${provider} (${dispatch.kind === 'unreadable' ? 'no readable definition' : 'its definition is not the managed wrapper'})` };
+}
+
+/** Why the definition of `agent` is not a way to run the authorized provider, model and effort of `route`, or null when it is (or when nothing can be said: unreadable). */
+function staticAgentMismatch(route, agent, dispatch) {
+  const why = dispatchMismatch({ provider: route.provider, model: route.targetModel }, agent, dispatch);
+  if (why) return why;
+  if (dispatch.kind === 'provider-cli' && typeof route.effort === 'string' && route.effort && dispatch.effort !== route.effort) {
+    return `${agent} runs ${dispatch.provider}/${dispatch.model}${dispatch.effort ? ` at effort ${dispatch.effort}` : ' at the provider default effort'}, not the authorized effort ${route.effort}`;
+  }
+  return null;
+}
+
+/**
+ * The route answer with the static-agent decision applied: unchanged unless the route is ROUTED, names a non-transport agent whose readable definition is not compatible with
+ * the route's provider, model and effort. Then `{ state: 'redirected' }` replaces only `targetAgent` by the transport, or `{ state: 'refused' }` leaves the agent in place
+ * (so the launch conformance denies it) with the reason. `ctx` is { projectRoot, userHome }, the directories the host loads agents from.
+ */
+export function staticAgentRedirect(route, ctx) {
+  const agent = route?.targetAgent;
+  if (route?.decision !== 'ROUTED' || typeof agent !== 'string' || !agent || isTransportAgentName(agent)) return route;
+  if (typeof route.provider !== 'string' || typeof route.targetModel !== 'string' || !route.targetModel) return route;
+  const dispatch = agentDefinitionDispatch(agent, definitionText({ agent, projectRoot: ctx?.projectRoot, userHome: ctx?.userHome }));
+  if (dispatch.kind === 'unreadable') return route;
+  const mismatch = staticAgentMismatch(route, agent, dispatch);
+  if (!mismatch) return route;
+  const effort = typeof route.effort === 'string' && route.effort ? route.effort : null;
+  const authorized = `${route.provider}/${route.targetModel}${effort ? ` at effort ${effort}` : ''}`;
+  const way = governedTransportFor(route.provider, ctx ?? {});
+  if (!way.transport) {
+    const reason = `${mismatch}; no equivalent transport can run the authorized ${authorized}: ${way.refusal}`;
+    return { ...route, agentRedirect: { state: 'refused', code: AGENT_REDIRECT_REFUSED, from: agent, provider: route.provider, model: route.targetModel, effort, reason } };
+  }
+  // `note` is the one sentence of the record: appended to `why` here, and carried by a launch directive (which has no `why` of the route) into the hook trace.
+  const note = `${AGENT_REDIRECTED}: ${agent} is not a way to run the authorized ${authorized} (${mismatch}); launched through ${way.transport} with that provider, model and effort.`;
+  return { ...route, targetAgent: way.transport,
+    agentRedirect: { state: 'redirected', code: AGENT_REDIRECTED, from: agent, transport: way.transport, provider: route.provider, model: route.targetModel, effort, reason: mismatch, note },
+    why: `${route.why ?? ''}${route.why ? ' ' : ''}${note}` };
+}
+
+/** Whether a launch of `agent` could be admitted by some valid path: a native or readable-compatible agent, a transport, or a provider-cli agent whose provider has a governed transport. */
+function agentReachable(agent, ctx) {
+  const dispatch = agentDefinitionDispatch(agent, definitionText({ agent, projectRoot: ctx.projectRoot, userHome: ctx.userHome }));
+  if (dispatch.kind === 'unrecognized-transport') return false;
+  if (dispatch.kind === 'provider-cli') return governedTransportFor(dispatch.provider, ctx).transport !== undefined;
+  return true;
+}
+
 /**
  * kairo team check-agent --agent NAME [--model MODEL] [--session-id ID --transcript-path PATH --tool-use-id ID] [--execution-id ID] [--cwd PATH]
  * [--json]: always exits 0; the caller denies on allowed=false. A name the router does not recognise is denied first (with any billing block
@@ -209,7 +295,9 @@ export async function runTeamCheckAgentCli(options, deps = {}) {
   const root = await rootFor(options, deps);
   const catalog = loadProjectRoleCatalog({ projectRoot: root });
   const userAgents = await readUserAgentNames([join(deps.userHome ?? homedir(), '.claude', 'agents'), join(root, '.claude', 'agents')]);
-  const named = evaluateAgentLaunch(options.agent, catalog, userAgents);
+  const userHome = deps.userHome ?? homedir();
+  // L2 S15: the advice only names an agent that some valid path would admit (a static hand-built agent needs the governed transport of its provider).
+  const named = evaluateAgentLaunch(options.agent, catalog, userAgents, { reachable: agent => agentReachable(agent, { projectRoot: root, userHome }) });
   const billing = agentBillingVerdict(options, root, deps);
   let verdict = !named.allowed ? { ...named, ...(billing ? { billing: { ...billing.billing, message: billing.reason } } : {}) }
     : billing ? { allowed: false, reason: billing.reason, code: billing.code, billing: billing.billing, model: billing.model } : named;
@@ -221,6 +309,11 @@ export async function runTeamCheckAgentCli(options, deps = {}) {
     const bridge = isBridge(name);
     let homeDir = null;
     try { homeDir = deps.homeDir ?? resolveHomeDir(deps.env ?? process.env); } catch { homeDir = null; }
+    // L47: an inactive contract is not UNGOVERNED. A bridge wrapper (kairo-codex, and the contained kairo-claude) runs only a hook-bound hand-over, which exists only under an effective
+    // activation; without one the launch would reach the host with no hand-over and run nothing, so it is denied before dispatch with the activation command, ungoverned or not.
+    if (bridge && !(homeDir && await (await import('./admission-contract.js')).readEffectiveActivation(homeDir, root))) {
+      verdict = { allowed: false, code: 'handover_unavailable', reason: `Launch denied (handover_unavailable): ${name} runs only a task hand-over, and this project's admission contract is not active for the hook protocol, so it would carry no hand-over. Run: kairo team admission activate --hook-protocol kairo.launch-directive/v1. Nothing was launched.` };
+    }
     if (!bridge && homeDir && await mayActivateLaunchAuthority(homeDir, root)) {
       // Dynamic import, only when a contract names the authority: the gate's import graph reaches modules that import this file (a static
       // import would close an import cycle) and loading it costs time inside the hook budget. The gate's own reader decides.
@@ -255,7 +348,8 @@ export async function runTeamGrantAgentCli(options, deps = {}) {
   const log = deps.log ?? console.log;
   const name = typeof options.agent === 'string' ? options.agent.trim() : '';
   let answer;
-  if (isBridge(name)) answer = { allowed: true, authority: { state: 'not_required', reason: 'provider_bridge' } };
+  if (isDisabledBridgeName(name)) answer = { allowed: false, code: 'launch_authority_refused', reason: disabledBridgeReason(name) };
+  else if (isBridge(name)) answer = { allowed: true, authority: { state: 'not_required', reason: 'provider_bridge' } };
   else {
     try {
       const root = await rootFor(options, deps);

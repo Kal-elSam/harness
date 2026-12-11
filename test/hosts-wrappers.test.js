@@ -141,15 +141,31 @@ test('generated wrapper shell preserves stdin, exact route arguments and omitted
   const task = 'Keep $HOME, `code`, <tag>, and trailing spaces.  \n';
   await writeFile(taskFile, task);
   await writeFile(join(bin, 'kairo'), `#!/bin/sh\nprintf '%s\\n' "$@" > "$ARGFILE"\ncat\n`, { mode: 0o755 });
-  const shell = claude.renderWrapperAgent('codex').content.match(/```sh\n([\s\S]*?)```/)[1];
+  const [launchBlock, pollBlock] = [...claude.renderWrapperAgent('codex').content.matchAll(/```sh\n([\s\S]*?)```/g)].map(match => match[1]);
+  const digest = 'b'.repeat(64);
   for (const effort of ['', 'high']) {
-    const result = spawnSync('sh', ['-c', shell], { encoding: 'utf8', env: {
-      ...process.env, PATH: `${bin}:/usr/bin:/bin`, ARGFILE: argfile, task_file: taskFile,
-      provider: 'codex', model: 'routed-model', effort, role: 'Builder', out: join(root, `out-${effort || 'unset'}`),
+    await rm(argfile, { force: true });
+    const launched = spawnSync('sh', ['-c', launchBlock], { encoding: 'utf8', env: {
+      ...process.env, PATH: `${bin}:/usr/bin:/bin`, ARGFILE: argfile, task_file: taskFile, sha: digest,
+      provider: 'codex', model: 'routed-model', effort, role: 'Builder',
     } });
+    assert.equal(launched.status, 0, launched.stderr);
+    const out = /^kairo-running: out=(.+)$/m.exec(launched.stdout)?.[1];
+    assert.ok(out, launched.stdout);
+    // The poll block alone returns the answer and never runs team exec again: its PATH has no `kairo` at all.
+    const result = spawnSync('sh', ['-c', pollBlock], { encoding: 'utf8', env: { PATH: '/usr/bin:/bin', out } });
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stdout, task);
     assert.deepEqual((await readFile(argfile, 'utf8')).trim().split('\n'),
-      ['team', 'exec', '--provider', 'codex', '--model', 'routed-model', '--no-record', ...(effort ? ['--effort', effort] : []), '--role', 'Builder']);
+      ['team', 'exec', '--provider', 'codex', '--model', 'routed-model', '--no-record', ...(effort ? ['--effort', effort] : []), '--role', 'Builder', '--task-sha256', digest]);
   }
+});
+
+test('a prompt with no hand-over is refused with the activation command and runs nothing; exactly one hand-over value is an error', () => {
+  const content = claude.renderWrapperAgent('codex').content;
+  assert.match(content, /If exactly one of them is present, stop with an error\./);
+  assert.match(content, /If neither is present, run nothing and reply with exactly this one line: `Refused: the governed bridge needs the admission contract; run kairo team admission activate --hook-protocol kairo\.launch-directive\/v1`/);
+  const [launchBlock] = [...content.matchAll(/```sh\n([\s\S]*?)```/g)].map(match => match[1]);
+  assert.match(launchBlock, /: "\$\{task_file:\?Missing hand-over path\}" "\$\{sha:\?Missing hand-over digest\}"/);
+  assert.doesNotMatch(content, /\$\{sha:\+|mktemp\)`|here-document/);
 });

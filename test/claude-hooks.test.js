@@ -7,7 +7,10 @@ import { mkdtemp, writeFile, readFile, mkdir, realpath, rm, chmod } from 'node:f
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { loadProjectRoleCatalog } from '../src/global/intelligence/role-catalog.js';
+import { disabledBridgeReason } from '../src/global/hosts/transport-agents.js';
 import { evaluateAgentLaunch, runTeamCheckAgentCli, buildDispatchContext, filterCodegraphContext, lastPlanPath } from '../src/global/team/claude-hooks.js';
+import { admissionContractPath } from '../src/global/team/admission-contract.js';
+import { writeTeamSelection } from '../src/global/team/team-selection.js';
 import { assistantMessage, writeTranscript } from './helpers/claude-transcript.js';
 
 const BIN = resolve('bin/kairo.js');
@@ -67,8 +70,11 @@ test('unregistered synthetic roles are denied with an actionable launch reason',
 test('registered role agents, provider wrappers and plugin agents retain their verdicts', async t => {
   const { repo } = await fixture(t, { roles: [{ id: 'Deliverer', agents: [{ name: 'kairo-native-delivery', adapterId: 'claude' }] }] });
   const catalog = loadProjectRoleCatalog({ projectRoot: repo });
-  for (const name of ['kairo-native-delivery', 'kairo-codex', 'kairo-opencode', 'kairo-opencode-go', 'kairo-opencode-zen', 'kairo-cursor', 'kairo-gemini', 'plugin:kairo-deliverer']) {
+  for (const name of ['kairo-native-delivery', 'kairo-codex', 'plugin:kairo-deliverer']) {
     assert.deepEqual(evaluateAgentLaunch(name, catalog), { allowed: true }, name);
+  }
+  for (const name of ['kairo-opencode', 'kairo-opencode-go', 'kairo-opencode-zen', 'kairo-cursor', 'kairo-gemini']) { // L2 S14: non-codex bridges disabled at check-agent
+    assert.deepEqual(evaluateAgentLaunch(name, catalog), { allowed: false, reason: disabledBridgeReason(name) }, name);
   }
   assert.match(evaluateAgentLaunch('kairo-deliverer', catalog).reason, /kairo-native-delivery/);
 });
@@ -87,7 +93,7 @@ test('check-agent handler rejects synthetic Deliverer in JSON and text and reads
   assert.equal(output.pop(), JSON.stringify(verdict));
   await runTeamCheckAgentCli({ ...options, json: false }, deps);
   assert.equal(output.pop(), verdict.reason);
-  for (const name of ['my-builder', 'kairo-codex', 'plugin:builder']) {
+  for (const name of ['my-builder', 'plugin:builder']) {
     assert.deepEqual(await runTeamCheckAgentCli({ ...options, agent: name }, deps), { allowed: true });
     assert.equal(output.pop(), '{"allowed":true}');
   }
@@ -95,6 +101,29 @@ test('check-agent handler rejects synthetic Deliverer in JSON and text and reads
   await writeFile(join(repo, '.claude', 'agents', 'delivery.md'), '---\nname: kairo-deliverer\n---\n');
   assert.deepEqual(await runTeamCheckAgentCli(options, deps), { allowed: true });
   assert.equal(output.pop(), '{"allowed":true}');
+});
+
+test('check-agent denies a kairo-codex and a kairo-claude launch before dispatch while the admission contract is not active, accredited ungoverned or not, and allows both once it is (L47, R3-002)', async t => {
+  const { base, home, repo } = await fixture(t, rolesFile);
+  const userHome = join(base, 'isolated-user');
+  await mkdir(userHome);
+  const options = { cwd: repo, json: true, ...includedParent(userHome).options };
+  const deps = { userHome, homeDir: home, log: () => {} };
+  const agents = ['kairo-codex', 'kairo-claude'];
+  const check = async () => Promise.all(agents.map(agent => runTeamCheckAgentCli({ ...options, agent }, deps)));
+  for (const answers of [await check(), (await writeTeamSelection({ homeDir: home, scope: 'project', team: 'default', projectRoot: repo }), await check())]) {
+    for (const denied of answers) {
+      assert.equal(denied.allowed, false);
+      assert.equal(denied.code, 'handover_unavailable');
+      assert.match(denied.reason, /kairo team admission activate --hook-protocol kairo\.launch-directive\/v1/);
+    }
+  }
+  assert.deepEqual(await runTeamCheckAgentCli({ ...options, agent: 'my-builder' }, deps), { allowed: true });
+  const file = admissionContractPath(home, repo);
+  await mkdir(join(file, '..'), { recursive: true });
+  await writeFile(file, JSON.stringify({ schema: 'kairo.admission-contract/v1', contract: 1, enabled: true,
+    activation: { protocolVersions: ['kairo.launch-directive/v1'], consumers: ['hook', 'team-exec', 'service-route'] } }));
+  assert.deepEqual(await check(), [{ allowed: true }, { allowed: true }]);
 });
 
 test('agent enforcement denies generic and unknown agents with a reason listing Kairo agents', async t => {

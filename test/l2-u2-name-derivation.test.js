@@ -120,7 +120,7 @@ test('a transport wrapper name is never a role name: not derived, not resolved, 
     assert.equal(resolveAgentRole(catalog, name), null, `${name} is not a role`);
     assert.equal(agentNameToRole(catalog).byAgent.has(name), false, `${name} not in byAgent`);
     assert.equal(roleAgentName(provider), null, `a role named ${provider} gets no agent name`);
-    assert.equal(evaluateAgentLaunch(name, catalog).allowed, true, `${name} still launches as a transport`);
+    assert.equal(evaluateAgentLaunch(name, catalog).allowed, ['kairo-codex', 'kairo-claude'].includes(name), `${name} launches as a transport only when it is an authorized bridge`); // L2 S14: non-codex bridges disabled at check-agent
     assert.ok(!KIT_AGENTS.some(agent => agent.name === name), `${name} is no kit role agent`);
   }
   assert.equal(isTransportAgentName('kairo-explorer'), false);
@@ -219,9 +219,10 @@ test('previous behavior: kit plan names every role agent kairo-<role> and keeps 
 
 test('previous behavior: evaluateAgentLaunch keeps allowing team-* aliases and kairo-* wrappers, and blocking generic and unregistered agents', () => {
   const catalog = loadProjectRoleCatalog({ projectRoot: null });
-  for (const name of ['team-builder', 'team-explorer', 'team-test-runner', 'kairo-codex', 'kairo-claude', 'kairo-opencode-go', 'claude-code-guide', 'plugin:agent']) {
+  for (const name of ['team-builder', 'team-explorer', 'team-test-runner', 'kairo-codex', 'kairo-claude', 'claude-code-guide', 'plugin:agent']) {
     assert.equal(evaluateAgentLaunch(name, catalog).allowed, true, name);
   }
+  assert.equal(evaluateAgentLaunch('kairo-opencode-go', catalog).allowed, false); // L2 S14: non-codex bridges disabled at check-agent
   for (const name of ['general-purpose', '', 'Explore']) assert.equal(evaluateAgentLaunch(name, catalog).allowed, false, name || '<empty>');
   const unregistered = evaluateAgentLaunch('kairo-explorer', catalog, new Set(['team-explorer']));
   assert.equal(unregistered.allowed, false);

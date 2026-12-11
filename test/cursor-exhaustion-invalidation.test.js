@@ -63,15 +63,20 @@ test('missing, unreadable or unwritable cache never breaks outcome recording', a
   assert.equal((await readOutcomeRecords(w.home, w.cwd)).length, 3);
 });
 
-test('kairo team record-outcome exhausted for cursor removes the pool entry', async () => {
+// Owner Preview scope (L2 S1): only Claude Code and Codex are supported, so the cursor bridge is outside it and the role catalog no longer lists `kairo-cursor`. The pool
+// invalidation above is cursor-specific and stays covered through the ledger append; the CLI refuses the cursor agent, records nothing and leaves the cache untouched.
+test('kairo team record-outcome for the cursor agent is refused outside the Preview scope: the agent is unknown, the cache and the ledger stay untouched', async () => {
   const w = await world();
   await mkdir(join(w.cwd, '.kairo'));
   await writeFile(join(w.cwd, '.kairo', 'roles.json'), JSON.stringify({ roles: [
     { id: 'Builder', agents: [{ name: 'kairo-cursor', adapterId: 'cursor' }] },
   ] }));
+  const before = await readFile(w.cachePath, 'utf8');
   const result = spawnSync(process.execPath, [resolve('bin/kairo.js'), 'team', 'record-outcome',
     '--agent', 'kairo-cursor', '--adapter', 'cursor', '--model', 'gpt-5', '--status', 'exhausted', '--cwd', w.cwd],
   { env: { ...process.env, HARNESS_HOME: w.home }, encoding: 'utf8' });
-  assert.equal(result.status, 0, result.stderr + result.stdout);
-  assert.deepEqual(await pools(w.cachePath), ['cursor_models']);
+  assert.equal(result.status, 1, result.stderr + result.stdout);
+  assert.match(result.stdout + result.stderr, /Unknown agent "kairo-cursor" in the project role catalog\./);
+  assert.equal(await readFile(w.cachePath, 'utf8'), before);
+  assert.deepEqual(await readOutcomeRecords(w.home, w.cwd), []);
 });

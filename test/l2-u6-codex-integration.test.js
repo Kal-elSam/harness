@@ -348,12 +348,16 @@ async function threeWrappers(w, bound) {
   const kit = (await planClaudeKit({ homeDir: w.homeDir, env: w.deps.env })).files.find(file => file.name === 'kairo-codex').content;
   return { 'roles sync': synced, kit, 'managed update': renderBoundWrapper('codex', bound).content };
 }
-// Runs the generated shell block (the one `nohup sh -c '...'` runs) with a stub node that prints its argv; returns the lines it printed.
+// Runs the generated launch block (the one `nohup sh -c '...'` runs, with the mandatory hand-over digest) and then the separate poll block on the path the launch printed,
+// with a stub node that prints its argv; returns the lines it printed.
 async function runWrapper(content, dir) {
-  const block = /```sh\n([\s\S]*?)\n```/.exec(content)[1];
+  const [block, pollBlock] = [...content.matchAll(/```sh\n([\s\S]*?)\n```/g)].map(match => match[1]);
   const taskFile = join(dir, 'task.txt');
   await writeFile(taskFile, 'task\n');
-  const { stdout } = await execFileAsync('sh', ['-c', block], { env: { ...process.env, provider: 'codex', model: 'stub-model', task_file: taskFile, TMPDIR: dir }, timeout: 20000 });
+  const launched = await execFileAsync('sh', ['-c', block], { env: { ...process.env, provider: 'codex', model: 'stub-model', task_file: taskFile, sha: 'a'.repeat(64), TMPDIR: dir }, timeout: 20000 });
+  const out = /^kairo-running: out=(.+)$/m.exec(launched.stdout)?.[1];
+  assert.ok(out, `the launch block prints where the attempt writes its answer: ${launched.stdout}`);
+  const { stdout } = await execFileAsync('sh', ['-c', pollBlock], { env: { ...process.env, out }, timeout: 20000 });
   return stdout.split('\n');
 }
 
@@ -381,7 +385,7 @@ test('U6 A6e: a bound path that itself contains the text `kairo team` is bound e
   assert.equal(wrappers.kit, wrappers['roles sync'], 'kit and roles sync write the same wrapper');
   assert.equal(wrappers['managed update'], wrappers['roles sync'], 'and so does the managed update');
   const quoted = value => `"${value.replace(/[\\"$`]/g, '\\$&')}"`;
-  assert.equal(wrappers.kit.split(`${quoted(bound.nodePath)} ${quoted(bound.cliPath)} team `).length - 1, 2, 'each of the two `kairo team` commands of the wrapper is bound once');
+  assert.equal(wrappers.kit.split(`${quoted(bound.nodePath)} ${quoted(bound.cliPath)} team `).length - 1, 3, 'each of the three `kairo team` commands of the wrapper (exec, route and the activation command of its refusal) is bound once');
   for (const [path, content] of Object.entries(wrappers)) {
     assert.deepEqual((await runWrapper(content, await fresh())).slice(0, 5), [bound.cliPath, 'team', 'exec', '--provider', 'codex'], path);
   }

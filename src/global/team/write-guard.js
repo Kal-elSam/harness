@@ -4,7 +4,7 @@ import { posix } from 'node:path';
 import { ROLE_REGISTRY } from '../intelligence/role-registry.js';
 import { resolveScratchRoot } from './scratch-root.js';
 import { shellTokens } from './shell-words.js';
-import { DELIVERY_AUTHORIZATION_FILE, UNAUTHORIZABLE_OPERATIONS, classifyDelivery, namesNoDelivery } from './delivery-commands.js';
+import { DELIVERY_AUTHORIZATION_FILE, UNAUTHORIZABLE_OPERATIONS, classifyControlPlane, classifyDelivery, commandFileTargets, namesNoDelivery } from './delivery-commands.js';
 
 const osTempDirectories = [os.tmpdir()];
 try {
@@ -307,8 +307,8 @@ const storeNamed = path => {
 };
 /**
  * True when a tool call names the delivery authorization store for writing (a write tool target, a redirect, or any Bash text that mentions the
- * file or runs `team delivery authorize`). Applies to every role: an authorization is never created or extended by an agent. A text match is a
- * recognizer, not a sandbox: code that builds the path at run time is a residual forgery path (docs/cli-reference.md).
+ * file or runs `team delivery authorize`). Applies to every role. A text match is a preventive recognizer, not a sandbox nor a security
+ * boundary: the forms it recognizes are denied, and code that builds the path at run time is a residual forgery path (docs/cli-reference.md).
  */
 export function touchesDeliveryStore(input) {
   if (!input || typeof input !== 'object') return false;
@@ -408,6 +408,13 @@ export async function guardDecision(input, { homeDir, cwd, executionId, loadGate
     try { role = agent ? (await loadRole())(agent) : undefined; } catch { role = undefined; }
     call = { ...input, role: role ?? UNESTABLISHED_ROLE };
   }
+  // L2 U2: the control-plane class by caller surface (callerSurface). A call that touches the delivery authorization store is denied for every caller by the delivery class below,
+  // with its own reason (unchanged), so the class need not answer it.
+  const surface = callerSurface(call, executionId);
+  if (surface !== 'other' && !touchesDeliveryStore(call)) {
+    const refused = controlPlaneDecision(call, surface, { homeDir, cwd });
+    if (refused) return refused;
+  }
   const delivery = call && typeof call === 'object' && /^(?:bash|shell|exec_command|execute|terminal)$/i.test(call.tool ?? '') && typeof call.command === 'string' ? classifyDelivery(call.command) : null;
   if (call && typeof call === 'object' && call.scope === 'delivery') return deliveryOnlyDecision(call, delivery, { homeDir, cwd, loadAuthorization, now });
   // `executionId` is the identity of the caller's own process (cli.js reads it from the guard's environment), never a field of `input`.
@@ -460,4 +467,242 @@ async function deliveryOnlyDecision(call, delivery, deps) {
   if (delivery.opaque.length) return decision(false, `Delivery cannot be established from this command (${delivery.opaque[0]}); it is denied`);
   if (call.role === undefined || ['Master Orchestrator', 'orchestrator'].includes(call.role)) return decision(false, 'The orchestrator does not deliver. Delegate push, PR and release work to the Deliverer role with the Agent tool.');
   return deliveryGate(call, delivery, deps);
+}
+
+// ---- L2 U2: control plane --------------------------------------------------------------------------------------------------------------------------------
+// One authority, no new permission system. Who is asking comes from trusted context only (callerSurface): a delegated Claude Code agent (the hook sets `delegated` from the
+// agent id of the host event and the type from the host's agent list), an OpenCode child session or Codex named subagent (the host gives the role) and the execution identity
+// the guard reads from its own environment are IDENTIFIED DESCENDANTS. Claude Code calls that are not delegated and every Codex call are AMBIGUOUS: the top-level session and
+// the own hook of a `team exec` child look the same there, so no ambiguous surface holds main-session authority.
+//   - Ambiguous surfaces: the launch class is denied for every caller (hand-over, `team exec`, admission changes, grants, runtime and global commands, host agent CLIs, anything
+//     that cannot be read as a command). Operational records (`team verdict`, `decisions add` ...) stay available there; they grant no launch authority.
+//   - Identified descendants: every privileged operation is denied, a descendant never launches a child (Agent, Task, spawn_agent, task), and the file tools (Read, Write, Edit ...)
+//     never touch the control plane (the Kairo home except its scratch and worktree areas, the host plugin and hook registrations) or its secrets (authority.key, the delivery
+//     store): they are decided by exact path. A Bash command is only recognized: the forms it recognizes as writing that plane or reading those secrets are denied (preventive).
+//   - The one governed transport: a bridge agent running `team exec --task-sha256 D` for a hand-over the router hook bound in its own session state. The core never trusts a
+//     digest by itself: it needs the fact the hook sends only after that check (`handoverBound`).
+// Administration, recovery and rollback run from an external terminal (the CLI directly), never through a guarded tool call. The Bash text recognizer is a preventive protection, not
+// a sandbox and not a security boundary, and it makes no promise of universal coverage: code that builds a command or a path at run time, a script file, a construct it does not
+// model and any process of the same user outside the host tool boundary are outside what it reads (a documented limitation, L23 stays open). The deterministic guarantees are the
+// requester authority, the admission contract, the hand-over digest and the file tools by exact path.
+
+const homeRoots = homeDir => {
+  const homes = new Set();
+  if (typeof homeDir === 'string' && homeDir) homes.add(homeDir);
+  try { const own = os.homedir(); if (own) homes.add(own); } catch { /* no user home */ }
+  return [...homes];
+};
+const inside = (root, path) => { const relative = posix.relative(root, path); return relative !== '..' && !relative.startsWith('../') && !posix.isAbsolute(relative); };
+/** The place a path lands after every symbolic link of its existing part is followed; `..` is applied lexically to the resolved part. null when it cannot be resolved. */
+function physicalPath(target) {
+  let resolved = '/', missing = false, links = 0;
+  const pending = target.split('/').filter(part => part && part !== '.').reverse();
+  while (pending.length) {
+    const part = pending.pop();
+    if (part === '..') { resolved = posix.dirname(resolved); continue; }
+    const next = posix.join(resolved, part);
+    if (missing) { resolved = next; continue; }
+    let stat;
+    try { stat = fs.lstatSync(next); } catch (error) {
+      if (error?.code !== 'ENOENT' && error?.code !== 'ENOTDIR') return null;
+      missing = true; resolved = next; continue;
+    }
+    if (stat.isSymbolicLink()) {
+      if (++links > 40) return null;
+      let link;
+      try { link = fs.readlinkSync(next); } catch { return null; }
+      if (posix.isAbsolute(link)) resolved = '/';
+      pending.push(...link.split('/').filter(piece => piece && piece !== '.').reverse());
+      continue;
+    }
+    resolved = next;
+  }
+  return resolved;
+}
+
+const SECRET_NAMES = ['authority.key', DELIVERY_AUTHORIZATION_FILE];
+// Text that names a protected place when a path word cannot be resolved (an expansion or a glob remains in it). `.harness/scratch/` and `.harness/worktrees/` are the
+// operational areas of the Kairo home an agent legitimately writes.
+const PROTECTED_MARKERS = ['.harness/', '/.harness', 'authority.key', 'delivery-auth', '.claude/plugins', '.claude/settings.json', '.codex/hooks.json', 'admission-contract'];
+const OPERATIONAL_MARKERS = ['.harness/scratch/', '.harness/worktrees/'];
+const globRegex = glob => {
+  let source = '';
+  for (let n = 0; n < glob.length; n++) {
+    const c = glob[n];
+    if (c === '*') source += '.*'; else if (c === '?') source += '.'; else if (c === '[') { const end = glob.indexOf(']', n + 1); if (end < 0) source += '\\['; else { source += glob.slice(n, end + 1); n = end; } } else source += c.replace(/[.+^${}()|\\]/g, '\\$&');
+  }
+  return new RegExp(`^${source}$`);
+};
+
+/** The places a governed caller may not write or read, resolved the way the runtime resolves its home (the guard's own `homeDir`, and the user home). */
+function controlPlaneContext({ homeDir, cwd }) {
+  const homes = homeRoots(homeDir);
+  const resolved = path => physicalPath(path);
+  const kairo = homes.map(home => {
+    const root = resolved(`${home}/.harness`);
+    return root === null ? null : { path: root, spare: ['scratch', 'worktrees'].map(name => resolved(`${root}/${name}`)).filter(Boolean) };
+  }).filter(Boolean);
+  const hostConfig = homes.flatMap(home => ['.claude/plugins', '.claude/settings.json', '.codex/hooks.json'].map(rel => resolved(`${home}/${rel}`))).filter(Boolean);
+  const prefixes = [];
+  if (typeof homeDir === 'string' && homeDir) prefixes.push(['${HARNESS_HOME}', homeDir], ['$HARNESS_HOME', homeDir]);
+  let user = null;
+  try { user = os.homedir(); } catch { user = null; }
+  if (user) prefixes.push(['${HOME}', user], ['$HOME', user], ['~', user]);
+  return { kairo, hostConfig, prefixes, cwd: typeof cwd === 'string' && cwd.startsWith('/') ? cwd : null };
+}
+/** Where a file word lands: { path } when it can be resolved, { unresolved: text } when an expansion, a glob or an unknown working directory remains. */
+function placeOf(entry, ctx) {
+  let text = entry.word;
+  for (const [prefix, value] of ctx.prefixes) {
+    if (text === prefix || text.startsWith(`${prefix}/`)) { text = value + text.slice(prefix.length); break; }
+  }
+  // An expansion counts only when the tokenizer saw it outside single quotes (`dynamic`); a word that came from a tool call has none.
+  if ((entry.dynamic && /[$`]/.test(text)) || (entry.glob && /[*?[{]/.test(text))) return { unresolved: text };
+  if (!text.startsWith('/')) {
+    if (!entry.cwd) return { unresolved: text };
+    text = `${entry.cwd}/${text}`;
+  }
+  const path = physicalPath(text);
+  return path === null ? { unresolved: text } : { path };
+}
+const markerIn = (text, markers) => markers.some(marker => text.includes(marker));
+/** True when a governed caller may not write this file word. */
+function writesControlPlane(entry, ctx) {
+  const place = placeOf(entry, ctx);
+  if (place.path) {
+    const path = place.path;
+    if (ctx.hostConfig.some(protectedPath => inside(protectedPath, path) || (entry.tree && inside(path, protectedPath)))) return true;
+    for (const root of ctx.kairo) {
+      if (inside(root.path, path) && !root.spare.some(spare => inside(spare, path))) return true;
+      // A recursive write or removal above the Kairo home can reach the protected tree.
+      if ((entry.tree || ['rm', 'rmdir', 'mv'].includes(entry.command)) && inside(path, root.path)) return true;
+    }
+    return false;
+  }
+  const text = place.unresolved;
+  const unknownHome = !entry.cwd && /^\.harness(?:\/|$)/.test(text);
+  return (markerIn(text, PROTECTED_MARKERS) || unknownHome) && !(markerIn(text, OPERATIONAL_MARKERS) && !text.includes('..'));
+}
+// Whether the glob segments `pattern` (a segment may hold a brace list; `**` spans any number of segments) can match the names `names` of a path below the literal prefix.
+const segmentMatches = (pattern, name) => {
+  const brace = /\{([^{}]*)\}/.exec(pattern);
+  return brace ? brace[1].split(',').some(alt => segmentMatches(pattern.slice(0, brace.index) + alt + pattern.slice(brace.index + brace[0].length), name)) : globRegex(pattern).test(name);
+};
+const reaches = (pattern, names) => !names.length || (pattern.length > 0 && (pattern[0] === '**' ? reaches(pattern.slice(1), names) || reaches(pattern, names.slice(1)) : segmentMatches(pattern[0], names[0]) && reaches(pattern.slice(1), names.slice(1))));
+/**
+ * True when the directory of a word cannot be shown to lie outside the Kairo home: it holds an expansion, is relative with no known working directory, or is inside a Kairo root.
+ * With a glob in the directory the literal prefix before the first glob segment is resolved, and the directory may reach the Kairo home when that prefix is inside a Kairo root or is
+ * an ancestor of one whose remaining segments the glob segments can match (`~/.h*`, `~/{.harness,x}/*`, `/Users/*` + `/.harness`); `src/*` + `/*` under a project cannot.
+ */
+function dirMayBeKairo(text, cwd, ctx) {
+  const slash = text.lastIndexOf('/');
+  const dir = slash < 0 ? '' : text.slice(0, slash) || '/';
+  const parts = dir.split('/'), at = parts.findIndex(part => /[*?[{]/.test(part));
+  const literal = (at < 0 ? dir : parts.slice(0, at).join('/')) || (dir.startsWith('/') ? '/' : '');
+  if (/[$`]/.test(dir) || (!literal.startsWith('/') && !cwd)) return true;
+  const path = physicalPath(literal.startsWith('/') ? literal : literal ? `${cwd}/${literal}` : cwd);
+  return path === null || ctx.kairo.some(root => (inside(root.path, path) && !root.spare.some(spare => inside(spare, path)))
+    || (at >= 0 && path !== root.path && inside(path, root.path) && reaches(parts.slice(at), posix.relative(path, root.path).split('/'))));
+}
+/** True when a governed caller may not read this file word: a secret of the control plane, or a directory walk that would reach one. */
+function readsSecret(entry, ctx) {
+  const place = placeOf(entry, ctx);
+  if (place.path) {
+    const path = place.path;
+    // A secret name is a secret only inside the Kairo home: a project file that shares the name (a signing key, a certificate-authority key) is not.
+    if (SECRET_NAMES.includes(posix.basename(path)) && ctx.kairo.some(root => inside(root.path, path))) return true;
+    return entry.tree === true && ctx.kairo.some(root => inside(path, root.path));
+  }
+  const text = place.unresolved;
+  if ((SECRET_NAMES.some(name => text.includes(name)) || text.includes('delivery-auth')) && dirMayBeKairo(text, entry.cwd, ctx)) return true;
+  // An expansion or command substitution that remains from the Kairo home onward can build a secret name (`~/.harness/auth$(echo ority).key`): fail closed.
+  const marks = [text.indexOf('.harness'), ...ctx.kairo.map(root => text.indexOf(root.path))].filter(index => index >= 0);
+  if (entry.dynamic && marks.length > 0 && /[$`]/.test(text.slice(Math.min(...marks)))) return true;
+  // A recursive read of a relative `.harness` while the working directory is unknown walks the Kairo home.
+  if (entry.tree === true && !entry.cwd && /^\.harness(?:\/|$)/.test(text)) return true;
+  // A basename the shell builds at run time (an expansion, a command substitution or a brace list) or a glob can assemble a secret name, so it is denied unless its directory is shown
+  // to lie outside the Kairo home (`$K/auth$(echo ority).key`, `cd ~/.harness && cat auth$(echo ority).key`, `~/.harness/*.key`). Quoted text is never dynamic and a word from a
+  // tool call has no expansion, so `awk '/error/ {print $2}' app.log` and a route file named `users.$id.tsx` are not touched here.
+  const name = text.slice(text.lastIndexOf('/') + 1);
+  const globbed = entry.glob === true && /[*?[{]/.test(name);
+  if (!(entry.dynamicBase === true || globbed) || !dirMayBeKairo(text, entry.cwd, ctx)) return false;
+  if (entry.dynamicBase === true || name.includes('{')) return true;
+  const pattern = globRegex(name);
+  return SECRET_NAMES.some(secret => pattern.test(secret));
+}
+
+// Bridge agents that may run `team exec --task-sha256 D`. kairo-codex is the governed bridge; kairo-claude only for the contained P12 transport (`handoverContained`, which the hook
+// sends only for a hand-over of a contained route). The other bridges are disabled here, at the execution authority; their adapters stay.
+const BRIDGE_AGENT = /^kairo-codex$/;
+const CONTAINED_BRIDGE_AGENT = /^kairo-claude$/;
+const CHILD_LAUNCH_TOOLS = Object.freeze({ 'claude-code': /^(?:Agent|Task)$/ });
+const ORCHESTRATOR_ROLES = ['Master Orchestrator', 'orchestrator'];
+// Privileged-class operations that only record a fact or change team state and never launch: allowed on an ambiguous surface, denied for a descendant.
+const OPERATIONAL_OPERATIONS = new Set(['team verdict', 'team record-launch', 'team record-outcome', 'team record-trace', 'team approve', 'team reject', 'team apply', 'team assign', 'team rebuild',
+  'team use', 'team default', 'team roles init', 'decisions add', 'intelligence aptitude-run']);
+const denyWith = (code, why) => ({ allow: false, code, reason: `${why} (${code}).` });
+
+/**
+ * Who the caller is, from trusted context only: 'descendant' (identified), 'ambiguous' (Claude Code not delegated, Codex) or 'other' (OpenCode primary session, a human terminal with
+ * no host: unchanged). Never read from a prompt, a role spelling or a file the caller can write.
+ */
+export function callerSurface(call, executionId) {
+  if (!call || typeof call !== 'object' || Array.isArray(call)) return 'other';
+  if (call.delegated === true || (typeof executionId === 'string' && executionId !== '')) return 'descendant';
+  if ((call.host === 'codex' || call.host === 'opencode') && typeof call.role === 'string' && call.role.trim() && !ORCHESTRATOR_ROLES.includes(call.role)) return 'descendant';
+  return call.host === 'claude-code' || call.host === 'codex' ? 'ambiguous' : 'other';
+}
+
+/** The transport exception: a bridge agent's `team exec --task-sha256 D` for one hand-over the hook bound (single use, its own agent type, its session). */
+function bridgeMayExec(operation, call) {
+  if (operation.operation !== 'team exec' || call.host !== 'claude-code' || call.delegated !== true || call.handoverBound !== true) return false;
+  const agent = typeof call.callerAgent === 'string' ? call.callerAgent.trim() : '';
+  const digests = operation.digests ?? [];
+  if (digests.length !== 1 || digests[0] === null) return false;
+  return BRIDGE_AGENT.test(agent) || (CONTAINED_BRIDGE_AGENT.test(agent) && call.handoverContained === true);
+}
+
+const WRITE_TOOL = /^(?:write|edit|multiedit|write_file|edit_file|apply_patch|notebookedit)$/i;
+const READ_TOOL = /^(?:read|read_file|view_image|grep|search)$/i;
+
+/** The decision of the control-plane class for a caller of the given surface. null means "no objection" (the ordinary decision follows); an object is final. */
+function controlPlaneDecision(call, surface, { homeDir, cwd }) {
+  const descendant = surface === 'descendant';
+  const tool = typeof call.tool === 'string' ? call.tool.replace(/^(?:functions\.|tools\.)/, '') : '';
+  const mcp = /^mcp__(.+?)__(.+)$/.exec(tool);
+  if (descendant && mcp && /^kairo_(?:execute_plan|cancel_execution)$/.test(mcp[2])) {
+    return denyWith('privileged_operation_denied', `Privileged operation denied: ${mcp[2]} launches or cancels a run, which a delegated agent never does itself`);
+  }
+  if (/^(?:bash|shell|exec_command|execute|terminal)$/i.test(tool) && typeof call.command === 'string') {
+    const classified = classifyControlPlane(call.command);
+    if (classified.opaque.length) return denyWith('privileged_operation_denied', `Privileged operation cannot be established from this command (${classified.opaque[0]}); it is denied on an agent surface`);
+    for (const operation of classified.operations) {
+      if (descendant ? bridgeMayExec(operation, call) : OPERATIONAL_OPERATIONS.has(operation.operation)) continue;
+      const named = operation.operation === 'host-cli' ? `launching the host agent CLI ${operation.cli}` : `kairo ${operation.operation}`;
+      return denyWith('privileged_operation_denied', `Privileged operation denied: ${named} is not run from an agent tool call; the Agent tool hand-over and the external terminal are the only paths`);
+    }
+    if (!descendant) return null;
+    const ctx = controlPlaneContext({ homeDir, cwd });
+    const targets = commandFileTargets(call.command, ctx.cwd);
+    const written = targets.writes.find(entry => writesControlPlane(entry, ctx));
+    if (written) return denyWith('control_plane_write_denied', `Control-plane write denied: ${written.command} writes ${written.word}, which is under the Kairo control plane; project and workspace writes are not affected`);
+    const read = targets.reads.find(entry => readsSecret(entry, ctx));
+    if (read) return denyWith('control_plane_read_denied', `Control-plane read denied: ${read.command} reads ${read.word}, a secret of the Kairo control plane`);
+    return null;
+  }
+  if (!descendant) return null;
+  const ctx = controlPlaneContext({ homeDir, cwd });
+  if (WRITE_TOOL.test(tool) && Array.isArray(call.paths)) {
+    const written = call.paths.find(path => writesControlPlane({ word: path, glob: false, command: tool, cwd: ctx.cwd }, ctx));
+    if (written) return denyWith('control_plane_write_denied', `Control-plane write denied: ${tool} targets ${written}, which is under the Kairo control plane; project and workspace writes are not affected`);
+    return null;
+  }
+  if (READ_TOOL.test(tool) && Array.isArray(call.paths)) {
+    const tree = /^(?:grep|search)$/i.test(tool);
+    const read = call.paths.find(path => readsSecret({ word: path, glob: false, command: tool, cwd: ctx.cwd, tree }, ctx));
+    if (read) return denyWith('control_plane_read_denied', `Control-plane read denied: ${tool} reads ${read}, a secret of the Kairo control plane`);
+    return null;
+  }
+  if (CHILD_LAUNCH_TOOLS[call.host]?.test(tool) || nativeLaunchOf(call)) return denyWith('delegation_denied', 'Launch denied: a delegated agent never launches a child; delegation is centralized in the orchestrator');
+  return null;
 }

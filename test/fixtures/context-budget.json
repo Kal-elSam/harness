@@ -49,14 +49,21 @@
     "agent-file:kairo-codex": {
       "baselineBytes": 3104,
       "baselineChars": 3104,
-      "budgetBytes": 3133,
+      "budgetBytes": 3658,
       "increases": [
         {
           "date": "2026-11-11",
           "fromBytes": 3104,
           "toBytes": 3133,
           "reason": "The wrapper forwards the role resolved by the core (a kairo-role line from the hook, passed to --role): the wrapper's team exec decides a linked redirect again and, without a role, row P17 denied it. One changed sentence on the role instruction, the same for every wrapper."
-        }
+        },
+        {
+          "date": "2026-12-11",
+          "fromBytes": 3133,
+          "toBytes": 3439,
+          "reason": "L2 C6: the wrapper launches once with the mandatory --task-sha256 digest and polls in a separate block that never re-runs team exec; the status file alone marks completion. Prose already tightened; the two shell blocks and their rules add bytes, the same for every wrapper."
+        },
+        { "date": "2026-12-11", "fromBytes": 3439, "toBytes": 3658, "reason": "L2 C6 correction: a prompt with no hand-over value is refused with one line that names the activation command and runs nothing; exactly one value is still an error. One sentence." }
       ],
       "measuredAt": "2026-11-10",
       "measuredAtCommit": "202f5a1ca5101efd707dff809e30fc09978e2830",
@@ -73,14 +80,21 @@
     "agent-file:kairo-opencode": {
       "baselineBytes": 3119,
       "baselineChars": 3119,
-      "budgetBytes": 3148,
+      "budgetBytes": 3673,
       "increases": [
         {
           "date": "2026-11-11",
           "fromBytes": 3119,
           "toBytes": 3148,
           "reason": "The wrapper forwards the role resolved by the core (a kairo-role line from the hook, passed to --role): the wrapper's team exec decides a linked redirect again and, without a role, row P17 denied it. One changed sentence on the role instruction, the same for every wrapper."
-        }
+        },
+        {
+          "date": "2026-12-11",
+          "fromBytes": 3148,
+          "toBytes": 3454,
+          "reason": "L2 C6: the wrapper launches once with the mandatory --task-sha256 digest and polls in a separate block that never re-runs team exec; the status file alone marks completion. Prose already tightened; the two shell blocks and their rules add bytes, the same for every wrapper."
+        },
+        { "date": "2026-12-11", "fromBytes": 3454, "toBytes": 3673, "reason": "L2 C6 correction: a prompt with no hand-over value is refused with one line that names the activation command and runs nothing; exactly one value is still an error. One sentence." }
       ],
       "measuredAt": "2026-11-10",
       "measuredAtCommit": "202f5a1ca5101efd707dff809e30fc09978e2830",
@@ -97,14 +111,21 @@
     "agent-file:kairo-opencode-go": {
       "baselineBytes": 3134,
       "baselineChars": 3134,
-      "budgetBytes": 3163,
+      "budgetBytes": 3688,
       "increases": [
         {
           "date": "2026-11-11",
           "fromBytes": 3134,
           "toBytes": 3163,
           "reason": "The wrapper forwards the role resolved by the core (a kairo-role line from the hook, passed to --role): the wrapper's team exec decides a linked redirect again and, without a role, row P17 denied it. One changed sentence on the role instruction, the same for every wrapper."
-        }
+        },
+        {
+          "date": "2026-12-11",
+          "fromBytes": 3163,
+          "toBytes": 3469,
+          "reason": "L2 C6: the wrapper launches once with the mandatory --task-sha256 digest and polls in a separate block that never re-runs team exec; the status file alone marks completion. Prose already tightened; the two shell blocks and their rules add bytes, the same for every wrapper."
+        },
+        { "date": "2026-12-11", "fromBytes": 3469, "toBytes": 3688, "reason": "L2 C6 correction: a prompt with no hand-over value is refused with one line that names the activation command and runs nothing; exactly one value is still an error. One sentence." }
       ],
       "measuredAt": "2026-11-10",
       "measuredAtCommit": "202f5a1ca5101efd707dff809e30fc09978e2830",
@@ -121,14 +142,21 @@
     "agent-file:kairo-opencode-zen": {
       "baselineBytes": 3139,
       "baselineChars": 3139,
-      "budgetBytes": 3168,
+      "budgetBytes": 3693,
       "increases": [
         {
           "date": "2026-11-11",
           "fromBytes": 3139,
           "toBytes": 3168,
           "reason": "The wrapper forwards the role resolved by the core (a kairo-role line from the hook, passed to --role): the wrapper's team exec decides a linked redirect again and, without a role, row P17 denied it. One changed sentence on the role instruction, the same for every wrapper."
-        }
+        },
+        {
+          "date": "2026-12-11",
+          "fromBytes": 3168,
+          "toBytes": 3474,
+          "reason": "L2 C6: the wrapper launches once with the mandatory --task-sha256 digest and polls in a separate block that never re-runs team exec; the status file alone marks completion. Prose already tightened; the two shell blocks and their rules add bytes, the same for every wrapper."
+        },
+        { "date": "2026-12-11", "fromBytes": 3474, "toBytes": 3693, "reason": "L2 C6 correction: a prompt with no hand-over value is refused with one line that names the activation command and runs nothing; exactly one value is still an error. One sentence." }
       ],
       "measuredAt": "2026-11-10",
       "measuredAtCommit": "202f5a1ca5101efd707dff809e30fc09978e2830",
@@ -145,14 +173,21 @@
     "agent-file:kairo-cursor": {
       "baselineBytes": 3109,
       "baselineChars": 3109,
-      "budgetBytes": 3138,
+      "budgetBytes": 3663,
       "increases": [
         {
           "date": "2026-11-11",
           "fromBytes": 3109,
           "toBytes": 3138,
           "reason": "The wrapper forwards the role resolved by the core (a kairo-role line from the hook, passed to --role): the wrapper's team exec decides a linked redirect again and, without a role, row P17 denied it. One changed sentence on the role instruction, the same for every wrapper."
-        }
+        },
+        {
+          "date": "2026-12-11",
+          "fromBytes": 3138,
+          "toBytes": 3444,
+          "reason": "L2 C6: the wrapper launches once with the mandatory --task-sha256 digest and polls in a separate block that never re-runs team exec; the status file alone marks completion. Prose already tightened; the two shell blocks and their rules add bytes, the same for every wrapper."
+        },
+        { "date": "2026-12-11", "fromBytes": 3444, "toBytes": 3663, "reason": "L2 C6 correction: a prompt with no hand-over value is refused with one line that names the activation command and runs nothing; exactly one value is still an error. One sentence." }
       ],
       "measuredAt": "2026-11-10",
       "measuredAtCommit": "202f5a1ca5101efd707dff809e30fc09978e2830",
@@ -169,14 +204,21 @@
     "agent-file:kairo-gemini": {
       "baselineBytes": 3109,
       "baselineChars": 3109,
-      "budgetBytes": 3138,
+      "budgetBytes": 3663,
       "increases": [
         {
           "date": "2026-11-11",
           "fromBytes": 3109,
           "toBytes": 3138,
           "reason": "The wrapper forwards the role resolved by the core (a kairo-role line from the hook, passed to --role): the wrapper's team exec decides a linked redirect again and, without a role, row P17 denied it. One changed sentence on the role instruction, the same for every wrapper."
-        }
+        },
+        {
+          "date": "2026-12-11",
+          "fromBytes": 3138,
+          "toBytes": 3444,
+          "reason": "L2 C6: the wrapper launches once with the mandatory --task-sha256 digest and polls in a separate block that never re-runs team exec; the status file alone marks completion. Prose already tightened; the two shell blocks and their rules add bytes, the same for every wrapper."
+        },
+        { "date": "2026-12-11", "fromBytes": 3444, "toBytes": 3663, "reason": "L2 C6 correction: a prompt with no hand-over value is refused with one line that names the activation command and runs nothing; exactly one value is still an error. One sentence." }
       ],
       "measuredAt": "2026-11-10",
       "measuredAtCommit": "202f5a1ca5101efd707dff809e30fc09978e2830",
@@ -193,7 +235,16 @@
     "agent-file:kairo-claude": {
       "baselineBytes": 3138,
       "baselineChars": 3138,
-      "budgetBytes": 3138,
+      "budgetBytes": 3663,
+      "increases": [
+        {
+          "date": "2026-12-11",
+          "fromBytes": 3138,
+          "toBytes": 3444,
+          "reason": "L2 C6: the wrapper launches once with the mandatory --task-sha256 digest and polls in a separate block that never re-runs team exec; the status file alone marks completion. Prose already tightened; the two shell blocks and their rules add bytes, the same for every wrapper."
+        },
+        { "date": "2026-12-11", "fromBytes": 3444, "toBytes": 3663, "reason": "L2 C6 correction: a prompt with no hand-over value is refused with one line that names the activation command and runs nothing; exactly one value is still an error. One sentence." }
+      ],
       "measuredAt": "2026-12-09",
       "measuredAtCommit": "6ed6272859f7f851d5e729a9a1c1af20a4ac1056",
       "input": "full agent definition file rendered by renderWrapperAgent; L2 U4: the contained Claude transport is installed with the other wrappers, so it is measured too"

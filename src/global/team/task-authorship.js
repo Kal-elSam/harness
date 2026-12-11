@@ -4,7 +4,7 @@
 // writes nothing and never reads providerEvidence. A missing row never proves
 // that an execution did not happen.
 import { readFile } from 'node:fs/promises';
-import { launchLedgerPath, isOperationalLedgerRow, authorFacts } from './launch-ledger.js';
+import { launchLedgerPath, isOperationalLedgerRow, authorFacts, withAttribution } from './launch-ledger.js';
 import { routingTracePath, isOperationalTraceRow } from './routing-trace.js';
 import { readCanonicalTaskRecord } from '../architect/architect-store.js';
 import { assertTaskId } from '../architect/architect-types.js';
@@ -98,7 +98,15 @@ export async function readTaskAuthorship(homeDir, projectRoot, taskId, deps = {}
 
   const observed = new Set(trace.rows.filter(row => row.source === 'observation' && str(row.executionId)).map(row => row.executionId));
   const launches = [
-    ...ledger.rows.filter(row => row.source === 'launch').map(row => ({ row, source: 'ledger', provider: str(row.adapterId), operational: isOperationalLedgerRow(row), facts: authorFacts(row, ledger.rows) })),
+    // L2 U1: a launch whose agent definition dispatches another provider than the requested one has two plausible authors and neither is proved: both enter the writers
+    // (independence reads every author, so neither can later be the independent reviewer), the configured one with the identity its definition states, never as served.
+    ...ledger.rows.filter(row => row.source === 'launch').flatMap(plain => {
+      const row = withAttribution(plain, ledger.rows);
+      const facts = authorFacts(row, ledger.rows), operational = isOperationalLedgerRow(row);
+      const extra = facts.configuredProvider && facts.configuredProvider !== str(row.adapterId)
+        ? [{ row, source: 'ledger', provider: facts.configuredProvider, operational, facts: { ...facts, provider: facts.configuredProvider, requestedModelId: null, effort: facts.configuredEffort ?? null, reportedModelId: null, servedModelId: null, servedIdentity: 'unconfirmed' }, configured: true }] : [];
+      return [{ row, source: 'ledger', provider: str(row.adapterId), operational, facts }, ...extra];
+    }),
     ...trace.rows.filter(row => TRACE_LAUNCH_SOURCES.has(row.source) && row.routingDecision?.kind !== 'denied')
       .map(row => ({ row, source: 'trace', provider: str(row.effectiveLaunch?.provider), operational: isOperationalTraceRow(row),
         // A trace row names the requested model of the launch only: it never carries a reported or served one.
@@ -124,7 +132,7 @@ export async function readTaskAuthorship(homeDir, projectRoot, taskId, deps = {}
   };
   const pairs = new Map(), unknown = new Map(), seen = new Set(), related = new Map(), unattributed = new Map();
   let anomaliesInInterval = 0, unlinkedInInterval = 0, anonymous = 0;
-  for (const { row, source, provider, operational, facts } of launches) {
+  for (const { row, source, provider, operational, facts, configured } of launches) {
     const executionId = str(row.executionId);
     const identity = executionId ?? `anon-${anonymous++}`;
     const at = Date.parse(row.at);
@@ -170,6 +178,7 @@ export async function readTaskAuthorship(homeDir, projectRoot, taskId, deps = {}
     const entry = pairs.get(key) ?? { provider, executionId, source: [], level: 'DECLARED', at: row.at, observedEvidence: executionId ? observed.has(executionId) : false,
       requestedModelId: null, effort: null, reportedModelId: null, servedModelId: null, servedIdentity: 'unconfirmed' };
     for (const field of ['requestedModelId', 'effort', 'reportedModelId']) entry[field] ??= facts[field] ?? null;
+    if (configured) { entry.basis = 'configured'; entry.configuredModelId ??= facts.configuredModelId ?? null; }
     if (facts.servedModelId && !entry.servedModelId) { entry.servedModelId = facts.servedModelId; entry.servedIdentity = 'confirmed'; }
     if (!entry.source.includes(source)) entry.source.push(source);
     if (Date.parse(row.at) < Date.parse(entry.at)) entry.at = row.at;
@@ -213,7 +222,8 @@ export function effectiveAuthors(authorship) {
   const gaps = authorshipGaps(authorship);
   if (!authorship || authorship.taskIdStatus !== 'linked') return { authors: [], complete: false, gaps };
   const authors = (authorship.writers ?? []).map(writer => ({ provider: writer.provider, requestedModelId: writer.requestedModelId ?? null, effort: writer.effort ?? null,
-    reportedModelId: writer.reportedModelId ?? null, servedModelId: writer.servedModelId ?? null, executionId: writer.executionId ?? null }));
+    reportedModelId: writer.reportedModelId ?? null, servedModelId: writer.servedModelId ?? null, executionId: writer.executionId ?? null,
+    ...(writer.basis === 'configured' ? { basis: 'configured', configuredModelId: writer.configuredModelId ?? null } : {}) }));
   for (const anomaly of authorship.relatedAnomalies ?? []) {
     if (anomaly?.writing !== true) continue;
     for (const provider of anomaly.providers ?? []) {

@@ -4,6 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { rm } from 'node:fs/promises';
+import { join } from 'node:path';
 import { matrixWorld } from './helpers.js';
 import { guardActiveCheckouts } from '../core-hook-t0/guard.js';
 import { drive, agentEvent, negotiated, routeArgvs, factsOf, directivesOf, assertLaunchedUnchanged, assertDenied, assertNoAccounting } from './live/support.js';
@@ -92,19 +93,35 @@ test('R4: the hook denies before any route read or ledger write, names the agent
   assert.equal(factsOf(negotiated(out)[0]).task.id, 'task-1');
 });
 
-test('R5: contract inactive: a wrapper launch goes on unchanged with no credit and the no-route notice reaches the session once per agent name', async () => {
-  const w = await matrixWorld('unrouted-r5');
+test('R5: contract inactive: a kairo-codex or kairo-claude launch is denied before dispatch with the activation command (L47), governed or accredited ungoverned, no credit', async () => {
+  for (const accredited of [false, true]) {
+    const w = await matrixWorld(`unrouted-r5-${accredited}`);
+    const { ACTIVE } = await import('./helpers.js');
+    await w.setContract({ ...ACTIVE, enabled: false });
+    if (accredited) await rm(join(w.sessions, 'project-strategy.json'), { force: true });
+    await w.registerAgents(['kairo-codex', 'kairo-claude']); // the authorized bridges of the Preview scope (L2 S14)
+    const out = drive(w, { events: [agentEvent('kairo-codex'), agentEvent('kairo-claude')] });
+    for (const index of [0, 1]) {
+      const outcome = out.outcomes.filter(o => !o.op)[index];
+      assert.equal(outcome.launchedOnHost, 0, `launch ${index}: nothing reached the host`);
+      assert.match(outcome.denied ?? '', /handover_unavailable.*kairo team admission activate --hook-protocol kairo\.launch-directive\/v1.*Nothing was launched/, `launch ${index}: ${outcome.denied}`);
+    }
+    assert.ok(out.traces.every(t => !t.credit), 'no trace row declares credit');
+  }
+});
+
+// Owner Preview scope (L2 S1, S14): only Claude Code and Codex are supported, so the other transport wrappers are disabled. A disabled bridge is refused even while the contract is inactive.
+test('R5 disabled bridge: contract inactive: kairo-opencode is refused with the disabled-bridge reason, nothing reaches the host and no credit is declared', async () => {
+  const w = await matrixWorld('unrouted-r5-disabled');
   const { ACTIVE } = await import('./helpers.js');
   await w.setContract({ ...ACTIVE, enabled: false });
-  await w.registerAgents(['kairo-codex', 'kairo-opencode']); // both wrapper launches are expected to reach the host
-  const a = agentEvent('kairo-codex'), b = agentEvent('kairo-opencode');
-  const out = drive(w, { events: [a, a, b, b] });
-  for (const index of [0, 1, 2, 3]) assertLaunchedUnchanged(out, index, [a, a, b, b][index], `launch ${index}:`);
+  await w.registerAgents('kairo-opencode');
+  const out = drive(w, { events: [agentEvent('kairo-opencode')] });
+  const [outcome] = out.outcomes.filter(o => !o.op);
+  assert.equal(outcome.launchedOnHost, 0, 'nothing reached the host launch');
+  assert.match(outcome.denied ?? '', /kairo-opencode is disabled: only kairo-codex .* Nothing was launched\./);
+  assert.deepEqual(out.launches, []);
   assert.ok(out.traces.every(t => !t.credit), 'no trace row declares credit');
-  // A wrapper is not a role of the catalog, so the legacy route answers `unknown_agent` (a native agent such as `kairo-builder` answers `unknown_role`).
-  const notices = out.toasts.filter(text => /Unknown agent/.test(text));
-  assert.equal(notices.length, 2, `one notice per distinct agent name: ${JSON.stringify(out.toasts)}`);
-  assert.ok(notices.every(text => text.includes('launching unchanged')));
 });
 
 // L10 ("Enforce now"): a native Claude subagent whose legacy route is unusable is never launched unchanged; the hook denies it through X7.
