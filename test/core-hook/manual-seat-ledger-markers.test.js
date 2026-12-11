@@ -35,25 +35,36 @@ const acknowledged = (model = HAIKU) => ({ assignmentSource: 'override', overrid
 const ledgerOf = async w => (await rows(w.ledgerPath)).filter(row => row.source === 'launch' || row.source === 'outcome');
 const hookTraces = async w => (await rows(routingTracePath(w.dirs.harness, w.dirs.project))).filter(row => row.source === 'hook' || row.source === 'outcome');
 
-test('R3 pilot: no contract, agent kairo-explorer through the plugin on an acknowledged unverified seat: trace and ledger rows agree on the markers', async () => {
+/** One real `team exec` of the Explorer on the acknowledged seat (stubbed spawn): the launch route that still exists with no contract. Returns the exit code and the spawn count. */
+async function execExplorer(w) {
+  const spawns = [];
+  const deps = { homeDir: w.dirs.harness, env: { PATH: process.env.PATH }, isModelExecutable: async () => true, containmentDeps: containmentFake(), stdin: [Buffer.from('Map the code.')], stderr: { write() {} }, stdout: { write() {} },
+    spawn: (command, args) => { spawns.push(command); const c = new EventEmitter(); c.stdout = new EventEmitter(); c.stderr = new EventEmitter(); setImmediate(() => c.emit('close', 0, null)); return c; } };
+  const code = await runTeamExecCli({ provider: 'claude', model: 'claude-haiku-5-5', role: 'Explorer', cwd: w.dirs.project }, deps);
+  return { code, spawns: spawns.length };
+}
+
+test('R3 pilot: no contract, agent kairo-explorer through the plugin on an acknowledged unverified seat: the bridge wrapper is denied before dispatch and nothing is launched or recorded as a launch', async () => {
+  // L47: with no contract the legacy route is the kairo-claude wrapper, which is denied before dispatch (handover_unavailable) instead of launching; no ledger row exists, and the denial row is
+  // not an execution through the seat (its markers stay off). The markers of a launch on this seat stay covered by the team exec tests below and by the linked P12u review through the plugin
+  // (manual-seat-real-flow). Under an active contract this unlinked Explorer has no P12u row: the core answers directive_invalid, as at the old tip.
   const w = await explorerWorld('msl-pilot', { seat: acknowledged() });
   const out = drive(w, { events: [agentEvent('kairo-explorer', { prompt: 'Map the code.' })] });
-  assert.equal(out.outcomes.filter(o => !o.op)[0].launchedOnHost, 1);
+  const [outcome] = out.outcomes.filter(o => !o.op);
+  assert.equal(outcome.launchedOnHost, 0);
+  assert.match(outcome.denied, /^Launch denied \(handover_unavailable\): kairo-claude runs only a task hand-over/);
+  assert.match(outcome.denied, /kairo team admission activate --hook-protocol kairo\.launch-directive\/v1/);
   assert.equal(directivesOf(out).filter(d => d?.schema === 'kairo.launch-directive/v1').length, 0, 'contract inactive: the legacy route path, no directive');
-  assert.ok(ran(out, 'record-launch').length >= 1);
-  const traces = await hookTraces(w);
-  assert.ok(traces.length >= 1);
-  for (const row of traces) { assert.deepEqual(markers(row), MARKED, `trace ${row.source}`); assert.equal(row.governance, 'governed'); }
-  const ledger = await ledgerOf(w);
-  assert.ok(ledger.some(row => row.source === 'launch') && ledger.some(row => row.source === 'outcome'), JSON.stringify(ledger.map(r => r.source)));
-  for (const row of ledger) assert.deepEqual(markers(row), MARKED, `ledger ${row.source}`);
-  assert.deepEqual(new Set(ledger.map(r => r.executionId)).size, 1);
+  assert.equal(ran(out, 'record-launch').length, 0, 'nothing was launched, so no launch was recorded');
+  for (const row of await hookTraces(w)) { assert.equal(row.governance, 'denied'); assert.deepEqual(markers(row), { override: false, capabilityUsed: 'unknown' }, `trace ${row.source}`); }
+  assert.deepEqual(await ledgerOf(w), []);
 });
 
 test('R1: the outcome row inherits the launch row\'s markers even after the seat is reassigned (the two records of one execution agree)', async () => {
   const w = await explorerWorld('msl-inherit', { seat: acknowledged() });
-  const out = drive(w, { events: [agentEvent('kairo-explorer', { prompt: 'Map the code.' })] });
-  assert.equal(out.outcomes.filter(o => !o.op)[0].launchedOnHost, 1);
+  // L47: the launch row comes from a real team exec (the hook path of this world is denied before dispatch).
+  const exec = await execExplorer(w);
+  assert.deepEqual(exec, { code: 0, spawns: 1 });
   const launch = (await ledgerOf(w)).find(row => row.source === 'launch');
   assert.deepEqual(markers(launch), MARKED);
   const strategy = await readProjectStrategy(w.dirs.harness, w.dirs.project);
@@ -89,9 +100,17 @@ for (const [name, options] of [
   test(`R2: ${name}: neither the trace nor the ledger rows carry the markers`, async () => {
     const w = await explorerWorld('msl-plain', options);
     const out = drive(w, { events: [agentEvent('kairo-explorer', { prompt: 'Map the code.' })] });
-    const launched = out.outcomes.filter(o => !o.op)[0].launchedOnHost;
-    if (options.model) assert.equal(launched, 1, 'the launch went ahead on the legacy path');
-    if (!launched) return; // a seat that cannot route launches nothing here; it must not be marked either, and nothing is written
+    const [outcome] = out.outcomes.filter(o => !o.op);
+    // L47: the legacy route of this world is the kairo-claude wrapper, denied before dispatch while the contract is inactive; the rows it leaves (a denial row, no ledger row) are not marked either.
+    if (options.model) {
+      assert.equal(outcome.launchedOnHost, 0, 'the bridge wrapper is denied before dispatch');
+      assert.match(outcome.denied, /^Launch denied \(handover_unavailable\): kairo-claude runs only a task hand-over/);
+    }
+    if (!outcome.launchedOnHost) { // a seat that cannot route (or whose wrapper is denied) launches nothing here; it must not be marked either, and no ledger row is written
+      if (options.model) for (const row of await hookTraces(w)) assert.deepEqual(markers(row), { override: false, capabilityUsed: 'unknown' });
+      assert.deepEqual(await ledgerOf(w), []);
+      return;
+    }
     for (const row of await hookTraces(w)) assert.deepEqual(markers(row), { override: false, capabilityUsed: 'unknown' });
     for (const row of await ledgerOf(w)) assert.deepEqual(markers(row), { override: null, capabilityUsed: null });
   });

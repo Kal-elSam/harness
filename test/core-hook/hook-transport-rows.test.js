@@ -39,8 +39,11 @@ test('X1 precedes X6 for a wrapper: a valid, current disablement drops a cached 
   const out = drive(w, { events: [wrapper, { op: 'write', path: w.contractPath, content: DISABLED }, wrapper], faults: timeoutOn(2) });
   const launches = out.outcomes.filter(o => !o.op);
   assertDenied(out, 0, 'WAIT_FOR_AVAILABLE_PROVIDER', 'P16', 'the first launch had a directive: the exhausted provider has no alternative for the wrapper itself');
-  assert.equal(launches[1].denied, null, 'the second launch is not denied by the cached restriction');
-  assert.equal(launches[1].launchedOnHost, 1, 'the wrapper is launched through the legacy route');
+  // L47: the disablement still drops the cached restriction (X1 precedes X6: the denial is not WAIT_FOR_AVAILABLE_PROVIDER), but the wrapper then meets the inactive contract and is denied
+  // before dispatch with `handover_unavailable` instead of launching on the legacy route.
+  assert.match(launches[1].denied, /^Launch denied \(handover_unavailable\): kairo-codex runs only a task hand-over/, 'the second launch is denied by the inactive contract, not by the cached restriction');
+  assert.doesNotMatch(launches[1].denied, /WAIT_FOR_AVAILABLE_PROVIDER/);
+  assert.equal(launches[1].launchedOnHost, 0, 'the wrapper is not launched');
 });
 
 test('X1 does not drop a cached restriction for a native Claude subagent: the second launch is denied (X6), never launched on the legacy route', async () => {
@@ -204,5 +207,7 @@ test('H6, a real contract_inactive envelope: the legacy route read runs and deci
   assert.equal(directivesOf(out)[0].state, 'contract_inactive');
   assert.equal(routeArgvs(out).length, 2);
   assert.ok(!routeArgvs(out)[1].includes('--launch-protocol'));
-  assert.equal(out.launches.length, 1);
+  // L47: the legacy route decided the launch (the Builder goes to the kairo-codex wrapper), and an inactive contract denies that bridge before dispatch.
+  assert.equal(out.launches.length, 0);
+  assert.match(out.outcomes[0].denied, /^Launch denied \(handover_unavailable\): kairo-codex runs only a task hand-over/);
 });

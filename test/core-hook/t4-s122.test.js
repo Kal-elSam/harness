@@ -52,7 +52,9 @@ test('hook: a core that answers contract_inactive gets the legacy route, with no
   const w = await matrixWorld('s122-c', { team: [['Builder', SOL]] });
   await w.setContract({ ...ENABLED, enabled: false });
   const out = drive(w, { events: [agentEvent('team-builder')], options: {} });
-  assert.equal(out.outcomes[0].launchedOnHost, 1);
+  // L47: the legacy route decided the launch (the Builder goes to the kairo-codex wrapper), and an inactive contract denies that bridge before dispatch instead of launching it.
+  assert.equal(out.outcomes[0].launchedOnHost, 0);
+  assert.match(out.outcomes[0].denied, /^Launch denied \(handover_unavailable\): kairo-codex runs only a task hand-over/);
   assert.equal(negotiated(out).length, 1, 'one negotiated read: the core said contract_inactive');
   assert.equal(routeArgvs(out).filter(argv => !argv.includes('--launch-protocol')).length, 1, 'then the legacy route decided');
   assert.equal(out.runs.filter(argv => argv[2] === 'admission').length, 0, 'no status pre-probe');
