@@ -50,29 +50,35 @@ test('X7: the same denial when only the route answer is lost and the contract is
   }
 });
 
-test('X7: a kairo-* transport wrapper keeps the launch unchanged (team exec decides it again), with no accounting', async () => {
+// S12 (supersedes MA2 F5): with the core unreachable (route and status both down) the contract state cannot be read (S2), so the scope of a kairo-* wrapper or a gentle-ai actor
+// is unresolvable and the launch is denied (X3) instead of kept unchanged (the old degraded X7 keep). The X7 keep remains only for a contract that is not effective (S5, S7),
+// and X1 (a disabled contract, a valid contract_inactive envelope) stays the legacy route.
+test('S12: a kairo-* transport wrapper is denied (X3) when the core is unreachable and the scope cannot be resolved, with no accounting', async () => {
   for (const name of ['kairo-claude', 'kairo-codex', 'kairo-gemini', 'kairo-opencode-go']) {
     const w = await matrixWorld('x7-wrapper', { team: BUILDER_TEAM });
     await w.registerAgents(name);
-    const event = agentEvent(name);
-    const out = drive(w, { events: [event], faults: DOWN });
-    assertLaunchedUnchanged(out, 0, event, `${name}:`);
+    const out = drive(w, { events: [agentEvent(name)], faults: DOWN });
+    assertDenied(out, 0, 'ADMISSION_STATE_UNKNOWN', 'X3', `${name}:`);
+    assert.match(out.outcomes.filter(o => !o.op)[0].denied, /Fix: run `kairo team admission status --json`/, `${name}: remedy`);
+    assert.equal(out.launches.length, 0, `${name}: the host launch never happened`);
     assertNoAccounting(out, `${name}:`);
-    assert.ok(out.toasts.some(text => /X7/.test(text)), `${name}: the X7 outcome was reported`);
   }
 });
 
-test('X7: a gentle-ai actor keeps its pass-through (it owns its own contract), and a kairo-* wrapper keeps the legacy route when the contract is disabled (X1)', async () => {
+test('S12: a gentle-ai actor is denied (X3) when the scope cannot be resolved, and a kairo-* wrapper is denied before dispatch when the contract is disabled (X1, L47)', async () => {
   const w = await matrixWorld('x7-gentle');
-  const gentle = agentEvent('review-risk');
-  assertLaunchedUnchanged(drive(w, { events: [gentle], faults: DOWN }), 0, gentle, 'gentle actor:');
+  const gentleOut = drive(w, { events: [agentEvent('review-risk')], faults: DOWN });
+  assertDenied(gentleOut, 0, 'ADMISSION_STATE_UNKNOWN', 'X3', 'gentle actor:');
+  assert.equal(gentleOut.launches.length, 0);
   const legacy = await matrixWorld('x7-x1', { team: BUILDER_TEAM });
   await legacy.setContract(DISABLED);
   await legacy.registerAgents('kairo-claude');
   const wrapper = agentEvent('kairo-claude');
   const x1 = drive(legacy, { events: [wrapper], faults: TIMEOUT });
-  assert.equal(x1.outcomes[0].denied, null, 'X1: a wrapper is not denied');
-  assert.equal(x1.outcomes[0].launchedOnHost, 1, 'X1: a wrapper is launched through the legacy route');
+  // L47: an inactive contract is not UNGOVERNED; the wrapper runs only a hand-over, which exists only under an effective activation, so it is denied before dispatch with the activation command.
+  assert.match(x1.outcomes[0].denied, /^Launch denied \(handover_unavailable\): kairo-claude runs only a task hand-over/, 'X1: a wrapper is denied before dispatch');
+  assert.match(x1.outcomes[0].denied, /kairo team admission activate --hook-protocol kairo\.launch-directive\/v1/, 'X1: the denial names the activation command');
+  assert.equal(x1.outcomes[0].launchedOnHost, 0, 'X1: a wrapper is not launched');
 });
 
 // ---- L7 F2: the legacy fallback never authorizes an unverified native launch -----------------------------------------------------------------------
@@ -100,19 +106,26 @@ for (const [contract, label] of [[ENABLED, 'an effective contract'], [DISABLED, 
   });
 }
 
-test('F2: the legacy route stays for what the contract inactive envelope says (a valid, attempt-bound envelope), and for wrappers and gentle-ai actors on every failed channel', async () => {
+test('F2: the legacy route stays for gentle-ai actors on every failed channel; what the contract inactive envelope says (a valid, attempt-bound envelope) and a wrapper are denied before dispatch (L47)', async () => {
   const w = await matrixWorld('x7-f2-legacy', { team: BUILDER_TEAM });
   await w.setContract(DISABLED);
   const inactive = agentEvent('team-builder');
   const valid = drive(w, { events: [inactive] });
-  assert.equal(valid.outcomes[0].denied, null, 'the valid contract_inactive envelope is the legitimate legacy route');
-  assert.equal(valid.outcomes[0].launchedOnHost, 1);
+  // L47: the valid contract_inactive envelope still selects the legacy route, but that route is the bridge wrapper (kairo-codex), which is denied before dispatch while the contract is inactive.
+  assert.match(valid.outcomes[0].denied, /^Launch denied \(handover_unavailable\): kairo-codex runs only a task hand-over/, 'the valid contract_inactive envelope reaches the legacy route, whose wrapper is denied');
+  assert.equal(valid.outcomes[0].launchedOnHost, 0);
   for (const [fault, faults] of Object.entries(CHANNEL_FAULTS)) {
     const world = await matrixWorld('x7-f2-keep', { team: BUILDER_TEAM });
     await world.setContract(DISABLED);
     await world.registerAgents('kairo-claude');
     for (const name of ['kairo-claude', 'review-risk']) {
       const out = drive(world, { events: [agentEvent(name)], faults });
+      if (name === 'kairo-claude') {
+        // L47: the wrapper runs only a hand-over; with the contract inactive it is denied before dispatch on every channel, whatever the channel answered.
+        assert.match(out.outcomes[0].denied, /^Launch denied \(handover_unavailable\): kairo-claude runs only a task hand-over/, `${name} / ${fault}: denied before dispatch`);
+        assert.equal(out.outcomes[0].launchedOnHost, 0, `${name} / ${fault}: not launched`);
+        continue;
+      }
       assert.equal(out.outcomes[0].denied, null, `${name} / ${fault}: not denied`);
       assert.equal(out.outcomes[0].launchedOnHost, 1, `${name} / ${fault}: launched`);
     }
@@ -186,6 +199,9 @@ test('stage2: only a native Claude subagent turns X7 into a denial; every other 
   assert.deepEqual([x1Native.row, x1Native.action, x1Native.code], ['X7', 'deny', 'CONTAINMENT_UNVERIFIED']);
   assert.equal(stage2('S1', false, true, true).row, 'X6', 'a native launch with a known restriction in S1 is X6 (the disablement does not drop it for a native launch)');
   assert.deepEqual(stage2('S3', true, false, true), stage2('S3', true, false), 'X2 is unchanged');
+  // S12: an unresolvable scope (S2, S3, S4, S6) is denied for a wrapper or a gentle-ai actor with no task marker too; S5 and S7 keep the X7 keep.
+  for (const [state, row] of [['S2', 'X3'], ['S3', 'X2'], ['S6', 'X4'], ['S4', 'X5']]) assert.deepEqual([stage2(state, false, false).row, stage2(state, false, false).action], [row, 'deny'], state);
+  for (const state of ['S5', 'S7']) assert.deepEqual([stage2(state, false, false).row, stage2(state, false, false).action], ['X7', 'keep'], state);
   assert.deepEqual(stage2('S5', false, true, true), stage2('S5', false, true), 'X6 is unchanged');
   for (const [name, gentle, expected] of [['team-builder', false, true], ['kairo-explorer', false, true], ['team-reviewer-codex', false, true], ['kairo-claude', false, false], ['kairo-codex', false, false],
     ['review-risk', true, false], ['', false, false], [undefined, false, false]]) assert.equal(isNativeClaudeSubagent(name, gentle), expected, String(name));

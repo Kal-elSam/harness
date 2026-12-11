@@ -19,6 +19,7 @@ import { readTeamRoute } from '../../src/global/team/routing-input-cache.js';
 guardActiveCheckouts();
 
 const { runTeamExecCli } = await import(new URL('../../src/global/team/team-exec.js', import.meta.url).href);
+const { handedExec } = await import('./handover.js');
 const { createConversationService } = await import(new URL('../../src/global/team/service.js', import.meta.url).href);
 
 const ENABLED = { schema: 'kairo.admission-contract/v1', contract: 1, enabled: true, activatedAt: '2026-11-06T00:00:00.000Z', coreCommit: 'fixture', pluginVersion: 'fixture' };
@@ -33,11 +34,11 @@ async function effective(label, options) {
 /** team exec exactly as the CLI calls it: no launchProtocol anywhere. The child is a stub that records spawns. */
 function exec(w, extra) {
   const spawns = [], err = [];
-  const deps = { homeDir: w.dirs.harness, env: { PATH: process.env.PATH }, isModelExecutable: async () => true, stdin: [Buffer.from('work')],
+  const deps = { homeDir: w.dirs.harness, env: { PATH: process.env.PATH }, isModelExecutable: async () => true, stdin: [Buffer.from('Kairo-Execution-Id: 11111111-2222-4333-8444-555555555555\nwork')],
     stderr: { write: c => { err.push(String(c)); } }, stdout: { write: () => {} },
     spawn: (command, args) => { spawns.push({ command, args }); const child = new EventEmitter(); child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
       setImmediate(() => { child.stdout.emit('data', Buffer.from('ok')); child.emit('close', 0, null); }); return child; } };
-  return runTeamExecCli({ noRecord: true, cwd: w.dirs.project, ...extra }, deps).then(code => ({ code, spawns, err }));
+  return handedExec({ noRecord: true, cwd: w.dirs.project, ...extra }, deps).then(code => ({ code, spawns, err }));
 }
 const claudeSpawns = r => r.spawns.filter(s => /claude/.test(s.command));
 

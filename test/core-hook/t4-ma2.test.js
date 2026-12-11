@@ -1,5 +1,6 @@
-// MA2 (F5, F6): a corrupt admission contract is never "inactive". Unmarked launches get degraded X7 continuity (no admission, no credit) unless a
-// confirmed current exhaustion marker restricts the provider (X6); task-marked or linked launches are denied (X3). A project with NO contract
+// MA2 (F5, F6): a corrupt admission contract is never "inactive". S12 (owner decision, supersedes MA2 F5): the degraded X7 continuity for an unmarked launch is
+// RETIRED: every launch under a corrupt contract is denied (X6 with a confirmed current exhaustion marker, X3 otherwise), marked or not, and nothing is spawned;
+// task-marked or linked launches were already denied (X3). A project with NO contract
 // file at all is truly inactive and keeps its legacy behaviour. Public paths only: real startRun gate and supervisor, real runTeamExecCli,
 // stub spawn, real core directives. Scratch only; no model runs.
 import test from 'node:test';
@@ -83,17 +84,17 @@ test('1. F5: startRun unmarked + corrupt contract + current exhaustion marker fo
   assert.equal(result.spawns.length, 0, 'zero spawns');
 });
 
-test('2. F5: startRun unmarked + corrupt contract, no restriction: one spawn recorded as degraded X7 continuity, no admission credit', async () => {
+test('2. S12 (supersedes MA2 F5): startRun unmarked + corrupt contract, no restriction: denied X3, zero spawns, no degraded admission', async () => {
   const w = await world('ma2-2', { corrupt: true });
-  const admitted = await NO_CLI(() => admitRunLaunch({ homeDir: w.dirs.harness, cwd: w.dirs.project, agentId: 'claude', model: 'sonnet', role: 'Builder', task: 'x' }));
-  assert.equal(admitted.decided.kind, 'degraded');
-  assert.equal(admitted.admission.kind, 'degraded');
-  assert.equal(admitted.admission.row, 'X7');
-  assert.equal(admitted.admission.directive, undefined, 'no directive claimed');
-  assert.deepEqual(admitted.admission.credit, { selection: 'none', independence: 'none' });
+  const refused = await NO_CLI(() => admitRunLaunch({ homeDir: w.dirs.harness, cwd: w.dirs.project, agentId: 'claude', model: 'sonnet', role: 'Builder', task: 'x' })).then(() => null, error => error);
+  assert.ok(refused, 'the admission refuses; it is never degraded');
+  assert.match(refused.message, /ADMISSION_STATE_UNKNOWN, X3/);
+  assert.match(refused.message, /Fix: run `kairo team admission status --json`/);
   const result = await launch(w);
-  assert.equal(result.ok, true, result.error?.message);
-  assert.equal(result.spawns.length, 1, 'exactly one spawn');
+  assert.equal(result.ok, false);
+  assert.equal(result.error.code, 'LAUNCH_REFUSED');
+  assert.match(result.error.message, /ADMISSION_STATE_UNKNOWN, X3/);
+  assert.equal(result.spawns.length, 0, 'zero spawns');
 });
 
 test('3. F6: runTeamExecCli linked Reviewer + corrupt contract, no launchProtocol: nonzero exit, zero spawns, no "inactive" diagnostic', async () => {
@@ -142,29 +143,28 @@ test('5. previous behaviour: a valid effective contract still admits a Builder l
   assert.equal(result.spawns.length, 1);
 });
 
-test('6. F5: the run.json of a degraded startRun records X7 / continuity / no credit (and no directive)', async () => {
+test('6. S12 (supersedes MA2 F5): a refused startRun under a corrupt contract leaves no run record that claims a degraded X7 admission', async () => {
   const w = await world('ma2-6', { corrupt: true });
   const result = await launch(w);
-  assert.equal(result.ok, true, result.error?.message);
-  const run = await readRunState(w.dirs.harness, result.runId);
-  assert.equal(run.admission.kind, 'degraded');
-  assert.equal(run.admission.row, 'X7');
-  assert.equal(run.admission.traceClass, 'continuity');
-  assert.deepEqual(run.admission.credit, { selection: 'none', independence: 'none' });
-  assert.equal(run.admission.directive, undefined);
+  assert.equal(result.ok, false);
+  assert.equal(result.runId, undefined, 'no run was created');
+  assert.equal(result.spawns.length, 0);
 });
 
-test('7. F5: a marker appearing after admission (written in preflight) refuses a degraded launch at spawn: zero spawns', async () => {
+test('7. S12 (supersedes MA2 F5): a marker appearing during preflight changes nothing: the launch was already denied before any spawn', async () => {
   const w = await world('ma2-7', { corrupt: true });
-  const result = await launch(w, { preflight: () => w.exhaust('claude', 'sonnet') });
+  let preflightRan = false;
+  const result = await launch(w, { preflight: async () => { preflightRan = true; await w.exhaust('claude', 'sonnet'); } });
   assert.equal(result.ok, false);
   assert.equal(result.error.code, 'LAUNCH_REFUSED');
-  assert.equal(result.error.reason, 'DIRECTIVE_INVALID_AT_SPAWN');
-  assert.match(result.error.message, /confirmed exhaustion/);
+  assert.match(result.error.message, /ADMISSION_STATE_UNKNOWN, X3/);
+  assert.equal(preflightRan, false, 'the denial comes before the adapter preflight');
   assert.equal(result.spawns.length, 0, 'zero spawns');
 });
 
-test('8. F6 (service route): a corrupt contract is not legacy: X3 for a task-marked launch, X7 for an unmarked one', async () => {
+// S12 supersedes MA2 F5 (F6 core route): the unmarked answer used to be a ROUTED legacy route flagged degraded X7; it is now the denial the gate gives (X3 with the remedy,
+// X6 while a confirmed exhaustion marker restricts the provider), through the same wait(...) shape. No degraded answer remains in core.
+test('8. F6 (service route, S12): a corrupt contract is not legacy: X3 for a task-marked launch and X3 with a remedy for an unmarked one (never ROUTED, never degraded)', async () => {
   const w = await world('ma2-8', { corrupt: true });
   const { createConversationService } = await import(new URL('../../src/global/team/service.js', import.meta.url).href);
   const calls = [];
@@ -178,6 +178,14 @@ test('8. F6 (service route): a corrupt contract is not legacy: X3 for a task-mar
   calls.length = 0;
   const unmarked = await service.routeProjectExecution('Builder', w.dirs.project, { originalProvider: 'claude', model: 'sonnet' });
   assert.equal(calls.length, 1, 'negotiated without being told to');
-  assert.equal(unmarked.degraded?.row, 'X7', 'flagged degraded X7, not plain legacy');
-  assert.deepEqual(unmarked.degraded.credit, { selection: 'none', independence: 'none' });
+  assert.equal(unmarked.decision, 'WAIT_FOR_AVAILABLE_PROVIDER', 'a denial, not a ROUTED legacy route');
+  assert.equal(unmarked.degraded, undefined, 'no degraded answer remains in core');
+  assert.equal(unmarked.provider, null);
+  assert.match(unmarked.why, /ADMISSION_STATE_UNKNOWN, X3.*Fix: run `kairo team admission status --json`/s);
+  // A confirmed exhaustion marker restricts the provider: the more specific X6, same as the gate.
+  await w.exhaust('claude', 'sonnet');
+  const restricted = await service.routeProjectExecution('Builder', w.dirs.project, { originalProvider: 'claude', model: 'sonnet' });
+  assert.equal(restricted.decision, 'WAIT_FOR_AVAILABLE_PROVIDER');
+  assert.match(restricted.why, /WAIT_FOR_AVAILABLE_PROVIDER, X6/);
+  assert.equal(restricted.degraded, undefined);
 });

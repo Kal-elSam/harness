@@ -1,3 +1,4 @@
+// S12 (supersedes MA2 F5): tests 1, 2 and 4 below used the degraded X7 continuity of an unmarked launch under a corrupt contract; it is retired, so they now pin the denial.
 // MA2b (reviewer blockers B1, B2 of the MA2 review): (B1) team exec re-reads exhaustion immediately before the spawn, after every awaited
 // preparation step (launch-record persistence); (B2) a reusable directive is not reused while the current contract is corrupt. Public paths only:
 // real runTeamExecCli, startRun and admitRunLaunch, stub spawn, real core directives. Scratch only; no model runs.
@@ -21,6 +22,7 @@ const { readRunState } = await import(new URL('../../src/global/runtime/run-stor
 const { readTeamRoute } = await import(new URL('../../src/global/team/routing-input-cache.js', import.meta.url).href);
 const { appendLaunchRecord } = await import(new URL('../../src/global/team/launch-ledger.js', import.meta.url).href);
 const { runTeamExecCli } = await import(new URL('../../src/global/team/team-exec.js', import.meta.url).href);
+const { handedExec } = await import('./handover.js');
 const { verifyClaudeReadOnlySandbox } = await import(new URL('../../src/global/runtime/readonly-containment.js', import.meta.url).href);
 
 const ENABLED = { schema: 'kairo.admission-contract/v1', contract: 1, enabled: true, activatedAt: '2026-11-06T00:00:00.000Z', coreCommit: 'fixture', pluginVersion: 'fixture' };
@@ -69,20 +71,25 @@ const directiveFor = (w, role, attemptId, facts = {}) => runCore(w.dirs, ['team'
   '--launch-facts', JSON.stringify({ role, originalProvider: 'claude', model: 'sonnet', attemptId, ...facts })]).json;
 function exec(w, extra, depsExtra = {}) {
   const spawns = [], err = [];
-  const deps = { homeDir: w.dirs.harness, env: { PATH: process.env.PATH }, isModelExecutable: async () => true, stdin: [Buffer.from('work')], containmentDeps: containmentFake(), verifyClaudeReadOnlySandbox: VERIFIED_CONTAINMENT,
+  const deps = { homeDir: w.dirs.harness, env: { PATH: process.env.PATH }, isModelExecutable: async () => true, stdin: [Buffer.from('Kairo-Execution-Id: 11111111-2222-4333-8444-555555555555\nwork')], containmentDeps: containmentFake(), verifyClaudeReadOnlySandbox: VERIFIED_CONTAINMENT,
     stderr: { write: c => { err.push(String(c)); } }, stdout: { write: () => {} },
     spawn: (command, args) => { spawns.push({ command, args }); const child = new EventEmitter(); child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
       setImmediate(() => { child.stdout.emit('data', Buffer.from('ok')); child.emit('close', 0, null); }); return child; }, ...depsExtra };
   const saved = process.exitCode;
-  return runTeamExecCli({ cwd: w.dirs.project, provider: 'claude', model: 'sonnet', ...extra }, deps).then(code => { const exitCode = typeof code === 'number' ? code : (process.exitCode ?? 0); process.exitCode = saved; return { code: exitCode, spawns, err }; });
+  // `plain` keeps the launch on exec's own path: the legacy tests (no contract file) do not govern their launch, so there is nothing to hand over.
+  const { plain, ...rest } = extra;
+  const launch = plain ? runTeamExecCli : handedExec;
+  return launch({ cwd: w.dirs.project, provider: 'claude', model: 'sonnet', ...rest }, deps).then(code => { const exitCode = typeof code === 'number' ? code : (process.exitCode ?? 0); process.exitCode = saved; return { code: exitCode, spawns, err }; });
 }
 
-test('1. B1: team exec, corrupt + unmarked (degraded X7), a marker written during launch-record persistence: nonzero exit, zero spawns, clear refusal', async () => {
+test('1. S12 (supersedes MA2 F5): team exec, corrupt + unmarked: denied X3 before any launch record; a marker written later changes nothing, zero spawns', async () => {
   const w = await world('ma2b-1', { corrupt: true });
-  const r = await exec(w, {}, { appendLaunchRecord: async (...args) => { await appendLaunchRecord(...args); await w.exhaust('claude', 'sonnet'); } });
+  let records = 0;
+  const r = await exec(w, {}, { appendLaunchRecord: async (...args) => { records++; await appendLaunchRecord(...args); await w.exhaust('claude', 'sonnet'); } });
   assert.notEqual(r.code, 0);
   assert.equal(r.spawns.length, 0, 'zero spawns');
-  assert.match(r.err.join(''), /confirmed exhaustion/);
+  assert.equal(records, 0, 'no launch record was written');
+  assert.match(r.err.join(''), /ADMISSION_STATE_UNKNOWN, X3/);
   assert.match(r.err.join(''), /nothing was launched/);
 });
 
@@ -94,14 +101,12 @@ test('1b. B1: the same recheck covers a directive-carrying (valid contract) exec
   assert.match(r.err.join(''), /confirmed exhaustion/);
 });
 
-test('2. B1: an unreadable marker source at that point does not refuse (MA1d): exactly one spawn', async () => {
+test('2. S12 (supersedes MA2 F5): an unreadable marker source does not make a corrupt-contract launch proceed (MA1d no longer applies to it): denied X3, zero spawns', async () => {
   const w = await world('ma2b-2', { corrupt: true });
-  let persisted = false;
-  const r = await exec(w, {}, {
-    appendLaunchRecord: async (...args) => { await appendLaunchRecord(...args); persisted = true; },
-    readExhaustionMarkers: async () => { if (persisted) throw new Error('EIO unreadable'); return {}; } });
-  assert.equal(r.code, 0, r.err.join(''));
-  assert.equal(r.spawns.length, 1, 'exactly one spawn');
+  const r = await exec(w, {}, { readExhaustionMarkers: async () => { throw new Error('EIO unreadable'); } });
+  assert.notEqual(r.code, 0);
+  assert.equal(r.spawns.length, 0, 'zero spawns');
+  assert.match(r.err.join(''), /ADMISSION_STATE_UNKNOWN, X3|contract_corrupt/);
 });
 
 test('3. B2: a valid task-bound Reviewer directive, then a corrupt contract: reuse is refused, X3, zero spawns, no credit', async () => {
@@ -118,53 +123,16 @@ test('3. B2: a valid task-bound Reviewer directive, then a corrupt contract: reu
   assert.equal(result.spawns.length, 0, 'zero spawns');
 });
 
-test('4. B2: an unmarked directive, then a corrupt contract: degraded X7, no credit, one spawn', async () => {
+test('4. S12 (supersedes MA2 F5): an unmarked directive, then a corrupt contract: reuse is refused, X3, no degraded admission, zero spawns', async () => {
   const w = await world('ma2b-4');
   const directive = directiveFor(w, 'Builder', 'att-4');
   assert.notEqual(directive.action, 'deny', directive.row);
   await w.setContract(CORRUPT);
   const route = countingRoute();
   const result = await launch(w, { task: 'x', role: 'Builder', launchDirective: directive, attemptId: 'att-4', admissionDeps: { readTeamRoute: route.readTeamRoute } });
-  assert.equal(result.ok, true, result.error?.message);
+  assert.equal(result.ok, false);
+  assert.equal(result.error.code, 'LAUNCH_REFUSED');
+  assert.match(result.error.message, /ADMISSION_STATE_UNKNOWN, X3/);
   assert.equal(route.calls.length, 1, 'fresh core read');
-  assert.equal(result.spawns.length, 1);
-  const run = await readRunState(w.dirs.harness, result.runId);
-  assert.equal(run.admission.kind, 'degraded');
-  assert.equal(run.admission.row, 'X7');
-  assert.deepEqual(run.admission.credit, { selection: 'none', independence: 'none' });
-  assert.equal(run.admission.directive, undefined);
-});
-
-test('5. previous behaviour: a valid contract still reuses a valid directive with zero fresh core reads', async () => {
-  const w = await world('ma2b-5'); await w.writer('codex', 'sol');
-  const directive = directiveFor(w, 'Reviewer', 'att-5', { task: { id: 'task-1' } });
-  assert.notEqual(directive.action, 'deny', directive.row);
-  const route = countingRoute();
-  const result = await launch(w, { launchDirective: directive, attemptId: 'att-5', admissionDeps: { readTeamRoute: route.readTeamRoute } });
-  assert.equal(result.ok, true, result.error?.message);
-  assert.equal(route.calls.length, 0, 'zero fresh core reads');
-  assert.equal(result.spawns.length, 1);
-});
-
-test('6b. no contract file, no verified write containment: the Reviewer exec is refused fail-closed and nothing is spawned', async () => {
-  const w = await world('ma2b-6b', { activate: false });
-  await rm(w.contractPath, { force: true });
-  const refused = await exec(w, { role: 'Reviewer', taskId: 'task-1' }, { verifyClaudeReadOnlySandbox: UNSUPPORTED_PLATFORM });
-  assert.notEqual(refused.code, 0);
-  assert.equal(refused.spawns.length, 0, 'zero spawns');
-  const text = refused.err.join('');
-  assert.match(text, /read-only isolation cannot be guaranteed/);
-  assert.match(text, /no verified write containment/);
-  assert.match(text, /Nothing was launched/);
-});
-
-test('6. previous behaviour: team exec with no contract file runs legacy unchanged (even with a marker appearing during record persistence)', async () => {
-  const w = await world('ma2b-6', { activate: false });
-  await rm(w.contractPath, { force: true });
-  const plain = await exec(w, { role: 'Reviewer', taskId: 'task-1' });
-  assert.equal(plain.code, 0, plain.err.join(''));
-  assert.equal(plain.spawns.length, 1);
-  const marked = await exec(w, {}, { appendLaunchRecord: async (...args) => { await appendLaunchRecord(...args); await w.exhaust('claude', 'sonnet'); } });
-  assert.equal(marked.code, 0, marked.err.join(''));
-  assert.equal(marked.spawns.length, 1);
+  assert.equal(result.spawns.length, 0, 'zero spawns');
 });

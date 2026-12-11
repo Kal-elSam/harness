@@ -3,12 +3,13 @@
 // process is a stub, so no model runs.
 import test from 'node:test';
 import { containmentFake } from '../helpers/containment-fake.mjs';
+import { handedExec } from './handover.js';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { matrixWorld, SOL } from './helpers.js';
 import { guardActiveCheckouts } from '../core-hook-t0/guard.js';
-import { drive, agentEvent, directivesOf } from './live/support.js';
+import { drive, agentEvent, directivesOf, handedTask } from './live/support.js';
 import { readProjectStrategy, writeProjectStrategy } from '../../src/global/team/project-strategy-store.js';
 import { routingTracePath, traceRowDeclaresCredit } from '../../src/global/team/routing-trace.js';
 import { readTeamRoute } from '../../src/global/team/routing-input-cache.js';
@@ -48,7 +49,7 @@ const VERIFIED_CONTAINMENT = async () => ({ verified: true });
 const UNSUPPORTED_PLATFORM = options => verifyClaudeReadOnlySandbox({ ...options, platform: 'linux' });
 
 /** The wrapper's invocation: provider and model from the redirect, the delegated role, the task text with its markers, no record (the hook owns the ledger). */
-function exec(w, { task = TASK, noRecord = true, role = ROLE, provider = 'codex', model = 'ql-unscored', answers = [], containment = VERIFIED_CONTAINMENT } = {}) {
+function exec(w, { task = TASK, noRecord = true, role = ROLE, provider = 'codex', model = 'ql-unscored', answers = [], containment = VERIFIED_CONTAINMENT, taskSha256, effort } = {}) {
   const spawns = [], err = [];
   const deps = { homeDir: w.dirs.harness, env: { PATH: process.env.PATH, CODEX_HOME: hermeticCodexHome }, isModelExecutable: async () => true, codexLoginStatus: async () => ({ state: 'chatgpt' }), /* fake status: never run the real codex */ containmentDeps: containmentFake(), verifyClaudeReadOnlySandbox: containment, stdin: [Buffer.from(task)],
     stderr: { write: chunk => { err.push(String(chunk)); } }, stdout: { write() {} },
@@ -59,18 +60,23 @@ function exec(w, { task = TASK, noRecord = true, role = ROLE, provider = 'codex'
       setImmediate(() => { child.stdout.emit('data', Buffer.from('ok')); child.emit('close', 0, null); });
       return child;
     } };
-  return runTeamExecCli({ provider, model, role, cwd: w.dirs.project, noRecord }, deps).then(code => ({ code, spawns, err: err.join(''), answers }));
+  // A plain call (no hand-over digest) is a governed launch the hook hands over: the core decides the attempt, then exec runs it by digest.
+  const options = { provider, model, role, cwd: w.dirs.project, noRecord, ...(taskSha256 ? { taskSha256 } : {}), ...(effort ? { effort } : {}) };
+  const launch = taskSha256 ? runTeamExecCli(options, deps) : handedExec(options, deps);
+  return launch.then(code => ({ code, spawns, err: err.join(''), answers }));
 }
+// S10 (R1, R3): what the wrapper hands to team exec for a redirected launch is the hand-over file the prompt names and its digest; the prompt itself carries no task.
+const handedOver = launched => ({ task: handedTask(launched), taskSha256: /^kairo-task-sha256: ([0-9a-f]{64})$/m.exec(launched.prompt)[1], effort: /^kairo-effort: (\S+)$/m.exec(launched.prompt)?.[1] });
 const tracesOf = w => rowsOf(routingTracePath(w.dirs.harness, w.dirs.project));
 const launchesOf = async w => (await rowsOf(w.ledgerPath)).filter(row => row.source === 'launch');
 
-test('the fact: the wrapper\'s team exec decides the launch again, with its own facts and no attempt id, even though the hook admitted it', async () => {
+test('the fact: the wrapper\'s team exec asks the core with the hook\'s attempt id (S11: the attempt is the decision, exec does not decide it afresh)', async () => {
   const w = await seatWorld('ex-fact');
   await w.writer('claude', 'sonnet');
   const r = await exec(w);
   assert.equal(r.answers.length, 1, 'exec asked the core');
   const facts = JSON.parse(r.answers[0].args.launchFacts);
-  assert.equal(facts.attemptId, undefined, 'a fresh decision: nothing ties it to the hook\'s attempt');
+  assert.equal(typeof facts.attemptId, 'string', 'the decision is bound to the hook\'s attempt (S11); a fresh decision without an attempt is refused');
   assert.deepEqual(facts.task, { id: 'task-1' });
   assert.equal(facts.role, ROLE);
 });
@@ -120,12 +126,13 @@ test('M3: the hook admits a P12u launch redirected to the wrapper and the wrappe
   const out = drive(w, { events: [agentEvent('kairo-quality-lead', { prompt: TASK })] });
   assert.equal(directivesOf(out)[0].row, 'P12u');
   assert.equal(out.launches[0].subagent_type, 'kairo-codex');
-  // What the wrapper hands to team exec: the prompt without its kairo-model line.
-  const task = out.launches[0].prompt.replace(/^(kairo-model|kairo-provider|kairo-effort):[^\n]*\n/gm, '');
+  // What the wrapper hands to team exec: the hand-over bytes the prompt names, with their digest.
+  const { task, taskSha256, effort } = handedOver(out.launches[0]);
   const executionId = /Kairo-Execution-Id: ([A-Za-z0-9-]+)/.exec(task)[1];
-  const r = await exec(w, { task });
+  const r = await exec(w, { task, taskSha256, effort });
   assert.equal(r.code, 0, r.err);
-  assert.equal(r.answers[0].answer.row, 'P12u');
+  // S11: the hand-over's P12u attempt is the decision; exec runs it without asking the core again.
+  assert.equal(r.answers.length, 0, 'exec does not ask the core again');
   const traces = (await tracesOf(w)).filter(row => row.executionId === executionId);
   const sources = new Set(traces.map(row => row.source));
   assert.ok(sources.has('hook') && sources.has('exec'), `rows from both sides share the execution id: ${[...sources]}`);
@@ -277,17 +284,22 @@ test('F4 inverse: a launch admitted through a verified seat does not gain the ma
 });
 
 // ---- F6: the role the generated wrapper really forwards, and a state change between the hook's decision and exec's ------------------------
-/** Runs the rendered wrapper block with a stub `kairo` that records its argv and stdin; returns the argv exec would receive. */
-async function wrapperArgv({ role, provider = 'codex', model = 'ql-unscored', task }) {
+/** Runs the rendered wrapper (launch block, then the separate poll block on the path the launch printed) with a stub `kairo` that records its argv and stdin; returns the argv exec would receive. */
+async function wrapperArgv({ role, provider = 'codex', model = 'ql-unscored', task, sha }) {
   const dir = await mkdtemp(join(tmpdir(), 'kairo-wrapper-'));
   const content = renderWrapperAgent(provider).content;
-  const block = /```sh\n([\s\S]*?)\n```/.exec(content)[1];
+  const [block, pollBlock] = [...content.matchAll(/```sh\n([\s\S]*?)\n```/g)].map(match => match[1]);
   const stub = join(dir, 'kairo');
   await writeFile(stub, '#!/bin/sh\nprintf "%s\\n" "$@" > "$KAIRO_ARGV_OUT"\ncat > "$KAIRO_STDIN_OUT"\n');
   await chmod(stub, 0o755);
   await writeFile(join(dir, 'task.txt'), task);
-  const env = { PATH: `${dir}:/usr/bin:/bin`, HOME: dir, TMPDIR: dir, provider, model, task_file: join(dir, 'task.txt'), out: join(dir, 'out'), KAIRO_ARGV_OUT: join(dir, 'argv'), KAIRO_STDIN_OUT: join(dir, 'stdin'), ...(role ? { role } : {}) };
-  spawnSync('sh', ['-c', block], { env, encoding: 'utf8', timeout: 20000 });
+  const env = { PATH: `${dir}:/usr/bin:/bin`, HOME: dir, TMPDIR: dir, provider, model, task_file: join(dir, 'task.txt'), out: join(dir, 'out'), KAIRO_ARGV_OUT: join(dir, 'argv'), KAIRO_STDIN_OUT: join(dir, 'stdin'), ...(role ? { role } : {}), ...(sha ? { sha } : {}) };
+  const launched = spawnSync('sh', ['-c', block], { env, encoding: 'utf8', timeout: 20000 });
+  const answerPath = /^kairo-running: out=(.+)$/m.exec(launched.stdout)?.[1];
+  assert.ok(answerPath, `the launch block prints where the attempt writes its answer: ${launched.stdout}${launched.stderr}`);
+  // The launch detaches the attempt (S7); the poll block waits for its status file, so the stub has run when it returns.
+  const polled = spawnSync('sh', ['-c', pollBlock], { env: { PATH: env.PATH, HOME: dir, out: answerPath }, encoding: 'utf8', timeout: 20000 });
+  assert.equal(polled.status, 0, polled.stderr);
   const argv = (await readFile(join(dir, 'argv'), 'utf8')).split('\n').filter(Boolean);
   return argv;
 }
@@ -298,18 +310,21 @@ test('F6: the argv the generated wrapper builds for the hook\'s redirect is what
   await w.writer('claude', 'sonnet');
   const out = drive(w, { events: [agentEvent('kairo-quality-lead', { prompt: TASK })] });
   assert.equal(directivesOf(out)[0].row, 'P12u');
-  const task = out.launches[0].prompt.replace(/^(kairo-model|kairo-provider|kairo-effort):[^\n]*\n/gm, '');
+  const { task, taskSha256, effort } = handedOver(out.launches[0]);
   const model = /^kairo-model: (\S+)/m.exec(out.launches[0].prompt)[1];
-  const argv = await wrapperArgv({ role: ROLE, model, task });
+  const argv = await wrapperArgv({ role: ROLE, model, task, sha: taskSha256 });
   assert.deepEqual(argv.slice(0, 2), ['team', 'exec']);
   const flag = name => argv[argv.indexOf(name) + 1];
   assert.equal(flag('--provider'), 'codex');
   assert.equal(flag('--model'), 'ql-unscored');
   assert.equal(flag('--role'), ROLE);
   assert.ok(argv.includes('--no-record'));
-  const r = await exec(w, { task, role: flag('--role'), provider: flag('--provider'), model: flag('--model') });
+  assert.equal(flag('--task-sha256'), taskSha256, 'the wrapper passes the digest of the hand-over');
+  const r = await exec(w, { task, taskSha256: flag('--task-sha256'), effort, role: flag('--role'), provider: flag('--provider'), model: flag('--model') });
   assert.equal(r.code, 0, r.err);
-  assert.equal(r.answers[0].answer.row, 'P12u');
+  // S11: the hand-over's attempt is the decision; exec validates it and does not select again.
+  assert.equal(r.answers.length, 0, 'exec does not ask the core again');
+  assert.equal(r.spawns.length, 1);
 });
 
 for (const [name, change, row, reason] of [
@@ -322,16 +337,15 @@ for (const [name, change, row, reason] of [
     await w.writer('claude', 'sonnet');
     const out = drive(w, { events: [agentEvent('kairo-quality-lead', { prompt: TASK })] });
     assert.equal(directivesOf(out)[0].row, 'P12u');
-    const task = out.launches[0].prompt.replace(/^(kairo-model|kairo-provider|kairo-effort):[^\n]*\n/gm, '');
+    const { task, taskSha256, effort } = handedOver(out.launches[0]);
     const executionId = /Kairo-Execution-Id: ([A-Za-z0-9-]+)/.exec(task)[1];
     await change(w);
     const before = { ledger: (await rowsOf(w.ledgerPath)).length, traces: (await tracesOf(w)).length };
-    const r = await exec(w, { task });
+    const r = await exec(w, { task, taskSha256, effort });
     assert.notEqual(r.code, 0);
     assert.equal(r.spawns.length, 0, 'it must not run');
     assert.match(r.err, new RegExp(`\\(${reason}, ${row}\\)`), r.err);
-    assert.notEqual(r.answers[0].answer.row, 'P12u');
-    assert.deepEqual(r.answers[0].answer.credit, { selection: 'none', independence: 'none' });
+    assert.equal(r.answers.length, 0, 'exec refuses the attempt it was handed; it does not select again');
     const ledger = await rowsOf(w.ledgerPath);
     assert.equal(ledger.length, before.ledger, 'exec wrote no ledger row');
     assert.equal(ledger.filter(row => row.source === 'launch' && row.modelId === 'ql-unscored').length, 1, 'the hook\'s one launch row');

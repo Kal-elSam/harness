@@ -4,13 +4,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtemp, writeFile, chmod, readFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, chmod, readFile, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { matrixWorld, BUILDER_TEAM, coreEnv, KAIRO_BIN } from './helpers.js';
 import { guardActiveCheckouts } from '../core-hook-t0/guard.js';
-import { drive, agentEvent, directivesOf } from './live/support.js';
+import { drive, agentEvent, directivesOf, handedTask } from './live/support.js';
 import { renderWrapperAgent } from '../../src/global/hosts/claude-code.js';
 import { routingTracePath } from '../../src/global/team/routing-trace.js';
 import { readProjectStrategy, writeProjectStrategy } from '../../src/global/team/project-strategy-store.js';
@@ -25,6 +25,7 @@ process.on("exit", () => hermeticRm(hermeticCodexHome, { recursive: true, force:
 
 guardActiveCheckouts();
 const { runTeamExecCli } = await import(new URL('../../src/global/team/team-exec.js', import.meta.url).href);
+const { handedExec } = await import('./handover.js');
 
 const PROMPT = 'Do the work.\nKairo-Task-Id: task-1\n';
 const QL = { adapterId: 'codex', modelId: 'ql-unscored', displayName: 'ql-unscored', accessMode: 'automatic', evidenceStatus: 'unscored', utility: 1 };
@@ -32,16 +33,20 @@ const rows = async path => (await readFile(path, 'utf8').catch(() => '')).split(
 
 /**
  * The wrapper agent is an LLM that follows the rendered instructions: it strips the metadata lines it knows (kairo-model, kairo-provider,
- * kairo-effort and kairo-role) and sets `role` from the kairo-role line when there is one. This runs the rendered shell block with that environment.
+ * kairo-effort and kairo-role) and sets `role` from the kairo-role line when there is one and `effort` from the kairo-effort line (the wrapper instructions say so). This runs the rendered shell block with that environment.
  * `forwardRole: false` models a wrapper generated before the kairo-role line existed: it leaves the line in the task and sets no role.
  */
-async function runWrapper(w, launched, { forwardRole = true } = {}) {
+async function runWrapper(w, launched, { forwardRole = true, ignoreHandover = false } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'kairo-redirect-'));
   const provider = launched.subagent_type.slice('kairo-'.length);
   const model = /^kairo-model: (\S+)/m.exec(launched.prompt)[1];
   const roleLine = /^kairo-role: ([^\r\n]+)\r?$/m.exec(launched.prompt)?.[1];
+  const effortLine = /^kairo-effort: (\S+)/m.exec(launched.prompt)?.[1];
   const strip = forwardRole ? /^(kairo-model|kairo-provider|kairo-effort|kairo-role):[^\n]*\n/gm : /^(kairo-model|kairo-provider|kairo-effort):[^\n]*\n/gm;
-  await writeFile(join(dir, 'task.txt'), launched.prompt.replace(strip, ''));
+  // The current wrapper follows the data hand-over: it uses the file the hook handed over (kairo-task-file) with its digest and never re-types the task. `forwardRole: false` is a wrapper
+  // generated before the kairo-role line (exec reads the role from the hand-over bytes); `ignoreHandover` is a wrapper that knows nothing of the hand-over lines and writes the prompt it was given.
+  const handed = ignoreHandover ? null : /^kairo-task-file: (\/[^\n]+)\nkairo-task-sha256: ([0-9a-f]{64})\n/m.exec(launched.prompt);
+  if (!handed) await writeFile(join(dir, 'task.txt'), launched.prompt.replace(strip, ''));
   await writeFile(join(dir, 'kairo'), `#!/bin/sh\nexec ${process.execPath} ${KAIRO_BIN} "$@"\n`);
   await chmod(join(dir, 'kairo'), 0o755);
   // The stub codex answers `codex sandbox -P :read-only -C <root> -- <cmd>` like the real one for the read-only canary: a `touch` under the -C root fails
@@ -50,11 +55,43 @@ async function runWrapper(w, launched, { forwardRole = true } = {}) {
     + '  if [ "$1" = /usr/bin/touch ]; then case "$2" in "$root"/*) exit 1;; esac; fi\n  exec "$@"\nfi\nexit 0\n';
   await writeFile(join(dir, 'codex'), codexStub); await chmod(join(dir, 'codex'), 0o755);
   await writeFile(join(dir, 'claude'), '#!/bin/sh\nexit 0\n'); await chmod(join(dir, 'claude'), 0o755);
-  const block = /```sh\n([\s\S]*?)\n```/.exec(renderWrapperAgent(provider).content)[1];
-  const env = { ...coreEnv(w.dirs), PATH: `${dir}:${process.env.PATH}`, provider, model, task_file: join(dir, 'task.txt'), out: join(dir, 'out'), ...(forwardRole && roleLine ? { role: roleLine } : {}) };
-  spawnSync('sh', ['-c', block], { env, cwd: w.dirs.project, encoding: 'utf8', timeout: 90000 });
-  return { code: (await readFile(join(dir, 'out.code'), 'utf8').catch(() => 'none')).trim(), err: await readFile(join(dir, 'out.err'), 'utf8').catch(() => '') };
+  // The wrapper has two shell blocks (L2 T6, S7): launch (detaches the attempt, prints `kairo-running: out=PATH`) and poll (run with that path, waits for the status file).
+  const [block, pollBlock] = [...renderWrapperAgent(provider).content.matchAll(/```sh\n([\s\S]*?)\n```/g)].map(match => match[1]);
+  const env = { ...coreEnv(w.dirs), PATH: `${dir}:${process.env.PATH}`, provider, model, task_file: handed ? handed[1] : join(dir, 'task.txt'), out: join(dir, 'out'), ...(handed ? { sha: handed[2] } : {}), ...(effortLine ? { effort: effortLine } : {}), ...(forwardRole && roleLine ? { role: roleLine } : {}) };
+  const launch = spawnSync('sh', ['-c', block], { env, cwd: w.dirs.project, encoding: 'utf8', timeout: 90000 });
+  const answerPath = /^kairo-running: out=(.+)$/m.exec(launch.stdout ?? '')?.[1];
+  if (!answerPath) return { launch, code: 'none', err: launch.stderr ?? '', pollRan: false };
+  // Polling never re-runs team exec (S7): the poll block gets only the path, and a `kairo` that records any call.
+  await mkdir(join(dir, 'poll-bin'));
+  await writeFile(join(dir, 'poll-bin', 'kairo'), '#!/bin/sh\ntouch "$0.ran"\nexit 97\n'); await chmod(join(dir, 'poll-bin', 'kairo'), 0o755);
+  const poll = spawnSync('sh', ['-c', pollBlock], { env: { PATH: `${join(dir, 'poll-bin')}:${process.env.PATH}`, out: answerPath }, cwd: w.dirs.project, encoding: 'utf8', timeout: 90000 });
+  return { launch, poll, code: String(poll.status), err: poll.stderr ?? '', pollRan: await stat(join(dir, 'poll-bin', 'kairo.ran')).then(() => true, () => false) };
 }
+
+// S10 (R3): a wrapper that ignores the hand-over lines (an older wrapper, or one that discards them) writes the prompt it was given, which carries no task. The current wrapper block
+// refuses before launching anything (no digest, so no `kairo team exec`); and the core's record of the hand-over for that execution id keeps the digest mandatory, so exec refuses a
+// launch with a wrong digest (task_digest_mismatch) and nothing runs: neither the omission nor a made-up digest is a way around the check.
+test('R3: a wrapper that ignores the hand-over lines is refused by the block, and exec refuses a wrong digest with task_digest_mismatch; nothing runs', async () => {
+  const w = await matrixWorld('rw-ignore-handover', { team: BUILDER_TEAM });
+  const out = drive(w, { events: [agentEvent('team-builder', { prompt: PROMPT })] });
+  const ran = await runWrapper(w, out.launches[0], { ignoreHandover: true });
+  assert.notEqual(ran.launch.status, 0);
+  assert.notEqual(ran.code, '0');
+  assert.match(ran.launch.stderr, /Missing hand-over digest/);
+  assert.doesNotMatch(ran.launch.stdout, /kairo-running/, 'nothing was launched');
+  // The core side: the same hand-over task with a digest that names no attempt.
+  const handed = /^kairo-task-file: (\/[^\n]+)\nkairo-task-sha256: ([0-9a-f]{64})\n/m.exec(out.launches[0].prompt);
+  const spawns = [], err = [];
+  const deps = { homeDir: w.dirs.harness, env: { PATH: process.env.PATH, CODEX_HOME: hermeticCodexHome }, isModelExecutable: async () => true, codexLoginStatus: async () => ({ state: 'chatgpt' }), stdin: [await readFile(handed[1])],
+    stderr: { write: c => { err.push(String(c)); } }, stdout: { write() {} }, spawn: (command, args) => { spawns.push({ command, args }); throw new Error('nothing may run'); } };
+  const wrong = handed[2].replace(/^./, c => (c === '0' ? '1' : '0'));
+  const code = await runTeamExecCli({ provider: 'codex', model: 'sol', cwd: w.dirs.project, noRecord: true, role: 'Builder', taskSha256: wrong }, deps);
+  assert.notEqual(code, 0);
+  assert.match(err.join(''), /task_digest_mismatch/);
+  assert.deepEqual(spawns, []);
+  const exec = (await rows(routingTracePath(w.dirs.harness, w.dirs.project))).filter(r => r.source === 'exec');
+  assert.deepEqual(exec, [], 'exec refused before any decision: no exec trace row');
+});
 
 async function acknowledgedSeatWorld(label) {
   const w = await matrixWorld(label, { team: [['Quality Lead', QL]], pools: { 'Quality Lead': [QL] } });
@@ -82,6 +119,7 @@ for (const [row, role, make] of CASES) {
       assert.match(launched.prompt, new RegExp(`^kairo-role: ${role}\\r?$`, 'm'), 'the core-resolved role travels with the launch');
       const ran = await runWrapper(w, launched, { forwardRole });
       assert.equal(ran.code, '0', ran.err);
+      assert.equal(ran.pollRan, false, 'the poll block never runs team exec again');
       const exec = (await rows(routingTracePath(w.dirs.harness, w.dirs.project))).filter(r => r.source === 'exec');
       assert.ok(exec.length >= 1, 'exec wrote its trace row');
       if (row === 'P12u') for (const r of exec) { assert.equal(r.routingClass, 'operational'); assert.equal(r.override, true); }
@@ -94,6 +132,7 @@ test('G1: a delegation without a task id runs through team exec bound to its rol
   const out = drive(w, { events: [agentEvent('team-builder')] });
   const ran = await runWrapper(w, out.launches[0]);
   assert.equal(ran.code, '0', ran.err);
+  assert.equal(ran.pollRan, false, 'the poll block never runs team exec again');
   const exec = (await rows(routingTracePath(w.dirs.harness, w.dirs.project))).filter(r => r.source === 'exec');
   assert.ok(exec.length >= 1 && exec.every(r => r.role === 'Builder'), JSON.stringify(exec));
 });
@@ -102,7 +141,7 @@ test('G1: a delegation without a task id runs through team exec bound to its rol
 test('a launch with no task marker still carries the role the route resolved', async () => {
   const w = await matrixWorld('rw-nomark', { team: BUILDER_TEAM });
   const out = drive(w, { events: [agentEvent('team-builder')] });
-  assert.match(out.launches[0].prompt, /^kairo-model: sol\nkairo-provider: codex\nkairo-effort: medium\nkairo-role: Builder\nKairo-Execution-Id: [0-9a-f-]+\nDo the work\.$/);
+  assert.match(out.launches[0].prompt, /^kairo-model: sol\nkairo-provider: codex\nkairo-effort: medium\n(?:kairo-task-file: [^\n]+\nkairo-task-sha256: [0-9a-f]{64}\n)kairo-role: Builder\nKairo-Execution-Id: [0-9a-f-]+\n$/);
 });
 
 // ---- the gate keeps its rule: a role the team does not have is still denied, and a prompt cannot name a route the role lacks ----------------------
@@ -110,7 +149,7 @@ function execIn(w, { options = {}, task }) {
   const spawns = [], err = [];
   const deps = { homeDir: w.dirs.harness, env: { PATH: process.env.PATH, CODEX_HOME: hermeticCodexHome }, isModelExecutable: async () => true, codexLoginStatus: async () => ({ state: 'chatgpt' }), /* fake status: never run the real codex */ stdin: [Buffer.from(task)], stderr: { write: c => { err.push(String(c)); } }, stdout: { write() {} },
     spawn: (command, args) => { spawns.push({ command, args }); const c = new EventEmitter(); c.stdout = new EventEmitter(); c.stderr = new EventEmitter(); setImmediate(() => c.emit('close', 0, null)); return c; } };
-  return runTeamExecCli({ provider: 'codex', model: 'sol', cwd: w.dirs.project, noRecord: true, ...options }, deps).then(code => ({ code, spawns, err: err.join('') }));
+  return handedExec({ provider: 'codex', model: 'sol', cwd: w.dirs.project, noRecord: true, ...options }, deps).then(code => ({ code, spawns, err: err.join('') }));
 }
 
 test('a linked team exec with no role and no role line is still denied by P17', async () => {
@@ -199,7 +238,8 @@ for (const [agent, role, mode] of [['team-explorer', 'Explorer', 'read-only'], [
     assert.match(launched.prompt, new RegExp(`^kairo-role: ${role}$`, 'm'));
     assert.match(launched.prompt, /^Kairo-Execution-Id: [0-9a-f-]{36}$/m);
     assert.equal('model' in launched, false, 'the wrapper gets no model alias of the work');
-    assert.match(launched.prompt, /Do the work\.$/);
+    assert.equal(launched.prompt.includes('Do the work.'), false, 'the wrapper prompt carries no task text (R1)');
+    assert.match(handedTask(launched), /Do the work\.$/, 'the task is the hand-over bytes');
   });
 }
 
@@ -285,7 +325,7 @@ test('containment: a linked Reviewer routed to Claude (another provider wrote fo
   assert.equal(out.outcomes[0].denied, null);
   assert.equal(out.launches[0].subagent_type, 'kairo-claude');
   assert.match(out.launches[0].prompt, /^kairo-role: Reviewer$/m);
-  assert.match(out.launches[0].prompt, /^Kairo-Task-Id: task-1$/m, 'the task identity travels with the launch');
+  assert.match(handedTask(out.launches[0]), /^Kairo-Task-Id: task-1$/m, 'the task identity travels with the launch, in the hand-over bytes and never in the wrapper prompt');
 });
 
 test('containment: independence is unchanged: when Claude wrote for the task and is the only reviewer provider, the Reviewer is still refused (P10) and nothing is launched', async () => {

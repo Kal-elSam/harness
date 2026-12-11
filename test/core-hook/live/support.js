@@ -1,6 +1,7 @@
 // Shared assertions for the live core -> hook -> simulated launch tests. Every assertion is about the EFFECTIVE launch: the
 // input that reached the host launch (or the denial the host would have shown), not the directive the hook received.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { drive, negotiated, routeArgvs, factsOf } from './drive.js';
 export { drive, negotiated, routeArgvs, factsOf };
 export { agentEvent, reviewPrompt } from './drive.js';
@@ -29,3 +30,12 @@ export function assertDenied(out, index, code, row, message = '') {
 export function assertNoAccounting(out, message = '') {
   assert.deepEqual([...ran(out, 'record-launch'), ...ran(out, 'record-outcome')], [], `${message} no ledger rows were written`);
 }
+
+/**
+ * S10 (R1): the task of a redirected wrapper launch travels as data, never in the wrapper prompt. These are the bytes the hook handed over for the launch (the role and
+ * execution id lines, then the task unchanged), read from the private hand-over file the prompt names, or undefined when the prompt names no file.
+ */
+export const handedTask = launched => {
+  const file = /^kairo-task-file: (\/[^\n]+)$/m.exec(launched?.prompt ?? '')?.[1];
+  return file === undefined ? undefined : readFileSync(file, 'utf8');
+};

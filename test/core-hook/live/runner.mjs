@@ -4,11 +4,20 @@
 // alternative core) under a scratch HOME, HARNESS_HOME and TMPDIR. The host launch (the last `next`) is a recorder: no model runs.
 // Fault injection mutates or replaces the REAL core answer of one numbered route call, so a tampered directive still carries the
 // attempt id the hook generated. Output: one JSON line with what reached the host launch, what was denied and what the hook ran.
-import { readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { readFileSync, writeFileSync, rmSync, existsSync, mkdirSync } from 'node:fs';
+import { join, dirname } from 'node:path';
 import { spawn } from 'node:child_process';
 
 const scenario = JSON.parse(readFileSync(process.env.T2_SCENARIO, 'utf8'));
 const { register } = await import(scenario.registerTs);
+
+// L47 (R3-002): the hook asks check-agent about the wrapper a launch is about to dispatch to. An installed wrapper pins its own model in its definition (`model: haiku`), so billing
+// resolves it without a parent message; the scratch HOME has no definitions, so the fixture installs the two transport wrappers exactly as a real install renders them (never over a file a scenario wrote).
+const { renderWrapperAgent } = await import(new URL('../../../src/global/hosts/claude-code.js', import.meta.url).href);
+for (const provider of ['codex', 'claude']) {
+  const file = join(scenario.coreEnv.HOME, '.claude', 'agents', `kairo-${provider}.md`);
+  if (!existsSync(file)) { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, renderWrapperAgent(provider).content); }
+}
 
 const MUTATIONS = {
   expired: d => ({ ...d, stamps: { ...d.stamps, issuedAt: new Date(Date.now() - 600_000).toISOString(), expiresAt: new Date(Date.now() - 300_000).toISOString() } }),
@@ -46,12 +55,14 @@ let routeCount = 0;
 let queue = Promise.resolve();
 // check-agent is read-only (it takes no lock), so it runs at once instead of waiting behind queued fire-and-forget writes: since L12 the hook
 // denies a launch whose check-agent does not answer within its deadline, and time spent in this harness queue is not core time.
-function runKairo(argv, timeoutMs = 60000) {
+function runKairo(argv, timeoutMs = 60000, stdin = undefined) {
   const start = argv[2] === 'check-agent' ? Promise.resolve() : queue;
   const job = start.then(() => new Promise(resolve => {
     const started = performance.now();
     const child = spawn(process.execPath, [scenario.kairoBin, ...argv.slice(1)], { cwd: scenario.project, env: scenario.coreEnv });
     let stdout = '', stderr = '', timedOut = false;
+    // L2 U1: the real transport carries `stdin` to the process (the hook hands a wrapper task to `kairo team task-stash` this way); this runner dropped it.
+    if (stdin !== undefined) child.stdin.end(stdin);
     const timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, timeoutMs);
     child.stdout.on('data', chunk => { stdout += chunk; });
     child.stderr.on('data', chunk => { stderr += chunk; });
@@ -111,7 +122,7 @@ const $ = {
       if (sub === 'route' && argv.includes('--launch-protocol')) { routeCount++; routeCalls.push(''); }
       return { exitCode: 0, stdout: '', stderr: '', timedOut: true };
     }
-    const answer = await runKairo(argv, options?.timeoutMs);
+    const answer = await runKairo(argv, options?.timeoutMs, options?.stdin);
     return faulty(argv, answer);
   }, spawn: async () => ({ [Symbol.asyncIterator]: async function* () {} }) },
   // The Claude session and its transcript (L11): the hook hands both, with the tool_use id of the call, to check-agent.

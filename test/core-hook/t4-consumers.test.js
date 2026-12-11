@@ -20,6 +20,7 @@ guardActiveCheckouts();
 import { containmentFake } from '../helpers/containment-fake.mjs';
 
 const { runTeamExecCli } = await import(new URL('../../src/global/team/team-exec.js', import.meta.url).href);
+const { handedExec } = await import('./handover.js');
 const { createConversationService } = await import(new URL('../../src/global/team/service.js', import.meta.url).href);
 
 const ENABLED = { schema: 'kairo.admission-contract/v1', contract: 1, enabled: true, activatedAt: '2026-11-06T00:00:00.000Z', coreCommit: 'fixture', pluginVersion: 'fixture' };
@@ -33,11 +34,11 @@ async function effective(label, options) {
 
 function execFor(w, extra) {
   const spawns = [], err = [];
-  const deps = { homeDir: w.dirs.harness, env: { PATH: process.env.PATH, CODEX_HOME: hermeticCodexHome }, isModelExecutable: async () => true, codexLoginStatus: async () => ({ state: 'chatgpt' }), /* fake status: never run the real codex */ containmentDeps: containmentFake(), verifyCodexReadOnlySandbox: async () => ({ verified: true }), /* B2 test seam: no real sandbox canary */ stdin: [Buffer.from('work')],
+  const deps = { homeDir: w.dirs.harness, env: { PATH: process.env.PATH, CODEX_HOME: hermeticCodexHome }, isModelExecutable: async () => true, codexLoginStatus: async () => ({ state: 'chatgpt' }), /* fake status: never run the real codex */ containmentDeps: containmentFake(), verifyCodexReadOnlySandbox: async () => ({ verified: true }), /* B2 test seam: no real sandbox canary */ stdin: [Buffer.from('Kairo-Execution-Id: 11111111-2222-4333-8444-555555555555\nwork')],
     stderr: { write: c => { err.push(String(c)); } }, stdout: { write: () => {} },
     spawn: (command, args) => { spawns.push({ command, args }); const child = new EventEmitter(); child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
       setImmediate(() => { child.stdout.emit('data', Buffer.from('ok')); child.emit('close', 0, null); }); return child; } };
-  return runTeamExecCli({ noRecord: true, cwd: w.dirs.project, launchProtocol: V1, ...extra }, deps).then(code => ({ code, spawns, err }));
+  return handedExec({ noRecord: true, cwd: w.dirs.project, launchProtocol: V1, ...extra }, deps).then(code => ({ code, spawns, err }));
 }
 function serviceFor(w) {
   const service = createConversationService({ homeDir: w.dirs.harness, resolveRoot: async () => w.dirs.project, listRunRecords: async () => [], readUsageSamples: async () => [],

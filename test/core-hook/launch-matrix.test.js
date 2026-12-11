@@ -230,8 +230,9 @@ test('the real bin/kairo.js parses the negotiation flags, and team exec denies b
   assert.equal(w.directive('team-builder', { originalProvider: 'codex' }).json.row, 'P16');
   const { spawnSync } = await import('node:child_process');
   const { KAIRO_BIN, coreEnv } = await import('./helpers.js');
-  const ran = spawnSync(process.execPath, [KAIRO_BIN, 'team', 'exec', '--provider', 'codex', '--model', 'sol', '--role', 'Builder', '--cwd', w.dirs.project, '--no-record', '--launch-protocol', V1],
-    { cwd: w.dirs.project, env: coreEnv(w.dirs), input: 'work', encoding: 'utf8', timeout: 60000 });
+  // S11: the core decides a governed launch once, at the hand-over (task-stash), and exec only runs the attempt it names. The real CLI denies there.
+  const ran = spawnSync(process.execPath, [KAIRO_BIN, 'team', 'task-stash', '--provider', 'codex', '--model', 'sol', '--role', 'Builder', '--cwd', w.dirs.project],
+    { cwd: w.dirs.project, env: coreEnv(w.dirs), input: 'Kairo-Execution-Id: 11111111-2222-4333-8444-555555555555\nwork', encoding: 'utf8', timeout: 60000 });
   assert.notEqual(ran.status, 0);
-  assert.match(ran.stderr, /^Launch denied \(WAIT_FOR_AVAILABLE_PROVIDER, P16\): nothing was launched\.$/m);
+  assert.match(ran.stderr, /kairo: Launch denied \(WAIT_FOR_AVAILABLE_PROVIDER, P16\): nothing was launched\.$/m);
 });

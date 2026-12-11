@@ -9,7 +9,7 @@ import { mkdirSync, symlinkSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { matrixWorld, BUILDER_TEAM, ACTIVE, WORKTREE, scratch, coreEnv } from './helpers.js';
 import { guardActiveCheckouts } from '../core-hook-t0/guard.js';
-import { drive, agentEvent, reviewPrompt, negotiated, normalized, routeArgvs } from './live/support.js';
+import { drive, agentEvent, reviewPrompt, negotiated, normalized, routeArgvs, handedTask } from './live/support.js';
 
 guardActiveCheckouts();
 
@@ -48,11 +48,15 @@ async function side(label, team, contract, exhaust) {
   if (exhaust) await w.exhaust('codex', 'sol');
   return w;
 }
-const view = (w, out, legacyRoutesOnly = false) => normalized(JSON.parse(JSON.stringify({ launches: out.launches, denied: out.outcomes.map(o => o.denied ?? null),
+// S10 (R1): the prompt of a redirected wrapper launch no longer carries the task; the task is the hand-over bytes the prompt names. The comparison rejoins them (without the role and
+// execution id lines the prompt already carries), so it still compares the effective launch: the task the wrapper receives is the legacy one, byte for byte.
+const withHandedTask = launch => { const handed = handedTask(launch); return handed === undefined ? launch : { ...launch, prompt: launch.prompt + handed.replace(/^(?:kairo-role: [^\n]*\n)?Kairo-Execution-Id: [^\n]*\n/, '') }; };
+const view = (w, out, legacyRoutesOnly = false) => normalized(JSON.parse(JSON.stringify({ launches: out.launches.map(withHandedTask), denied: out.outcomes.map(o => o.denied ?? null),
   routes: routeArgvs(out).filter(argv => !legacyRoutesOnly || !argv.includes('--launch-protocol')) }).replaceAll(w.dirs.project, '<project>')
   // G1 (intentional, additive): the current hook also writes the provider, the route effort and the route role as metadata lines of a bridge launch. Every
   // other byte of the launch is compared as before, so the differential still proves the effective launch is the legacy one apart from those lines.
-  .replace(/kairo-(?:provider|effort|role): [^\\"]*\\n/g, '')));
+  // L2 U1 (intentional, additive): the hook also hands the task over as data, so a bridge launch carries two reference lines (task file and its digest); the task bytes are unchanged.
+  .replace(/kairo-(?:provider|effort|role|task-file|task-sha256): [^\\"]*\\n/g, '')));
 
 const CASES = [
   ['contract disabled (inactive envelope), Builder team', BUILDER_TEAM, DISABLED, false],
@@ -84,19 +88,25 @@ for (const [name, team, contract, exhaust, containsReadOnly] of CASES) test(`leg
   const expectedDenied = viewOld.denied.map((old, i) => viewNew.denied[i] === null ? old : viewNew.denied[i]);
   // L13 (R1, owner decision L10): a native Claude subagent (not a wrapper, not a gentle-ai actor) whose legacy route is not a valid ROUTED answer is denied by the closed X7 instead of
   // launching unchanged. Those events are the only denials: each must be such a native subagent.
+  // L47: an inactive contract denies a launch that would reach a bridge wrapper (kairo-codex, the contained kairo-claude) before dispatch with `handover_unavailable` and the activation command;
+  // such a launch is no longer a legacy launch, so it is the second kind of denial here (the wrapper runs only a hand-over, which exists only under an effective activation).
+  const handoverDenied = [];
   events.forEach((event, i) => {
     if (viewNew.denied[i] === null) return;
+    if (/^Launch denied \(handover_unavailable\): kairo-(?:codex|claude) runs only a task hand-over/.test(viewNew.denied[i])) {
+      assert.match(viewNew.denied[i], /kairo team admission activate --hook-protocol kairo\.launch-directive\/v1/, `${event.subagent_type}: the denial names the activation command`);
+      handoverDenied.push(i);
+      return;
+    }
     assert.match(viewNew.denied[i], /\(CONTAINMENT_UNVERIFIED, X7\)/, `${event.subagent_type}: the denial is the closed X7`);
     assert.ok(native(event), `${event.subagent_type}: only a native Claude subagent is denied here`);
   });
   if (containsReadOnly) {
     // L11 (N1): the legacy route answer carries the containment of a read-only role, so the Reviewer launch the old hook made natively runs through the contained kairo-claude wrapper.
     // That one launch is the only other difference; every other launch is identical.
-    const index = viewNew.launches.findIndex((launch, j) => launch.subagent_type === 'kairo-claude' && expectedLaunches[j].subagent_type !== 'kairo-claude');
-    assert.ok(index >= 0, 'a read-only role is launched through the contained wrapper');
-    assert.match(viewNew.launches[index].prompt, /^kairo-model: sonnet\nKairo-Execution-Id: <id>\n/);
-    assert.ok(viewNew.launches[index].prompt.endsWith(expectedLaunches[index].prompt), 'the wrapper carries the unchanged task prompt');
-    expectedLaunches[index] = viewNew.launches[index];
+    // L47: with the contract inactive that contained wrapper is denied before dispatch (handover_unavailable) instead of launched, so the read-only Reviewer event is the one handover denial.
+    assert.deepEqual(handoverDenied, [events.findIndex(event => event.subagent_type === 'team-reviewer-codex')], 'the read-only Reviewer launch is denied before dispatch');
+    assert.match(viewNew.denied[handoverDenied[0]], /^Launch denied \(handover_unavailable\): kairo-claude runs only a task hand-over/, 'the contained wrapper is the one that needs the hand-over');
   }
   assert.deepEqual(viewNew, { ...viewOld, launches: expectedLaunches, denied: expectedDenied, routes: viewNew.routes }, 'the effective launches and denials are identical');
   assert.deepEqual(view(wNew, after, true).routes, view(wOld, before).routes, 'the legacy route reads (argv) are identical, one per launch that makes one');

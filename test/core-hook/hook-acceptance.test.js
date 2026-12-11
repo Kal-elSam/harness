@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { matrixWorld, BUILDER_TEAM, SOL, ACTIVE } from './helpers.js';
 import { guardActiveCheckouts } from '../core-hook-t0/guard.js';
-import { drive, agentEvent, reviewPrompt, negotiated, routeArgvs, factsOf, directivesOf, ran, assertLaunchedUnchanged, assertDenied, assertNoAccounting } from './live/support.js';
+import { drive, agentEvent, reviewPrompt, negotiated, routeArgvs, factsOf, directivesOf, ran, assertLaunchedUnchanged, assertDenied, assertNoAccounting, handedTask } from './live/support.js';
 
 guardActiveCheckouts();
 
@@ -23,7 +23,11 @@ test('valid current directive: applied exactly once, with one negotiated query a
   assert.equal(out.launches.length, 1);
   assert.equal(out.launches[0].subagent_type, 'kairo-codex');
   const attempt = factsOf(negotiated(out)[0]).attemptId;
-  assert.equal(out.launches[0].prompt, `kairo-model: sol\nkairo-provider: codex\nkairo-effort: medium\nkairo-role: Builder\nKairo-Execution-Id: ${attempt}\n${event.prompt}`);
+  // L2 U1 (S10 R1): the hook hands the task over as data, so two reference lines follow the route lines and the launched prompt carries NO task text; the hand-over bytes are
+  // the role and execution id lines followed by the task unchanged.
+  assert.match(out.launches[0].prompt, /kairo-effort: medium\nkairo-task-file: \/[^\n]+\nkairo-task-sha256: [0-9a-f]{64}\nkairo-role: Builder/);
+  assert.equal(out.launches[0].prompt.replace(/kairo-task-file: [^\n]+\nkairo-task-sha256: [0-9a-f]{64}\n/, ''), `kairo-model: sol\nkairo-provider: codex\nkairo-effort: medium\nkairo-role: Builder\nKairo-Execution-Id: ${attempt}\n`);
+  assert.equal(handedTask(out.launches[0]), `kairo-role: Builder\nKairo-Execution-Id: ${attempt}\n${event.prompt}`);
   // One negotiated query, no legacy route read, no status query: a valid complete directive needs nothing else.
   assert.equal(negotiated(out).length, 1);
   assert.equal(routeArgvs(out).length, 1);
@@ -88,7 +92,7 @@ test('linked Reviewer with the contract active: redirected to the independent pr
   assert.equal(directive.target.containment, 'read-only');
   assert.equal(out.launches[0].subagent_type, 'kairo-claude');
   assert.match(out.launches[0].prompt, /^kairo-model: sonnet$/m, 'effective launch is the core target');
-  assert.match(out.launches[0].prompt, /^Kairo-Task-Id: /m, 'the task identity travels with the contained launch');
+  assert.match(handedTask(out.launches[0]), /^Kairo-Task-Id: /m, 'the task identity travels with the contained launch (in the hand-over bytes, never in the wrapper prompt)');
   assert.equal(ran(out, 'record-launch').length, 1);
 });
 

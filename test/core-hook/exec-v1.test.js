@@ -14,11 +14,12 @@ process.env.CODEX_HOME = hermeticCodexHome;
 process.on("exit", () => hermeticRm(hermeticCodexHome, { recursive: true, force: true }));
 
 const { runTeamExecCli } = await import(new URL('../../src/global/team/team-exec.js', import.meta.url).href);
+const { handedExec } = await import('./handover.js');
 
 function harness(w) {
   const spawns = [], err = [], out = [];
   const deps = {
-    homeDir: w.dirs.harness, env: { PATH: process.env.PATH, CODEX_HOME: hermeticCodexHome }, isModelExecutable: async () => true, codexLoginStatus: async () => ({ state: 'chatgpt' }), /* fake status: never run the real codex */ stdin: [Buffer.from('do the work')],
+    homeDir: w.dirs.harness, env: { PATH: process.env.PATH, CODEX_HOME: hermeticCodexHome }, isModelExecutable: async () => true, codexLoginStatus: async () => ({ state: 'chatgpt' }), /* fake status: never run the real codex */ stdin: [Buffer.from('kairo-role: Builder\nKairo-Execution-Id: 11111111-2222-4333-8444-555555555555\ndo the work')],
     stderr: { write: chunk => { err.push(String(chunk)); } }, stdout: { write: chunk => { out.push(String(chunk)); } },
     spawn: (command, args) => {
       spawns.push({ command, args });
@@ -29,7 +30,7 @@ function harness(w) {
   };
   return { deps, spawns, err };
 }
-const run = (w, extra, h = harness(w)) => runTeamExecCli({ provider: 'codex', model: 'sol', role: 'Builder', cwd: w.dirs.project, noRecord: true, ...extra }, h.deps).then(code => ({ code, ...h }));
+const run = (w, extra, h = harness(w)) => handedExec({ provider: 'codex', model: 'sol', role: 'Builder', cwd: w.dirs.project, noRecord: true, ...extra }, h.deps).then(code => ({ code, ...h }));
 
 test('negotiated exec: a denial stops before any spawn', async () => {
   const w = await matrixWorld('exec-deny', { team: BUILDER_TEAM });
@@ -67,7 +68,8 @@ test('negotiated exec: an explicit contract_inactive envelope keeps the legacy p
   assert.match(r.spawns[0].command, /codex/);
 });
 
-test('negotiated exec: a corrupt contract refuses a task-marked launch and keeps legacy for an unmarked one', async () => {
+// S12 (supersedes MA2 F5): the unmarked launch no longer keeps legacy under a corrupt contract (a degraded X7 continuity): its scope cannot be resolved, so it is refused too.
+test('negotiated exec: a corrupt contract refuses a task-marked launch and an unmarked one alike (S12: no degraded continuity)', async () => {
   const w = await matrixWorld('exec-corrupt', { team: BUILDER_TEAM });
   await w.setContract('{not json');
   const marked = await run(w, { launchProtocol: V1, taskId: 'task-1' });
@@ -75,7 +77,9 @@ test('negotiated exec: a corrupt contract refuses a task-marked launch and keeps
   assert.equal(marked.spawns.length, 0);
   assert.match(marked.err.join(''), /contract_corrupt/);
   const unmarked = await run(w, { launchProtocol: V1 });
-  assert.equal(unmarked.spawns.length, 1);
+  assert.notEqual(unmarked.code, 0);
+  assert.equal(unmarked.spawns.length, 0);
+  assert.match(unmarked.err.join(''), /ADMISSION_STATE_UNKNOWN, X3/);
 });
 
 test('exec without negotiation is the legacy path while the contract is enabled without an activation record (S121: an effective activation makes V1 mandatory)', async () => {
@@ -90,7 +94,8 @@ test('exec without negotiation is the legacy path while the contract is enabled 
     if (args.launchProtocol === undefined) return { decision: 'ROUTED', role: args.role, provider: 'codex', model: { modelId: 'sol' } };
     calls.push(args); throw new Error('must not be called');
   };
-  const r = await run(w, {}, h);
+  // Not handed over on purpose: with no activation the contract does not govern this launch, so exec's plain legacy path is what is under test.
+  const r = { code: await runTeamExecCli({ provider: 'codex', model: 'sol', role: 'Builder', cwd: w.dirs.project, noRecord: true }, h.deps), ...h };
   assert.equal(r.code, 0);
   assert.equal(calls.length, 0);
   assert.match(r.spawns[0].command, /codex/, 'legacy exec launches the caller selection even when its provider is marked exhausted');

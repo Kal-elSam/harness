@@ -73,6 +73,7 @@ import { runCore } from './helpers.js';
 import { routingTracePath, traceRowDeclaresCredit } from '../../src/global/team/routing-trace.js';
 import { EventEmitter } from 'node:events';
 import { readFile } from 'node:fs/promises';
+const { handedExec } = await import('./handover.js');
 
 const rowsOf = async path => (await readFile(path, 'utf8').catch(() => '')).split('\n').filter(Boolean).map(line => JSON.parse(line));
 const MARKED = { override: true, capabilityUsed: 'unverified' };
@@ -108,18 +109,20 @@ test('R1 on the real state through the plugin: the linked review runs as P12u wi
   for (const row of ledger) assert.deepEqual(markers(row), MARKED, `ledger ${row.source}`);
 });
 
-test('R3 pilot on the real state: no contract, the generated agent kairo-explorer on the assigned seat: trace and ledger rows carry the markers', async t => {
+test('R3 pilot on the real state: no contract, the generated agent kairo-explorer on the assigned seat: the bridge wrapper is denied before dispatch and no launch row is written', async t => {
+  // L47: an inactive contract denies the bridge wrapper (kairo-claude) before dispatch with `handover_unavailable` and the activation command; it no longer launches on the legacy route, so no trace or
+  // ledger row of a launch (and none that could carry the unverified markers) exists. (Under an active contract this unlinked Explorer has no P12u row: the core answers directive_invalid, as at the old tip.)
   const w = await realFlowWorld(t, { assignments: ASSIGN, contract: false });
   const synced = runCore(w.dirs, ['team', 'roles', 'sync', '--host', 'claude-code', '--yes', '--cwd', w.h.root]);
   assert.equal(synced.status, 0, synced.stdout + synced.stderr);
   const out = drive(w, { events: [agentEvent('kairo-explorer', { prompt: 'Map the code.' })] });
-  assert.equal(out.outcomes.filter(o => !o.op)[0].launchedOnHost, 1);
-  const traces = (await rowsOf(routingTracePath(w.h.home, w.h.root))).filter(r => r.source === 'hook' || r.source === 'outcome');
-  assert.ok(traces.length >= 1);
-  for (const row of traces) assert.deepEqual(markers(row), MARKED, `trace ${row.source}`);
+  const [outcome] = out.outcomes.filter(o => !o.op);
+  assert.equal(outcome.launchedOnHost, 0);
+  assert.equal(out.launches.length, 0);
+  assert.match(outcome.denied, /^Launch denied \(handover_unavailable\): kairo-claude runs only a task hand-over/);
+  assert.match(outcome.denied, /kairo team admission activate --hook-protocol kairo\.launch-directive\/v1/);
   const ledger = (await rowsOf(w.ledgerPath)).filter(r => r.source === 'launch' || r.source === 'outcome');
-  assert.ok(ledger.length >= 2);
-  for (const row of ledger) assert.deepEqual(markers(row), MARKED, `ledger ${row.source}`);
+  assert.deepEqual(ledger, [], 'nothing was launched, so no ledger row exists');
 });
 
 /** One real team exec of the linked Quality Lead review on claude-haiku-5-5, with a stubbed spawn. Returns the exit code and the spawn count. */
@@ -128,7 +131,7 @@ async function execQualityLead(w, model = 'claude-haiku-5-5') {
   const spawns = [], errs = [], answers = [];
   const deps = { homeDir: w.h.home, readTeamRoute: async args => { const answer = await readTeamRoute(args); answers.push(answer); return answer; }, env: { PATH: process.env.PATH }, isModelExecutable: async () => true, containmentDeps: containmentFake(), stdin: [Buffer.from('Review it.\nKairo-Task-Id: task-1\n')], stderr: { write: m => errs.push(String(m)) }, stdout: { write() {} },
     spawn: (command) => { spawns.push(command); const c = new EventEmitter(); c.stdout = new EventEmitter(); c.stderr = new EventEmitter(); setImmediate(() => c.emit('close', 0, null)); return c; } };
-  const code = await runTeamExecCli({ provider: 'claude', model, role: 'Quality Lead', cwd: w.h.root }, deps);
+  const code = await handedExec({ provider: 'claude', model, role: 'Quality Lead', cwd: w.h.root }, { ...deps, stdin: [Buffer.from('Kairo-Task-Id: task-1\nKairo-Execution-Id: 11111111-2222-4333-8444-555555555555\nwork')] });
   return { code, spawns: spawns.length, answers, ...(code ? { errs } : {}) };
 }
 const execLaunchRows = async w => (await rowsOf(w.ledgerPath)).filter(r => r.source === 'launch' && r.modelId === 'claude-haiku-5-5');
