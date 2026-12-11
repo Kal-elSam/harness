@@ -1281,6 +1281,76 @@ test('billing (L11): an inherited-model denial naming the requested, resolved an
   expect(w.calls).toEqual([])
 })
 
+// Public-preview blocker A: a billing denial caused by a failed parent lookup records the core's metadata-only diagnostic and the hook's own facts (where the path came from,
+// which parts it held) in the trace row, so a wrong path or session can be told from a transcript not yet written. Never the path, never a wait or a retry.
+const parentFailure = 'Kairo billing denied this launch: a launch without an explicit model is blocked by billing (unknown): The assistant message that issued this Agent call is not in the parent session transcript. (requested: none; resolved: none; served: unknown)'
+const coreDiagnostic = { bytes: 1234, mtimeMs: 1781172000123.5, tailTruncated: false, parsed: 3, shaped: 3, assistant: 2, torn: 0, lastLineTorn: false, lastRowAt: '2026-12-11T10:00:01.000Z',
+  sessionIdInRows: 'mismatch', toolUseIdRef: 'a1b2c3d4', idMentionedElsewhere: false, checkedAt: '2026-12-11T10:00:02.000Z' }
+const parentFailureAnswer = (diagnostic?: unknown) => ok({ allowed: false, reason: parentFailure, code: 'billing_blocked',
+  billing: { code: 'billing_blocked', state: 'unknown', reason: 'parent_message_absent', source: 'effective_model', ...(diagnostic ? { diagnostic } : {}) }, model: { requested: null, resolved: null, served: null, effective: null, source: 'inherited' } })
+function parentTraceWorld(on: On, answer: unknown, session: { id?: string, transcriptPath?: string } = {}) {
+  const processes: string[][] = [], traces: any[] = [], calls: Array<Record<string, unknown>> = []
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.id', () => ({ value: session.id ?? '' }))
+  on('session.info', () => ({ value: { transcriptPath: session.transcriptPath ?? '' } }))
+  on('ui.toast', () => ({ value: undefined }))
+  on('process.run', (_, e) => {
+    const argv = e.argv as string[]
+    if (isNegotiated(argv)) return inactiveEnvelope(argv)
+    if (argv[2] === 'record-trace') { traces.push(JSON.parse(argv[4])); return { value: ok('') } }
+    processes.push(argv)
+    if (argv[2] === 'check-agent') return { value: answer as never }
+    return { value: ok({ decision: 'ROUTED', provider: 'claude', targetAgent: 'team-builder', targetModel: 'sonnet', containment: null }) }
+  })
+  on('tool.call', (_, e) => { const { tool_use_id, ...input } = e; calls.push(input); return { result: {} } })
+  return { processes, traces, calls }
+}
+const deniedRows = (w: { traces: any[] }) => w.traces.filter(row => row.routingDecision?.kind === 'denied')
+
+test('billing diagnostic: a parent-lookup denial records the core diagnostic and the hook facts (engine path) in its trace row; the denial text is the core text and nothing launches', async ($, on) => {
+  const w = parentTraceWorld(on, parentFailureAnswer({ ...coreDiagnostic, transcriptPath: TRANSCRIPT, text: 'SENTINEL' }), { id: 'sess-1', transcriptPath: TRANSCRIPT })
+  await $.session.start({ cwd: '/tmp/project', surface: null, isInteractive: false })
+  const result = await $.tool.call(agent())
+  expect(result.deny).toBe(parentFailure)
+  expect(w.calls).toEqual([])
+  expect(deniedRows(w)).toHaveLength(1)
+  expect(deniedRows(w)[0].parentDiagnostic).toEqual({ ...coreDiagnostic, pathSource: 'engine', hasSessionId: true, hasTranscriptPath: true, hasToolUseId: true })
+  expect(JSON.stringify(w.traces)).not.toContain(TRANSCRIPT)
+  expect(JSON.stringify(w.traces)).not.toContain('SENTINEL')
+  expect(w.processes.filter(argv => argv[2] === 'check-agent')).toHaveLength(1)
+})
+
+test('billing diagnostic: the event fields win over the engine session, and a session without a transcript is recorded as none', async ($, on) => {
+  const first = parentTraceWorld(on, parentFailureAnswer(coreDiagnostic), { id: 'sess-engine', transcriptPath: '/home/user/.claude/projects/-engine/e.jsonl' })
+  await $.session.start({ cwd: '/tmp/project', surface: null, isInteractive: false })
+  await $.tool.call({ ...agent(), session_id: 'sess-event', transcript_path: TRANSCRIPT } as never)
+  expect(deniedRows(first)[0].parentDiagnostic).toMatchObject({ pathSource: 'event', hasSessionId: true, hasTranscriptPath: true, hasToolUseId: true })
+  expect(first.processes.find(argv => argv[2] === 'check-agent')).toEqual(expect.arrayContaining(['--session-id', 'sess-event', '--transcript-path', TRANSCRIPT]))
+})
+
+test('billing diagnostic: without a transcript the hook facts say none and no parent flag is passed', async ($, on) => {
+  const w = parentTraceWorld(on, parentFailureAnswer(coreDiagnostic), { id: 'sess-1' })
+  await $.session.start({ cwd: '/tmp/project', surface: null, isInteractive: false })
+  await $.tool.call(agent())
+  expect(deniedRows(w)[0].parentDiagnostic).toMatchObject({ pathSource: 'none', hasSessionId: true, hasTranscriptPath: false, hasToolUseId: true })
+  expect(w.processes.find(argv => argv[2] === 'check-agent')).not.toContain('--transcript-path')
+})
+
+test('billing diagnostic: a billing denial without a core diagnostic, and an allowed launch, add nothing to their trace rows', async ($, on) => {
+  const denied = parentTraceWorld(on, parentFailureAnswer(), { id: 'sess-1', transcriptPath: TRANSCRIPT })
+  await $.session.start({ cwd: '/tmp/project', surface: null, isInteractive: false })
+  expect((await $.tool.call(agent())).deny).toBe(parentFailure)
+  expect(deniedRows(denied)).toHaveLength(1)
+  expect('parentDiagnostic' in deniedRows(denied)[0]).toBe(false)
+})
+
+test('billing diagnostic: an allowed launch records no parent diagnostic', async ($, on) => {
+  const w = parentTraceWorld(on, ok({ allowed: true }), { id: 'sess-1', transcriptPath: TRANSCRIPT })
+  await $.session.start({ cwd: '/tmp/project', surface: null, isInteractive: false })
+  expect((await $.tool.call(agent())).deny).toBeUndefined()
+  expect(JSON.stringify(w.traces)).not.toContain('parentDiagnostic')
+})
+
 test('billing: an allowed explicit model is checked with --model and launched as written', async ($, on) => {
   const w = hookWorld(on, { 'check-agent': () => ok({ allowed: true }) })
   await $.session.start({ cwd: '/tmp/project', surface: null, isInteractive: false })

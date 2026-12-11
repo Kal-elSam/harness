@@ -111,6 +111,31 @@ function coverageFacts(input) {
   return { code: COVERAGE_INCOMPLETE, reason: COVERAGE_REASONS.includes(input.reason) ? input.reason : 'unknown' };
 }
 
+// Metadata of a failed parent-message lookup of a billing denial (kairo team check-agent `billing.diagnostic`) plus the hook's own facts about what it passed.
+// Every key is required and validated to its type, so no path, id, content or free text can enter: a count, a number, a boolean, an ISO date, an enum value or
+// a short hex digest, each or null where the core did not observe it. Anything that does not validate drops the whole field.
+const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+const nullable = check => value => value === null || check(value);
+const isCount = value => Number.isSafeInteger(value) && value >= 0;
+const isBool = value => typeof value === 'boolean';
+const isInstant = value => typeof value === 'string' && ISO_INSTANT.test(value) && Number.isFinite(Date.parse(value));
+const oneOf = (...values) => value => values.includes(value);
+const PARENT_DIAGNOSTIC_FACTS = Object.freeze({
+  bytes: nullable(isCount), mtimeMs: nullable(value => Number.isFinite(value) && value >= 0), tailTruncated: nullable(isBool), parsed: nullable(isCount), shaped: nullable(isCount),
+  assistant: nullable(isCount), torn: nullable(isCount), lastLineTorn: nullable(isBool), lastRowAt: nullable(isInstant), sessionIdInRows: nullable(oneOf('match', 'mismatch', 'none')),
+  toolUseIdRef: value => typeof value === 'string' && /^[0-9a-f]{8}$/.test(value), idMentionedElsewhere: nullable(isBool), checkedAt: isInstant,
+  pathSource: oneOf('event', 'engine', 'none'), hasSessionId: isBool, hasTranscriptPath: isBool, hasToolUseId: isBool,
+});
+function parentDiagnosticFacts(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
+  const facts = {};
+  for (const [key, valid] of Object.entries(PARENT_DIAGNOSTIC_FACTS)) {
+    if (!valid(input[key])) return null;
+    facts[key] = input[key];
+  }
+  return facts;
+}
+
 /**
  * The class of a persisted row for every consumer. operational: distribution and telemetry only, never authorship, review or
  * independence. evidence: a governed-provisional decision of the core's matrix. legacy: a row without a directive, read exactly
@@ -187,6 +212,7 @@ export function buildRoutingTrace(input, now = Date.now(), taskIdentity, catalog
       : byRow === 'operational' ? (operationalKind ? 'operational' : 'mixed') : byRow === 'legacy' ? (operationalKind ? 'mixed' : 'legacy') : 'mixed';
   } else if (kind === 'operational' || kind === 'continuity') routingClass = 'operational';
   const application = applicationFacts(input.application), coverage = coverageFacts(input.coverage);
+  const parentDiagnostic = denied ? parentDiagnosticFacts(input.parentDiagnostic) : null;
   const priorFailures = Number.isInteger(input.persistence?.priorFailures) && input.persistence.priorFailures > 0 ? Math.min(input.persistence.priorFailures, 1000000) : 0;
   const traceId = typeof input.traceId === 'string' && /^[A-Za-z0-9-]{8,64}$/.test(input.traceId) ? input.traceId : randomUUID();
   // Fixed vocabulary only: raw error text or paths are never persisted.
@@ -209,6 +235,7 @@ export function buildRoutingTrace(input, now = Date.now(), taskIdentity, catalog
     ...(directive ? { directive } : {}),
     ...(application ? { application } : {}),
     ...(coverage ? { coverage } : {}),
+    ...(parentDiagnostic ? { parentDiagnostic } : {}),
     // The caller lost earlier rows (lock, timeout, unreadable file). A lost row is never read as "nothing ran".
     ...(priorFailures ? { persistence: { priorFailures } } : {}),
     ...(claim ? { nameClaim: 'unauthenticated' } : {}),

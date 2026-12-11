@@ -155,15 +155,19 @@ const identityOf = (value) => (value === undefined ? "<absent>" : JSON.stringify
  * well-formed parent (a renamed or moved field after a Claude Code update).
  * Each match also says whether its requestedModel is present but not a string (`requestedModelMalformed`) and whether another line
  * of the same message.id names a different message.model or requestedModel (`siblingConflict`).
+ * Diagnostic facts, metadata only: `assistant` (rows of type assistant), `lastRowAt` (the last row's own `timestamp` as ISO, or null) and,
+ * when `sessionId` is given, `sessionIdInRows` (match: a row carries it; mismatch: rows carry other session ids; none: no row carries one).
  */
-export function findClaudeToolUseParent(fileText, toolUseId) {
+export function findClaudeToolUseParent(fileText, toolUseId, sessionId) {
   const id = typeof toolUseId === "string" ? toolUseId : "";
   const { rows, torn, lastLineTorn } = transcriptRows(fileText);
   const matches = [];
   const others = [];
-  let shaped = 0;
+  let shaped = 0, assistant = 0, sawSession = false, sessionMatch = false;
   for (const row of rows) {
     if (typeof row.type === "string" && typeof row.sessionId === "string") shaped += 1;
+    if (row.type === "assistant") assistant += 1;
+    if (typeof row.sessionId === "string") { sawSession = true; if (row.sessionId === sessionId) sessionMatch = true; }
     const content = object(row.message) && Array.isArray(row.message.content) ? row.message.content : null;
     const parent = id && row.type === "assistant" && content?.some((block) => object(block) && block.type === "tool_use" && block.id === id);
     if (parent) {
@@ -180,7 +184,9 @@ export function findClaudeToolUseParent(fileText, toolUseId) {
   // Only when no parent was found: a user row carries the tool_result of a call (tool_use_id); any other row naming the id is not a
   // parent this reader understands.
   const foreignMentions = id && !matches.length && String(fileText ?? "").includes(id) ? others.filter((row) => JSON.stringify(row).includes(id)).length : 0;
-  return { matches, rows: rows.length, shaped, torn, lastLineTorn, foreignMentions };
+  const stamp = Date.parse(rows.at(-1)?.timestamp);
+  return { matches, rows: rows.length, shaped, torn, lastLineTorn, foreignMentions, assistant, lastRowAt: Number.isFinite(stamp) ? new Date(stamp).toISOString() : null,
+    sessionIdInRows: sessionMatch ? "match" : sawSession ? "mismatch" : "none" };
 }
 
 /**

@@ -2897,6 +2897,25 @@ model that served the parent message (not known before launch otherwise);
 PostModelSwitch hook is not used as evidence: Kairo has no store of model
 switches keyed by the Claude session id, so the transcript is the only source
 and every doubt blocks.
+A refusal for `parent_message_absent`, `parent_transcript_partial`,
+`parent_transcript_format_unknown` or `parent_transcript_unreadable` also carries
+an additive `billing.diagnostic`, so a transcript that was not yet written when
+it was read can be told apart from a wrong path or session. It holds metadata
+only, from the one read of the transcript: `bytes` and `mtimeMs` of the file,
+`tailTruncated` (the read covered only the tail window), `parsed`, `shaped`,
+`assistant`, `torn` (row counts), `lastLineTorn`, `lastRowAt` (the last row's own
+timestamp, or null), `sessionIdInRows` (`match`, `mismatch` or `none`: whether
+a row carries the given session id), `toolUseIdRef` (the first 8 hex characters
+of the SHA-256 of the tool_use id), `idMentionedElsewhere` (the id appears in the
+read text without being a parent) and `checkedAt` (ISO time). A fact the read
+never observed (an unreadable file) is null. It never holds transcript content,
+a path, a session id or the tool_use id, and it changes no decision: `allowed`,
+`code` and `reason` are the same with or without it, and nothing waits or
+retries. For a billing denial the kairo-router hook copies it into the
+routing-trace row as `parentDiagnostic`, with the hook's own facts `pathSource`
+(`event`, `engine` or `none`: where the transcript path came from) and the
+booleans `hasSessionId`, `hasTranscriptPath` and `hasToolUseId`; the core keeps
+the field only when every value has its expected type.
 A name that is denied keeps its own reason and carries any billing block under
 `billing`. The plugin runs this check for every Agent launch, including
 gentle-ai actors (`review-*`, `jd-*`), Claude Code's helper agents

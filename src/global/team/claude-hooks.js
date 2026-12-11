@@ -179,7 +179,7 @@ function agentBillingVerdict(options, root, deps) {
   }
   if (!result.gate) return null;
   const { gate } = result;
-  return { code: gate.code, reason: `Kairo billing denied this launch: ${gate.message}${modelsLine(result.model)}`, billing: { code: gate.code, state: gate.state, reason: gate.reason, source: gate.source },
+  return { code: gate.code, reason: `Kairo billing denied this launch: ${gate.message}${modelsLine(result.model)}`, billing: { code: gate.code, state: gate.state, reason: gate.reason, source: gate.source, ...(gate.diagnostic ? { diagnostic: gate.diagnostic } : {}) },
     model: result.model };
 }
 

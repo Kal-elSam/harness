@@ -561,7 +561,17 @@ async function notice($: EngineInterface, text: string): Promise<boolean> {
 }
 
 /** The parent of an Agent call: the Claude session, its transcript and the tool_use id of the call (Slice 1 continuation, L11). */
-type ParentCall = { sessionId?: string, transcriptPath?: string, toolUseId?: string }
+type ParentCall = { sessionId?: string, transcriptPath?: string, toolUseId?: string, facts?: ParentFacts }
+
+/**
+ * What the hook itself had when it asked about the parent of an Agent call: where the transcript path came from (the event, the engine session
+ * or nowhere) and which of the three parts it holds. Booleans and one enum only, never a value: these separate a wrong path or session passed
+ * by the hook from a transcript that was not yet written when the core read it.
+ */
+type ParentFacts = { pathSource: 'event' | 'engine' | 'none', hasSessionId: boolean, hasTranscriptPath: boolean, hasToolUseId: boolean }
+
+/** The keys of the core's parent-lookup `billing.diagnostic` the hook records in the routing-trace row of a billing denial (metadata only; the core validates them again). */
+const PARENT_DIAGNOSTIC_KEYS = ['bytes', 'mtimeMs', 'tailTruncated', 'parsed', 'shaped', 'assistant', 'torn', 'lastLineTorn', 'lastRowAt', 'sessionIdInRows', 'toolUseIdRef', 'idMentionedElsewhere', 'checkedAt'] as const
 
 const nonEmpty = (value: unknown): string | undefined => typeof value === 'string' && value.trim() ? value : undefined
 
@@ -581,14 +591,15 @@ async function sessionIdOf($: EngineInterface, e: unknown): Promise<string | und
 async function parentCall($: EngineInterface, e: unknown): Promise<ParentCall> {
   const event = (e ?? {}) as { tool_use_id?: unknown, session_id?: unknown, transcript_path?: unknown }
   const toolUseId = nonEmpty(event.tool_use_id)
-  if (!toolUseId) return {}
+  if (!toolUseId) return { facts: { pathSource: nonEmpty(event.transcript_path) ? 'event' : 'none', hasSessionId: Boolean(nonEmpty(event.session_id)), hasTranscriptPath: Boolean(nonEmpty(event.transcript_path)), hasToolUseId: false } }
   let sessionId = nonEmpty(event.session_id)
   let transcriptPath = nonEmpty(event.transcript_path)
+  const fromEvent = Boolean(transcriptPath)
   // $ is always spelled $.noun.event(...) at the call site: the mod compiler refuses $.session bound to a local (S8). An engine without
   // these events throws inside the async callback, which the catch turns into a missing part, as before.
   if (!sessionId) { try { sessionId = nonEmpty(await bounded(async () => $.session.id(), 1000)) } catch { sessionId = undefined } }
   if (!transcriptPath) { try { transcriptPath = nonEmpty(((await bounded(async () => $.session.info(), 1000)) as { transcriptPath?: unknown } | undefined)?.transcriptPath) } catch { transcriptPath = undefined } }
-  return { sessionId, transcriptPath, toolUseId }
+  return { sessionId, transcriptPath, toolUseId, facts: { pathSource: fromEvent ? 'event' : transcriptPath ? 'engine' : 'none', hasSessionId: Boolean(sessionId), hasTranscriptPath: Boolean(transcriptPath), hasToolUseId: true } }
 }
 
 /** Why check-agent gave no usable verdict: an availability problem of Kairo, never a billing decision (owner decision L12). */
@@ -603,7 +614,7 @@ type Unavailable = { cause: 'timeout' | 'missing' | 'incompatible' | 'nonzero' |
  * The launch's execution id lets the core answer `authorityRequired` (Stage 02 Unit 6): the project's launch authority is active and this
  * native launch carries a grant, taken at the launch boundary (kairo team grant-agent) and settled when it stops (kairo team settle-agent).
  */
-async function agentLaunchVerdict($: EngineInterface, agent: string | undefined, cwd: string | undefined, model: string | undefined, parent: ParentCall = {}, executionId?: string): Promise<{ denial?: string, billing?: string, unavailable?: Unavailable, authorityRequired?: boolean }> {
+async function agentLaunchVerdict($: EngineInterface, agent: string | undefined, cwd: string | undefined, model: string | undefined, parent: ParentCall = {}, executionId?: string): Promise<{ denial?: string, billing?: string, diagnostic?: Record<string, unknown>, unavailable?: Unavailable, authorityRequired?: boolean }> {
   const parentArgs = parent.sessionId && parent.transcriptPath && parent.toolUseId
     ? ['--session-id', parent.sessionId, '--transcript-path', parent.transcriptPath, '--tool-use-id', parent.toolUseId] : []
   let ran: { exitCode?: number | null, stdout: string, stderr?: string, timedOut?: boolean }
@@ -627,8 +638,12 @@ async function agentLaunchVerdict($: EngineInterface, agent: string | undefined,
   if (!verdict || typeof verdict !== 'object' || Array.isArray(verdict) || typeof verdict.allowed !== 'boolean') return { unavailable: { cause: 'invalid' } }
   const billing = verdict.code === 'billing_blocked' && typeof verdict.reason === 'string' && verdict.reason ? verdict.reason
     : verdict.billing?.code === 'billing_blocked' && typeof verdict.billing.message === 'string' && verdict.billing.message ? verdict.billing.message : undefined
+  // The core's metadata-only parent-lookup facts of a billing refusal, copied by allowlist; recorded in the trace row, never shown or acted on.
+  const found = verdict.billing?.diagnostic
+  const diagnostic = billing && found && typeof found === 'object' && !Array.isArray(found)
+    ? Object.fromEntries(PARENT_DIAGNOSTIC_KEYS.filter(key => key in found).map(key => [key, found[key]])) : undefined
   const authorityRequired = verdict.allowed === true && verdict.authority?.state === 'required' && typeof executionId === 'string' && verdict.authority.executionId === executionId
-  return { denial: verdict.allowed === false && typeof verdict.reason === 'string' && verdict.reason ? verdict.reason : undefined, billing, ...(authorityRequired ? { authorityRequired } : {}) }
+  return { denial: verdict.allowed === false && typeof verdict.reason === 'string' && verdict.reason ? verdict.reason : undefined, billing, ...(diagnostic && Object.keys(diagnostic).length ? { diagnostic } : {}), ...(authorityRequired ? { authorityRequired } : {}) }
 }
 
 /** The deny text of an availability block: its cause and the fix, worded apart from a billing block ("Kairo billing denied ..."). */
@@ -1570,7 +1585,8 @@ export const register: Register = (on, options = {}) => {
     // model is denied, never replaced by another one; a launch that names a model is not started while the verdict is unusable.
     const explicitModel = typeof e.model === 'string' && e.model ? e.model : undefined
     // An inherited launch runs the parent conversation model: the core reads it from the exact parent message of this call (L11).
-    const verdict = await agentLaunchVerdict($, e.subagent_type, cwd, explicitModel, await parentCall($, e), launchTraceId)
+    const parent = await parentCall($, e)
+    const verdict = await agentLaunchVerdict($, e.subagent_type, cwd, explicitModel, parent, launchTraceId)
     // The agent's own definition as the host loads it (the project's agents before the user's): the model it names, for launch labels.
     if (e.subagent_type) {
       ownModels.delete(e.subagent_type)
@@ -1586,14 +1602,16 @@ export const register: Register = (on, options = {}) => {
         }
       } catch { /* An unreadable definition leaves the model unconfirmed. */ }
     }
-    const billingDeny = (text: string) => {
-      trace(() => ({ source: 'hook', agent: e.subagent_type, routingDecision: { kind: 'denied', reason: text }, effectiveLaunch: { evidence: 'unknown' } }))
+    const billingDeny = (text: string, diagnostic?: Record<string, unknown>) => {
+      // A billing denial that carries the core's parent-lookup facts records them with the hook's own (pathSource and three booleans): metadata only, never the transcript path.
+      trace(() => ({ source: 'hook', agent: e.subagent_type, routingDecision: { kind: 'denied', reason: text }, effectiveLaunch: { evidence: 'unknown' },
+        ...(diagnostic ? { parentDiagnostic: { ...diagnostic, ...parent.facts } } : {}) }))
       return { deny: text }
     }
     // L12: without a usable verdict the effective model and its billing are unverified, so every governed launch is denied, with or
     // without a model, gentle-ai actors and host helpers included. Never retried without a flag, never allowed by default.
     if (verdict.unavailable) return billingDeny(availabilityDenial(verdict.unavailable))
-    if (verdict.billing) return billingDeny(verdict.billing)
+    if (verdict.billing) return billingDeny(verdict.billing, verdict.diagnostic)
     // A gentle-ai name keeps its unchanged pass-through (S97 OD-U-4): no routing, no rewrite, no accounting. The name is an
     // unauthenticated claim, so the one fire-and-forget trace row says so: governance observable, no credit, no Reviewer status.
     // With a directive the core already applied P3 to P12g (never a redirect); the launch is still the unchanged input. Only billing

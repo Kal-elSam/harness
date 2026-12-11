@@ -14,6 +14,7 @@
 //   account catalog and passed explicitly by the caller.
 //
 // Reads local files and the given environment only; never runs a provider CLI. Synchronous on purpose: launch builders are sync.
+import { createHash } from "node:crypto";
 import { closeSync, constants as fsConstants, fstatSync, openSync, readFileSync, readSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve as resolvePath, sep } from "node:path";
@@ -306,7 +307,8 @@ export const MAX_TRANSCRIPT_TAIL_BYTES = 8 * 1024 * 1024;
  * The tail of a session transcript, only when it is a regular file inside the Claude projects directory (CLAUDE_CONFIG_DIR, else
  * <home>/.claude, then `projects`), compared after resolving links. At most `maxBytes` from the end are read; a cut first line is
  * dropped. A FIFO or a directory is never opened.
- * @returns {{text: string} | {reason: string}}
+ * @returns {{text: string, bytes: number, mtimeMs: number, tailTruncated: boolean} | {reason: string, bytes?: number, mtimeMs?: number}} the file size
+ *   and mtime (and whether the window cut the head) are the diagnostic facts of the one read; a failed open still reports the stat it had.
  */
 function readTranscriptTail(path, { env, userHome, maxBytes }) {
   const raw = text(path);
@@ -323,7 +325,8 @@ function readTranscriptTail(path, { env, userHome, maxBytes }) {
   try {
     fd = openSync(real, fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0));
     if (!fstatSync(fd).isFile()) return { reason: "parent_transcript_outside_projects" };
-    const size = fstatSync(fd).size;
+    const opened = fstatSync(fd);
+    const size = opened.size;
     const start = Math.max(0, size - maxBytes);
     const buffer = Buffer.alloc(size - start);
     let read = 0;
@@ -334,27 +337,41 @@ function readTranscriptTail(path, { env, userHome, maxBytes }) {
     }
     let body = buffer.subarray(0, read).toString("utf8");
     if (start > 0) body = body.slice(body.indexOf("\n") + 1);
-    return { text: body };
-  } catch { return { reason: "parent_transcript_unreadable" }; }
+    return { text: body, bytes: size, mtimeMs: opened.mtimeMs, tailTruncated: start > 0 };
+  } catch { return { reason: "parent_transcript_unreadable", bytes: info.size, mtimeMs: info.mtimeMs }; }
   finally { if (fd !== undefined) try { closeSync(fd); } catch { /* already closed */ } }
+}
+
+/**
+ * Metadata-only facts of one failed parent lookup, so a write-timing race can be told apart from a wrong path or session: sizes, counts,
+ * flags, the last row's own timestamp, a session-id comparison and a short digest of the tool_use id. Never content, a path or an id. A fact
+ * the read never observed (an unreadable file) is null.
+ */
+function parentDiagnostic(toolUseId, read, found) {
+  const seen = (value) => (found ? value : null);
+  return Object.freeze({ bytes: read.bytes ?? null, mtimeMs: read.mtimeMs ?? null, tailTruncated: seen(read.tailTruncated), parsed: seen(found?.rows), shaped: seen(found?.shaped),
+    assistant: seen(found?.assistant), torn: seen(found?.torn), lastLineTorn: seen(found?.lastLineTorn), lastRowAt: seen(found?.lastRowAt), sessionIdInRows: seen(found?.sessionIdInRows),
+    toolUseIdRef: createHash("sha256").update(toolUseId).digest("hex").slice(0, 8), idMentionedElsewhere: seen(read.text?.includes(toolUseId) ?? false), checkedAt: new Date().toISOString() });
 }
 
 /**
  * The parent message of an Agent call: the assistant record whose content holds a tool_use block with exactly `toolUseId`, in the
  * transcript of session `sessionId`. Never the last message.model: the exact parent decides. Any doubt is a reason, never a guess.
  * @param {{sessionId?: string, transcriptPath?: string, toolUseId?: string}|null} parent
- * @returns {{served: string|null, requestedModel: string|null, messageId: string, sessionId: string, version: string|null} | {reason: string}}
+ * @returns {{served: string|null, requestedModel: string|null, messageId: string, sessionId: string, version: string|null} | {reason: string, diagnostic?: object}}
+ *   `diagnostic` (parentDiagnostic) accompanies parent_message_absent, parent_transcript_partial, parent_transcript_format_unknown and parent_transcript_unreadable.
  */
 export function resolveParentMessage(parent, { env = process.env, userHome = null, maxBytes = MAX_TRANSCRIPT_TAIL_BYTES } = {}) {
   const sessionId = text(parent?.sessionId), toolUseId = text(parent?.toolUseId), transcriptPath = text(parent?.transcriptPath);
   if (!sessionId || !toolUseId || !transcriptPath) return { reason: "inherited_parent_unspecified" };
   const read = readTranscriptTail(transcriptPath, { env, userHome, maxBytes });
-  if (read.reason) return read;
-  const found = findClaudeToolUseParent(read.text, toolUseId);
+  if (read.reason) return read.reason === "parent_transcript_unreadable" ? { reason: read.reason, diagnostic: parentDiagnostic(toolUseId, read, null) } : { reason: read.reason };
+  const found = findClaudeToolUseParent(read.text, toolUseId, sessionId);
   if (!found.matches.length) {
-    if (found.lastLineTorn) return { reason: "parent_transcript_partial" };
-    if (found.foreignMentions > 0 || (found.rows > 0 && found.shaped === 0)) return { reason: "parent_transcript_format_unknown" };
-    return { reason: "parent_message_absent" };
+    const diagnostic = parentDiagnostic(toolUseId, read, found);
+    if (found.lastLineTorn) return { reason: "parent_transcript_partial", diagnostic };
+    if (found.foreignMentions > 0 || (found.rows > 0 && found.shaped === 0)) return { reason: "parent_transcript_format_unknown", diagnostic };
+    return { reason: "parent_message_absent", diagnostic };
   }
   const distinct = new Set(found.matches.map((match) => JSON.stringify([match.sessionId, match.messageId, match.model, match.requestedModel])));
   if (distinct.size > 1) return { reason: "parent_transcript_contradictory" };
@@ -432,7 +449,10 @@ export function agentLaunchBilling({ agent, model = null, projectRoot = null, us
     if (gate) return report(gate);
   } else {
     const found = resolveParentMessage(parent, { env: claudeEnv, userHome, maxBytes: maxTranscriptBytes });
-    if (found.reason) return report(unknownBillingGate(null, found.reason), { resolved: null });
+    if (found.reason) {
+      const gate = unknownBillingGate(null, found.reason);
+      return report(found.diagnostic ? Object.freeze({ ...gate, diagnostic: found.diagnostic }) : gate, { resolved: null });
+    }
     const audit = { parent: { messageId: found.messageId, sessionId: found.sessionId, version: found.version, servedModel: found.served, requestedModel: found.requestedModel } };
     const resolved = found.requestedModel ?? found.served;
     // Served first: it is what the parent message really ran on. A differing requested model (a temporary fallback) is evaluated too.
