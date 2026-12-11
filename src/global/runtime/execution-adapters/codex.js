@@ -79,7 +79,13 @@ function buildCodexLaunch({ task, cwd, model, permissions = [], requireVerifiedW
   model = billing.model;
   // A task that starts with a dash would otherwise be read by Codex as a flag (--sandbox=..., -m ...): `--` ends option parsing.
   // Other tasks keep the existing argv byte for byte.
+  // L2 S14 / L52: a governed Kairo exec child (a worker or a reviewer) never delegates. `-c agents.enabled=false` is the native Codex setting that removes the collaboration tools
+  // (spawn_agent, followup_task, interrupt_agent and the rest) from the tool list the model is given; observed with `codex debug prompt-input` on codex-cli 0.175.0 (it renders that list
+  // without a model run), under the default config and under the user's own. The `--disable multi_agent --disable multi_agent_v2` pairs are accepted by the CLI but were observed NOT to
+  // remove them, so they stay as before and are credited with nothing. All are top-level options before `exec`, like --search. The effect of a real run is credited by its rollout
+  // (additional_tools); the guard's denial of descendant launches stays the backstop.
   const args = [
+    ...(governed ? ["-c", "agents.enabled=false", "--disable", "multi_agent", "--disable", "multi_agent_v2"] : []),
     "exec",
     "--json",
     ...(outputPath ? ["-o", outputPath] : []),

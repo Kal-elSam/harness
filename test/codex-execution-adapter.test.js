@@ -25,8 +25,8 @@ test("explicit yolo permission still uses the full dangerous bypass, not the saf
 test("governed Codex Builder ignores user config and sets an untrusted project override", () => {
   const cwd = realpathSync(world.project);
   const launch = codex.buildLaunch({ task: "Implement plan", cwd, role: "Builder", env: world.env });
-  assert.deepEqual(launch.args, ["-c", `projects={"${cwd}"={trust_level="untrusted"}}`,
-    "--model", "gpt-6.2-sol", "exec", "--json", "--approve-for-me", "--ignore-user-config", "Implement plan"]);
+  assert.deepEqual(launch.args, ["-c", `projects={"${cwd}"={trust_level="untrusted"}}`, // L2 S14/L52: governed Codex argv turns the collaboration tools off (agents.enabled=false removes them; the --disable pairs alone do not)
+    "--model", "gpt-6.2-sol", "-c", "agents.enabled=false", "--disable", "multi_agent", "--disable", "multi_agent_v2", "exec", "--json", "--approve-for-me", "--ignore-user-config", "Implement plan"]);
 });
 
 test("roleless Codex preserves the exact default argv", () => {
@@ -39,7 +39,7 @@ test("roleless Codex preserves the exact default argv", () => {
 for (const role of ["Reviewer", "reviewer", "Security Reviewer", "security reviewer"]) {
   test(`governed Codex ${role} uses persistent read-only argv`, () => {
     const launch = codex.buildLaunch({ task: "Review plan", cwd: world.project, role, env: world.env });
-    assert.deepEqual(launch.args, ["--model", "gpt-6.2-sol", "exec", "--json",
+    assert.deepEqual(launch.args, ["--model", "gpt-6.2-sol", "-c", "agents.enabled=false", "--disable", "multi_agent", "--disable", "multi_agent_v2", "exec", "--json", // L2 S14/L52: governed Codex argv turns the collaboration tools off (agents.enabled=false removes them; the --disable pairs alone do not)
       "--sandbox", "read-only", "--ignore-user-config", "Review plan"]);
   });
 }

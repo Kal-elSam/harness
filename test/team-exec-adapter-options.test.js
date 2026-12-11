@@ -478,3 +478,37 @@ test('S9 the provider is never changed silently: a refused option leaves no spaw
   const w = await world(t);
   assertRefused(await exec(w, { provider: 'claude', model: 'claude-sonnet-5-5', sandbox: 'read-only' }), /only supported for codex/);
 });
+
+// L2 S14 / L52: a governed Kairo exec child (a worker or a reviewer) never delegates. `-c agents.enabled=false` is the native Codex setting that removes the collaboration tools
+// (spawn_agent, followup_task, interrupt_agent and the rest) from the tool list the model is given; it was observed with `codex debug prompt-input` (codex-cli 0.175.0), which renders that
+// list without a model run. The `--disable multi_agent --disable multi_agent_v2` pairs are accepted by the CLI but were observed NOT to remove them, so they are kept as before and credited with nothing.
+// The guard denial of descendant launches stays the backstop; the effect on a real run is credited only by that run's rollout (its additional_tools).
+const DISABLE_MULTI_AGENT = ['--disable', 'multi_agent', '--disable', 'multi_agent_v2'];
+const NO_DELEGATION = ['-c', 'agents.enabled=false', ...DISABLE_MULTI_AGENT];
+const noDelegation = args => args.slice(args.indexOf('agents.enabled=false') - 1, args.indexOf('exec'));
+
+test('L2 S14/L52 a governed Codex worker or reviewer launch turns the collaboration tools off; every other argv byte is as before', async t => {
+  const w = await world(t);
+  const base = { task: 'x', cwd: w.root, model: 'm', env: w.env, catalogAdmittedModel: 'm' };
+  for (const [role, rest] of [['Builder', ['--approve-for-me', '--ignore-user-config']], ['Reviewer', ['--sandbox', 'read-only', '--ignore-user-config']]]) {
+    const { args } = codex.buildLaunch({ ...base, role });
+    const exec = args.indexOf('exec');
+    assert.deepEqual(noDelegation(args), NO_DELEGATION, role);
+    assert.deepEqual(execArgs(args), ['exec', '--json', ...rest, 'x'], role);
+    assert.deepEqual(args.slice(args.indexOf('--model'), args.indexOf('--model') + 2), ['--model', 'm']);
+  }
+  // The strict (verified write containment) path of a governed launch carries the pair too, and keeps its own arguments.
+  const strict = codex.buildLaunch({ ...base, role: 'Builder', requireVerifiedWriteContainment: true }).args;
+  assert.deepEqual(noDelegation(strict), NO_DELEGATION);
+  assert.ok(strict.includes('--ignore-user-config') && strict.some(arg => /default_permissions=/.test(arg)));
+  // A launch that names no role (the previous behavior) and the explicit read-only permission without a role are unchanged: no pair.
+  for (const plain of [codex.buildLaunch(base).args, codex.buildLaunch({ ...base, permissions: ['read-only'] }).args]) assert.equal(plain.includes('--disable') || plain.includes('agents.enabled=false'), false);
+  // Through the public entry too: the spawned argv of a worker and of a reviewer.
+  for (const role of ['Builder', 'Reviewer']) {
+    const ran = await exec(await world(t), { role });
+    assert.equal(ran.code, 0, ran.errors);
+    assert.deepEqual(noDelegation(ran.spawns[0].args), NO_DELEGATION, role);
+  }
+  const roleless = await exec(await world(t), {});
+  assert.equal(roleless.spawns[0].args.includes('--disable') || roleless.spawns[0].args.includes('agents.enabled=false'), false);
+});

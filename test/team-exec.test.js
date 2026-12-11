@@ -486,7 +486,7 @@ test('R2b without --verify-provider launch, trace row and ledger rows stay as be
   const call = f.calls[0];
   assert.equal(call.command, 'codex');
   assert.deepEqual(call.args, ['-c', `projects={"${await realpath(f.home)}"={trust_level="untrusted"}}`,
-    '--model', 'gpt-test', 'exec', '--json', '--approve-for-me', '--ignore-user-config', prompt]);
+    '--model', 'gpt-test', '-c', 'agents.enabled=false', '--disable', 'multi_agent', '--disable', 'multi_agent_v2', 'exec', '--json', '--approve-for-me', '--ignore-user-config', prompt]); // L2 S14: governed Codex argv disables multi-agent
   // The child receives the environment the Codex trust lookup used (deps.env minus the paid-API variables, which the subscription-only
   // launch removes; every other variable is untouched).
   const { OPENAI_API_KEY, OPENAI_BASE_URL, ...subscriptionEnv } = f.env;
@@ -507,7 +507,7 @@ test('R2b --verify-provider launches the resolved codex path on the allowlisted 
   assert.equal(await runTeamExecCli({ provider: 'codex', model: 'gpt-test', role: 'odd-worker', verifyProvider: true }, f.deps), 0);
   const call = f.calls[0];
   assert.equal(call.command, join(await realpath(f.bin), 'codex'));
-  assert.deepEqual(call.args, ['exec', '-c', `projects={"${await realpath(f.home)}"={trust_level="untrusted"}}`,
+  assert.deepEqual(call.args, ['exec', '-c', `projects={"${await realpath(f.home)}"={trust_level="untrusted"}}`, '-c', 'agents.enabled=false', '--disable', 'multi_agent', '--disable', 'multi_agent_v2', // L2 S14: governed Codex argv disables multi-agent
     '--json', '--approve-for-me', '--ignore-user-config', '--model', 'gpt-test', '--', prompt]);
   assert.deepEqual(Object.keys(call.options.env).sort(), ['CODEX_HOME', 'HOME', 'PATH']);
   assert.equal(call.options.env.CODEX_HOME, f.codexHome, 'the verified child reads the Codex home the trust lookup read');
@@ -527,7 +527,7 @@ test('R2b --verify-provider launches the resolved codex path on the allowlisted 
 test('R2b verifies provenance for a lowercase governed reviewer without write access', async t => {
   const f = await evidenceWorld(t);
   assert.equal(await seatedExec({ provider: 'codex', model: 'gpt-test', role: 'reviewer', verifyProvider: true }, f.deps), 0);
-  assert.deepEqual(f.calls[0].args, ['exec', '--json', '--sandbox', 'read-only', '--ignore-user-config', '--model', 'gpt-test', '--', prompt]);
+  assert.deepEqual(f.calls[0].args, ['exec', '-c', 'agents.enabled=false', '--disable', 'multi_agent', '--disable', 'multi_agent_v2', '--json', '--sandbox', 'read-only', '--ignore-user-config', '--model', 'gpt-test', '--', prompt]); // L2 S14: governed Codex argv disables multi-agent
   const [{ providerEvidence }] = await readTrace(f);
   assert.equal(providerEvidence.status, 'none-detected');
   assert.equal(providerEvidence.providerVerified, false);
@@ -598,7 +598,8 @@ test('adapter options: --verify-provider keeps one -- after every Kairo flag, wi
   const out = join(await realpath(tmpdir()), `team-exec-adapter-${process.pid}.md`);
   f.deps.stdin = Readable.from(['--sandbox danger-full-access do it\n']);
   assert.equal(await runTeamExecCli({ provider: 'codex', model: 'gpt-test', role: 'odd-worker', verifyProvider: true, sandbox: 'read-only', effort: 'high', outputFile: out }, f.deps), 0);
-  assert.deepEqual(f.calls[0].args, ['exec', '--json', '-o', out, '--sandbox', 'read-only', '--ignore-user-config', '--model', 'gpt-test',
+  assert.deepEqual(f.calls[0].args, ['exec', '-c', 'agents.enabled=false', '--disable', 'multi_agent', '--disable', 'multi_agent_v2', '--json', '-o', out, // L2 S14: governed Codex argv disables multi-agent
+    '--sandbox', 'read-only', '--ignore-user-config', '--model', 'gpt-test',
     '-c', 'model_reasoning_effort="high"', '--', '--sandbox danger-full-access do it\n']);
 });
 
@@ -660,7 +661,7 @@ test('R2b governed verified Codex keeps exec first and roleless Codex preserves 
   const runTeamExecCli = seatedExec;
   const verified = await evidenceWorld(t);
   assert.equal(await runTeamExecCli({ provider: 'codex', model: 'gpt-test', effort: 'low', role: 'odd-worker', verifyProvider: true }, verified.deps), 0);
-  assert.deepEqual(verified.calls[0].args, ['exec', '-c', `projects={"${await realpath(verified.home)}"={trust_level="untrusted"}}`,
+  assert.deepEqual(verified.calls[0].args, ['exec', '-c', `projects={"${await realpath(verified.home)}"={trust_level="untrusted"}}`, '-c', 'agents.enabled=false', '--disable', 'multi_agent', '--disable', 'multi_agent_v2', // L2 S14: governed Codex argv disables multi-agent
     '--json', '--approve-for-me', '--ignore-user-config', '--model', 'gpt-test', '-c', 'model_reasoning_effort="low"', '--', prompt]);
   const [trace] = await readTrace(verified);
   assert.equal(trace.providerEvidence.rolloutLinked, true);
@@ -757,7 +758,7 @@ test('trust: a project without a decision gets the untrusted override before the
   const f = await evidenceWorld(t, { trust: 'none' });
   const key = await realpath(f.home);
   assert.equal(await runTeamExecCli({ provider: 'codex', model: 'gpt-test', role: 'odd-worker', noRecord: true }, f.deps), 0);
-  assert.deepEqual(f.calls[0].args, ['-c', `projects={"${key}"={trust_level="untrusted"}}`, '--model', 'gpt-test', 'exec', '--json', '--approve-for-me', '--ignore-user-config', prompt]);
+  assert.deepEqual(f.calls[0].args, ['-c', `projects={"${key}"={trust_level="untrusted"}}`, '--model', 'gpt-test', '-c', 'agents.enabled=false', '--disable', 'multi_agent', '--disable', 'multi_agent_v2', 'exec', '--json', '--approve-for-me', '--ignore-user-config', prompt]); // L2 S14: governed Codex argv disables multi-agent
   assert.equal(f.calls[0].options.shell, false);
   await assert.rejects(readFile(join(f.codexHome, 'config.toml')), { code: 'ENOENT' });
 });
@@ -769,7 +770,8 @@ test('trust: with --verify-provider the override travels after exec like effort 
   const f = await evidenceWorld(t, { trust: 'none' });
   const key = await realpath(f.home);
   assert.equal(await runTeamExecCli({ provider: 'codex', model: 'gpt-test', role: 'odd-worker', verifyProvider: true }, f.deps), 0);
-  assert.deepEqual(f.calls[0].args, ['exec', '-c', `projects={"${key}"={trust_level="untrusted"}}`, '--json', '--approve-for-me',
+  assert.deepEqual(f.calls[0].args, ['exec', '-c', `projects={"${key}"={trust_level="untrusted"}}`, '-c', 'agents.enabled=false', '--disable', 'multi_agent', '--disable', 'multi_agent_v2', '--json', '--approve-for-me', // L2 S14: governed Codex argv disables multi-agent
+   
     '--ignore-user-config', '--model', 'gpt-test', '--', prompt]);
   assert.equal(f.calls[0].args.filter(arg => arg.startsWith('projects=')).length, 1);
   const { providerEvidence } = (await readTrace(f))[0];
@@ -822,8 +824,8 @@ for (const verifyProvider of [false, true]) test(`trust: the Codex home is the o
   const call = f.calls[0];
   const override = ['-c', `projects={"${key}"={trust_level="untrusted"}}`];
   assert.deepEqual(call.args, verifyProvider
-    ? ['exec', ...override, '--json', '--approve-for-me', '--ignore-user-config', '--model', 'gpt-test', '--', prompt]
-    : [...override, '--model', 'gpt-test', 'exec', '--json', '--approve-for-me', '--ignore-user-config', prompt]);
+    ? ['exec', ...override, '-c', 'agents.enabled=false', '--disable', 'multi_agent', '--disable', 'multi_agent_v2', '--json', '--approve-for-me', '--ignore-user-config', '--model', 'gpt-test', '--', prompt] // L2 S14: governed Codex argv disables multi-agent
+    : [...override, '--model', 'gpt-test', '-c', 'agents.enabled=false', '--disable', 'multi_agent', '--disable', 'multi_agent_v2', 'exec', '--json', '--approve-for-me', '--ignore-user-config', prompt]); // L2 S14: governed Codex argv disables multi-agent
   assert.equal(call.args.some(arg => arg.startsWith('projects=')), true, 'the decision under the child HOME was ignored');
   assert.equal(call.options.env.HOME, childHome);
   const read = join(childHome, '.codex');

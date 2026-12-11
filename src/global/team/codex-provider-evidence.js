@@ -165,8 +165,18 @@ export function checkCodexArgv(args, model, identity) {
         trustOverride = value;
         continue;
       }
+      if (value === 'agents.enabled=false') { // L2 L52: the setting that removes the collaboration tools from a governed launch; this exact value, at most once
+        if (seen.has('agents.enabled')) return false;
+        seen.add('agents.enabled');
+        continue;
+      }
       if (typeof value !== 'string' || !/^model_reasoning_effort=.+/s.test(value) || seen.has('effort')) return false;
       seen.add('effort');
+    } else if (arg === '--disable') {
+      // L2 S14: a governed launch turns the native multi-agent features off. Only these two exact restricting pairs, each once; no other feature, never an --enable.
+      const feature = flags[++i];
+      if ((feature !== 'multi_agent' && feature !== 'multi_agent_v2') || seen.has(`--disable ${feature}`)) return false;
+      seen.add(`--disable ${feature}`);
     } else if (arg === '--model') {
       if (flags[++i] !== model || seen.has('model')) return false;
       seen.add('model');

@@ -7,6 +7,7 @@ import { GENTLE_WORKFLOW_ROLES, WORK_ROLE_ALIASES, roleAgentName } from '../inte
 import { hookTarget, planCodexPacing } from './codex-pacing-config.js';
 import { resolveHomeDir } from '../paths.js';
 import { resolveKairoCli } from '../runtime/managed-state.js';
+import { launchConformance, launchScope } from '../team/model-identity.js';
 
 const marker = 'Kairo team write guard (managed)';
 const quote = value => process.platform === 'win32' ? `"${value.replaceAll('"', '\\"')}"` : `'${value.replaceAll("'", "'\\''")}'`;
@@ -111,8 +112,59 @@ function nativeSpawnDecision(input, deps) {
   const named = [args.agent_type, args.agent, args.subagent_type].find(value => typeof value === 'string' && value.trim());
   let homeDir = deps.homeDir;
   try { homeDir ??= resolveHomeDir(deps.env ?? process.env); } catch { homeDir = null; }
-  const verdict = nativeLaunchVerdictSync({ host: 'codex', provider: 'codex', role: named ? guardRole(named.trim()) : undefined, homeDir, cwd: input.cwd ?? deps.cwd });
-  return verdict.allowed ? null : { allow: false, reason: verdict.reason };
+  const role = named ? guardRole(named.trim()) : undefined;
+  const verdict = nativeLaunchVerdictSync({ host: 'codex', provider: 'codex', role, homeDir, cwd: input.cwd ?? deps.cwd });
+  if (!verdict.allowed) return { allow: false, reason: verdict.reason };
+  return governedSpawnRefusal({ role, args, cwd: input.cwd ?? deps.cwd, homeDir, deps });
+}
+
+/**
+ * L2 U1 / S10 (policy enforcement point, Codex host): a native spawn that the launch authority admits (it is not active for the project) is still classified and then
+ * compared with the route of its role, with the same classifier and conformity decision the Claude hook uses (`launchScope`, `launchConformance` and `dispatchMismatch`,
+ * model-identity.js) and the same reason codes. Only trusted facts decide the scope, never a missing field:
+ *   - UNGOVERNED (previous behavior, no credit) only when the core itself says no project team is persisted or approved for this project (WAIT_FOR_PROJECT_TEAM
+ *     with bootstrap.persisted and bootstrap.approved false). A git answer of any kind is never a proof (NEW-1, L40);
+ *   - GOVERNED when a role is named and the core decided a route (ROUTED with a provider and a model): AGENT_DISPATCH_MISMATCH when the spawn would run another model or
+ *     effort than the route authorized, MODEL_UNREPRESENTABLE when the route is another provider (a native Codex spawn can only run Codex), AGENT_DISPATCH_UNVERIFIABLE
+ *     when the route authorized an effort and the spawn names none (the effective effort would be the session's, which nothing here can establish);
+ *   - INDETERMINATE otherwise (no role in a governed project, an undecided route, a core that fails or answers something unreadable): SCOPE_INDETERMINATE.
+ * It denies; it never swaps the model. `kairo team exec` called from a shell is not judged here: it is covered by the exec-side digest and route checks.
+ */
+function governedSpawnRefusal({ role, args, cwd, homeDir, deps }) {
+  const run = deps.run ?? spawnSync;
+  // NEW-1 (L40): git never proves UNGOVERNED. Any git answer (a failure, a dubious-ownership refusal, a non-zero status, a spawn error) leaves the scope to the
+  // core's own decision below, so a git error can never permit a launch that the core would govern.
+  let outOfScope = null, route = null, readFailure = null;
+  {
+    try {
+      const bound = resolveKairoCli({ homeDir: homeDir ?? resolveHomeDir(deps.env ?? process.env), allowAbsent: true });
+      const node = bound.state === 'valid' ? bound.nodePath : process.execPath, cli = bound.state === 'valid' ? bound.cliPath : fileURLToPath(new URL('../../../bin/kairo.js', import.meta.url));
+      // The route of the named role; without a role, the role-independent project state (does the core know a project team at all) is probed with the Builder role.
+      const result = run(node, [cli, 'team', 'route', '--role', role ?? 'Builder', '--json', ...(cwd ? ['--cwd', cwd] : [])], { encoding: 'utf8', timeout: 5000, maxBuffer: 256 * 1024, ...(cwd ? { cwd } : {}) });
+      if (result.error || result.status !== 0) readFailure = 'the core failed to answer the route read';
+      else route = JSON.parse(result.stdout);
+      if (route === null || typeof route !== 'object') { route = null; readFailure ??= 'the core answered something unreadable'; }
+    } catch { route = null; readFailure = 'the core answered something unreadable'; }
+    if (route?.decision === 'WAIT_FOR_PROJECT_TEAM' && route.bootstrap?.persisted === false && route.bootstrap?.approved === false) outOfScope = 'no_project_team';
+  }
+  const provider = route?.provider, model = route?.model?.modelId ?? route?.model;
+  const decided = !outOfScope && Boolean(role) && route?.decision === 'ROUTED' && typeof provider === 'string' && typeof model === 'string';
+  const scope = launchScope({ decided, outOfScope });
+  if (scope.scope === 'ungoverned') return null;
+  const refuse = (code, why) => ({ allow: false, reason: `Kairo denied this native spawn (${code}): ${why}. Nothing was launched and no model or agent was substituted; launch through kairo team exec for the authorized route.` });
+  if (scope.scope !== 'governed') {
+    const why = !role ? 'the spawn names no role, so the route it must follow cannot be established' : readFailure ?? `the core did not decide a route for role "${role}" (${route?.decision ?? 'no decision'})`;
+    return refuse(launchConformance({ scope, route: {}, name: role ?? 'the spawn', dispatch: { kind: 'unreadable' } }).code, why);
+  }
+  const asked = (...keys) => keys.map(key => args[key]).find(value => typeof value === 'string' && value.trim())?.trim();
+  const requested = { model: asked('model'), effort: asked('reasoning_effort', 'effort', 'model_reasoning_effort') };
+  const authorized = `the route authorized ${provider}/${model}${route.effort ? ` at effort ${route.effort}` : ''} for role "${role}"`;
+  if (provider !== 'codex') return refuse('MODEL_UNREPRESENTABLE', `${authorized}, but a native Codex spawn can only run codex, not ${provider}`);
+  const verdict = launchConformance({ scope, route: { provider, model }, name: role, dispatch: { kind: 'provider-cli', provider: 'codex', model: requested.model ?? null, effort: requested.effort ?? null } });
+  if (!verdict.allow) return refuse(verdict.code, `${authorized}, but ${verdict.reason}`);
+  if (requested.effort && typeof route.effort === 'string' && route.effort && requested.effort !== route.effort) return refuse('AGENT_DISPATCH_MISMATCH', `${authorized}, but the spawn runs ${provider}/${model} at effort ${requested.effort}, not the authorized ${route.effort}`);
+  if (typeof route.effort === 'string' && route.effort && !requested.effort) return refuse('AGENT_DISPATCH_UNVERIFIABLE', `${authorized}, but the spawn names no effort, so the effective effort cannot be established`);
+  return null;
 }
 
 export function runCodexGuardHook(input, deps = {}) {

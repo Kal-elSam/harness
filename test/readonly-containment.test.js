@@ -273,14 +273,14 @@ test("e2e codex read-only: exact launch with sandbox read-only; standard keeps -
     await ro.service.executePlan({ cwd: ro.root, taskId: "t", confirmationTarget: { ...ro.target, mode: "read-only" } });
     assert.equal(ro.spawns.length, 1);
     assert.equal(ro.spawns[0].command, "codex");
-    assert.deepEqual(ro.spawns[0].args.slice(0, 7), ["--model", "gpt-6.1-terra", "exec", "--json", "--sandbox", "read-only", "--ignore-user-config"]);
+    assert.deepEqual(ro.spawns[0].args.slice(0, 13), ["--model", "gpt-6.1-terra", "-c", "agents.enabled=false", "--disable", "multi_agent", "--disable", "multi_agent_v2", "exec", "--json", "--sandbox", "read-only", "--ignore-user-config"]); // L2 S14: governed Codex argv disables multi-agent
     for (const flag of WRITE_FLAGS) assert.equal(ro.spawns[0].args.includes(flag), false, flag);
     await ro.cleanup();
 
     const std = await e2e("codex");
     await std.service.executePlan({ cwd: std.root, taskId: "t", confirmationTarget: std.target });
     // The writable standard launch has no trust decision here, so the untrusted override leads the argv (finding 10).
-    assert.deepEqual(std.spawns[0].args.slice(0, 7), ["-c", `projects={"${await realpath(std.root)}"={trust_level="untrusted"}}`, "--model", "gpt-6.1-terra", "exec", "--json", "--approve-for-me"]);
+    assert.deepEqual(std.spawns[0].args.slice(0, 13), ["-c", `projects={"${await realpath(std.root)}"={trust_level="untrusted"}}`, "--model", "gpt-6.1-terra", "-c", "agents.enabled=false", "--disable", "multi_agent", "--disable", "multi_agent_v2", "exec", "--json", "--approve-for-me"]); // L2 S14: governed Codex argv disables multi-agent
     await std.cleanup();
   } finally {
     if (previousCodexHome === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = previousCodexHome;

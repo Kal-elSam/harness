@@ -519,6 +519,52 @@ test('R7 a verified argv must start with exec, so it can never read as an ambigu
     ['-c', 'model_reasoning_effort="low"', 'exec', '--json', '--approve-for-me', '--model', MODEL, '--', 'task']]) assert.equal(checkCodexArgv(args, MODEL), false, args.join(' '));
 });
 
+// L2 S14: a governed launch turns the native multi-agent features off. Only the two exact restricting pairs are accepted, each once; nothing that widens is.
+test('L2 S14 checkCodexArgv accepts the exact --disable multi_agent and --disable multi_agent_v2 pairs, each once, and nothing else of that kind', async () => {
+  const { checkCodexArgv } = await mod();
+  const base = ['--json', '--approve-for-me'], tail = ['--model', MODEL, '--', 'task'];
+  const withFlags = (...flags) => ['exec', ...flags, ...base, ...tail];
+  const A = ['--disable', 'multi_agent'], B = ['--disable', 'multi_agent_v2'];
+  for (const flags of [[...A], [...B], [...A, ...B], [...B, ...A]]) assert.equal(checkCodexArgv(withFlags(...flags), MODEL), true, flags.join(' '));
+  // A read-only reviewer launch carries them too.
+  assert.equal(checkCodexArgv(['exec', ...A, ...B, '--json', '--sandbox', 'read-only', '--ignore-user-config', ...tail], MODEL), true);
+  // Anything else stays argv-disallowed: another feature, an enable, a repeated pair, a lone or malformed flag.
+  for (const flags of [['--disable', 'some_other_feature'], ['--enable', 'multi_agent'], ['--enable', 'multi_agent_v2'], [...A, ...A], [...B, ...B], [...A, ...B, ...A],
+    ['--disable'], ['--disable', 'multi_agent', '--enable', 'multi_agent_v2'], ['--disable=multi_agent'], ['--disable', 'Multi_Agent']]) {
+    assert.equal(checkCodexArgv(withFlags(...flags), MODEL), false, flags.join(' '));
+  }
+  // The previous argv shapes are unchanged.
+  assert.equal(checkCodexArgv(ARGS, MODEL), true);
+  assert.equal(checkCodexArgv(withFlags(), MODEL), true);
+});
+
+// L2 S14 / L52: the setting that removes the collaboration tools is accepted as exactly `-c agents.enabled=false`, once. Any other agents.* value or key stays argv-disallowed.
+test('L2 L52 checkCodexArgv accepts the exact -c agents.enabled=false once, and no other agents setting', async () => {
+  const { checkCodexArgv } = await mod();
+  const base = ['--json', '--approve-for-me'], tail = ['--model', MODEL, '--', 'task'];
+  const withFlags = (...flags) => ['exec', ...flags, ...base, ...tail];
+  const OFF = ['-c', 'agents.enabled=false'], A = ['--disable', 'multi_agent'], B = ['--disable', 'multi_agent_v2'];
+  for (const flags of [OFF, [...OFF, ...A, ...B], [...A, ...B, ...OFF]]) assert.equal(checkCodexArgv(withFlags(...flags), MODEL), true, flags.join(' '));
+  assert.equal(checkCodexArgv(['exec', ...OFF, ...A, ...B, '--json', '--sandbox', 'read-only', '--ignore-user-config', ...tail], MODEL), true);
+  assert.equal(checkCodexArgv(withFlags(...OFF, '-c', 'model_reasoning_effort="low"'), MODEL), true, 'it composes with the effort override');
+  for (const flags of [[...OFF, ...OFF], ['-c', 'agents.enabled=true'], ['-c', 'agents.enabled = false'], ['-c', 'agents.enabled=false '], ['-c', 'agents.max_depth=0'], ['-c', 'agents.enabled'],
+    ['-c', 'features.multi_agent_v2=true'], ['--config', 'agents.enabled=false'], ['-c=agents.enabled=false'], ['-c']]) {
+    assert.equal(checkCodexArgv(withFlags(...flags), MODEL), false, flags.join(' '));
+  }
+  assert.equal(checkCodexArgv(ARGS, MODEL), true, 'the previous argv shape is unchanged');
+  assert.equal(checkCodexArgv(withFlags('-c', 'model_reasoning_effort="low"'), MODEL), true, 'the effort override is unchanged');
+});
+
+test('L2 S14 the preflight reports argv-disallowed for a disable of another feature and for an enable, and nothing for the exact pairs', async () => {
+  const { runCodexPreflight } = await mod();
+  const run = args => runCodexPreflight({ executable: '/bin/codex', args, env: {}, cwd: '/tmp', model: MODEL }, { platform: 'linux', exec: async () => ({ code: 0, stdout: 'codex-cli 0.166.0\n' }) });
+  const tail = ['--json', '--approve-for-me', '--model', MODEL, '--', 'task'];
+  assert.equal((await run(['exec', '--disable', 'multi_agent', '--disable', 'multi_agent_v2', ...tail])).untrusted.includes('argv-disallowed'), false);
+  for (const flags of [['--disable', 'some_other_feature'], ['--enable', 'multi_agent'], ['--disable', 'multi_agent', '--disable', 'multi_agent']]) {
+    assert.equal((await run(['exec', ...flags, ...tail])).untrusted.includes('argv-disallowed'), true, flags.join(' '));
+  }
+});
+
 test('R2b closure a run without a rollout is not linked and never controlled', async t => {
   const { evidence } = await world(t, { rollouts: [] });
   assert.equal(evidence.rolloutLinked, false);
