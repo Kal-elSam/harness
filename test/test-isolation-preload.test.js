@@ -122,3 +122,59 @@ test("in this preloaded test process the real opencode is not on PATH, so realTo
   const { realToolRefusal } = await import("../src/global/paths.js");
   assert.equal(realToolRefusal("opencode"), null, "the real opencode binary must not be reachable from the isolated PATH");
 });
+
+// A2 (empty selection guard). `node --test` with no file or glob argument falls back to default discovery of every test file under the working directory, so a computed
+// file list that came out empty silently becomes a full-suite run. The preload refuses it. Node 22 does not load an `--import` preload in the runner process (only in its
+// per-file children, or in the runner itself under --experimental-test-isolation=none), so a child checks the command line of the runner that started it. Every case runs in
+// a scratch cwd with the absolute preload path and a probe test that leaves a marker when its body runs: the real suite is never started.
+const ABSOLUTE_PRELOAD = join(WORKTREE, "test", "helpers", "test-isolation-preload.mjs");
+function selectionWorld() {
+  const dir = tmp("selection");
+  writeFileSync(join(dir, "probe.test.js"), 'require("node:fs").writeFileSync(require("node:path").join(__dirname, "ran.marker"), "ran");\nrequire("node:test").test("probe", () => {});\n');
+  const run = (...args) => {
+    rmSync(join(dir, "ran.marker"), { force: true });
+    const result = spawnSync(process.execPath, ["--import", ABSOLUTE_PRELOAD, ...args], { cwd: dir, encoding: "utf8", timeout: 60000, env: { PATH: process.env.PATH, TMPDIR: dir } });
+    let ran = true;
+    try { readFileSync(join(dir, "ran.marker")); } catch { ran = false; }
+    return { status: result.status, stderr: result.stderr, stdout: result.stdout, ran };
+  };
+  return run;
+}
+
+for (const [name, args] of [
+  ["a bare --test", ["--test"]],
+  ["--test with options and no file", ["--test", "--test-concurrency=1"]],
+  ["--test with an option that takes a value and no file", ["--test", "--test-name-pattern", "probe"]],
+  ["--test with the runner in this process and no file", ["--test", "--experimental-test-isolation=none"]],
+]) {
+  test(`empty selection guard: ${name} is refused with one clear line, a non-zero exit, and no test runs`, () => {
+    const result = selectionWorld()(...args);
+    assert.notEqual(result.status, 0, result.stdout);
+    // The runner relays a child's stderr into its own report, so the line is looked for in both streams.
+    assert.match(result.stderr + result.stdout, /kairo test isolation: refused an empty test selection/);
+    assert.equal(result.ran, false, "default discovery never started the probe test");
+  });
+}
+
+for (const [name, args] of [
+  ["a file", ["--test", "probe.test.js"]],
+  ["a glob", ["--test", "pro*.test.js"]],
+  ["an option that takes a value and a file", ["--test", "--test-name-pattern", "probe", "probe.test.js"]],
+  ["options before and after the file", ["--test", "--test-concurrency=1", "probe.test.js"]],
+  ["the runner in this process and a file", ["--test", "--experimental-test-isolation=none", "probe.test.js"]],
+]) {
+  test(`empty selection guard: previous behavior holds for --test with ${name} (the probe runs, exit 0, no refusal)`, () => {
+    const result = selectionWorld()(...args);
+    assert.equal(result.status, 0, result.stderr + result.stdout);
+    assert.doesNotMatch(result.stderr, /empty test selection/);
+    assert.equal(result.ran, true);
+  });
+}
+
+test("empty selection guard: a plain node script under the preload and a test file that runs without --test are not affected", () => {
+  const run = selectionWorld();
+  const plain = run("probe.test.js");
+  assert.equal(plain.status, 0, plain.stderr);
+  assert.doesNotMatch(plain.stderr, /empty test selection/);
+  assert.equal(plain.ran, true);
+});
