@@ -1,6 +1,18 @@
 import { expect, test } from 'claude-code/testing'
-import { LAUNCH_DIRECTIVE_V1, LAUNCH_ENVELOPE_V1, MATRIX, applyDirective, CONTAINMENT_MODES, isNativeClaudeSubagent, bindingError, cachedDirectiveCurrent, cachedRestrictions, classifyReply, fileStateFromStatus, learnDirective, launchFacts, HOOK_ROWS, newSessionState, restrictionKnown, stage1, stage2, validateDirective } from './launch-protocol'
+import { LAUNCH_DIRECTIVE_V1, LAUNCH_ENVELOPE_V1, MATRIX, applyDirective, CONTAINMENT_MODES, isNativeClaudeSubagent, bindingError, cachedDirectiveCurrent, cachedRestrictions, classifyReply, fileStateFromStatus, learnDirective, launchFacts, HOOK_ROWS, newSessionState, rememberHandover, claimHandover, settleHandover, restrictionKnown, stage1, stage2, validateDirective } from './launch-protocol'
+import { agentDefinitionDispatch, launchConformance, launchScope } from './launch-protocol'
 import type { ChannelState, Directive, FileState } from './launch-protocol'
+
+test('S8: a composed transport uses trusted route identity instead of definition text', () => {
+  const name = 'kairo-codex'
+  const scope = launchScope({ decided: true })
+  const route = { provider: 'codex', model: 'sol' }
+  const dispatch = agentDefinitionDispatch(name, 'Older transport definition.')
+  const input = { scope, route, name, dispatch }
+  expect(launchConformance({ ...input, trustedIdentity: 'composed_transport' })).toEqual({ allow: true, code: 'SCOPE_ROUTE_DECIDED' })
+  expect(launchConformance(input)).toMatchObject({ allow: false, code: 'AGENT_DISPATCH_MISMATCH', reason: expect.stringContaining('not the Kairo transport for codex') })
+  expect(launchConformance({ ...input, route: { ...route, provider: 'claude' }, trustedIdentity: 'composed_transport' })).toMatchObject({ allow: false, code: 'AGENT_DISPATCH_MISMATCH', reason: expect.stringContaining('not a way to run claude') })
+})
 
 const NOW = Date.parse('2026-11-09T12:00:00.000Z')
 const iso = (offset: number) => new Date(NOW + offset).toISOString()
@@ -84,7 +96,10 @@ test('stage 1 and stage 2: every input reaches exactly one state and one row, an
     if (k && row.row !== 'X1') expect(row.action).toBe('deny')
     if (state === 'S1') expect(row.row).toBe('X1')
     if (row.row === 'X7') expect(k && state !== 'S1').toBe(false)
-    if (row.action === 'deny' && !tr) expect(row.row).toBe('X6')
+    // S12 (supersedes MA2 F5): without a task marker the only denials were X6 (a confirmed restriction); an unresolvable scope (a corrupt, effective or recently effective
+    // contract with no decision: S2, S3, S4, S6) is now denied for a wrapper or a gentle-ai actor too (the native subagent is denied by X7 as before).
+    if (row.action === 'deny' && !tr && !['S2', 'S3', 'S4', 'S6'].includes(state)) expect(row.row).toBe('X6')
+    if (!k && ['S2', 'S3', 'S4', 'S6'].includes(state)) expect(row.action).toBe('deny')
     expect(stage2(state, tr, k)).toEqual(row)
   }
   expect(combinations).toBe(5 * 5 * 2 * 2 * 2)
@@ -118,7 +133,14 @@ test('stage tables: the exact S1 to S7 and X1 to X7 cells', () => {
   expect(stage2('S3', true, true).row).toBe('X2')
   expect(stage2('S3', false, true)).toMatchObject({ row: 'X6', code: 'WAIT_FOR_AVAILABLE_PROVIDER' })
   for (const s of ['S5', 'S7'] as const) expect(stage2(s, true, false)).toMatchObject({ row: 'X7', action: 'keep' })
-  expect(stage2('S3', false, false).row).toBe('X7')
+  // S12 (supersedes MA2 F5): an unresolvable scope is denied for an unmarked launch too (it used to be the degraded X7 keep); S5 and S7 stay X7 keep (the contract is not effective).
+  expect(stage2('S3', false, false)).toMatchObject({ row: 'X2', action: 'deny', code: 'ADMISSION_UNAVAILABLE' })
+  expect(stage2('S2', false, false)).toMatchObject({ row: 'X3', action: 'deny', code: 'ADMISSION_STATE_UNKNOWN' })
+  expect(stage2('S2', false, false).detail).toContain('Fix:')
+  expect(stage2('S6', false, false)).toMatchObject({ row: 'X4', action: 'deny' })
+  expect(stage2('S4', false, false)).toMatchObject({ row: 'X5', action: 'deny' })
+  for (const s of ['S5', 'S7'] as const) expect(stage2(s, false, false)).toMatchObject({ row: 'X7', action: 'keep' })
+  expect(stage2('S2', false, true)).toMatchObject({ row: 'X6', action: 'deny' })
 })
 
 test('the file state comes from the core status: a failed query is corrupt, never disabled or absent', () => {
@@ -312,4 +334,46 @@ test('L11 N2 probe 3: the contained_route_unavailable marker is valid only on th
   // The marker never lets a denial carry anything but the closed P17 shape: no target and no qualified candidates.
   expect(validateDirective(marked(p17({ qualification: { state: 'ok', qualified: ['claude'], s5Excluded: [], eligible: ['claude'], candidates: [{ provider: 'claude', model: 'sonnet', agent: null, effort: null }] } }))).valid).toBe(false)
   expect(validateDirective(marked(p17({ identity: { state: 'linked', taskId: 'task-1', admissionBound: true } }))).valid).toBe(false)
+})
+
+// ---- L2 U2 (batch 2): the hand-over bound in the session state ----------------------------------------------------------------------------------------------------
+const D1 = 'a'.repeat(64), D2 = 'b'.repeat(64)
+const stashed = () => { const state = newSessionState('sess-1'); rememberHandover(state, D1, { provider: 'codex', agentType: 'kairo-codex', contained: false }); return state }
+
+test('hand-over binding: a digest this session stashed binds once, for the agent type it was handed to', () => {
+  const state = stashed()
+  const claimed = claimHandover(state, `sha=${D1}; kairo team exec --task-sha256 "$sha"`, 'kairo-codex')!
+  expect(claimed).toMatchObject({ provider: 'codex', agentType: 'kairo-codex', contained: false, used: false })
+  expect(claimHandover(state, `kairo team exec --task-sha256 ${D1}`, 'kairo-codex')).toBeUndefined() // one guard question at a time
+  settleHandover(claimed, false) // a guard deny, timeout or failure releases it: a retry binds
+  expect(claimHandover(state, `kairo team exec --task-sha256 ${D1}`, 'kairo-codex')).toBe(claimed)
+  settleHandover(claimed, true)
+  expect(claimed.used).toBe(true)
+  expect(claimHandover(state, `kairo team exec --task-sha256 ${D1}`, 'kairo-codex')).toBeUndefined()
+})
+
+test('hand-over binding: a bare digest, an unknown digest, another agent type, no agent type and a command with no digest bind nothing and consume nothing', () => {
+  const state = stashed()
+  expect(claimHandover(state, `kairo team exec --task-sha256 ${D2}`, 'kairo-codex')).toBeUndefined()
+  expect(claimHandover(state, `kairo team exec --task-sha256 ${D1}`, 'kairo-builder')).toBeUndefined()
+  expect(claimHandover(state, `kairo team exec --task-sha256 ${D1}`, undefined)).toBeUndefined()
+  expect(claimHandover(state, 'kairo team exec --provider codex', 'kairo-codex')).toBeUndefined()
+  expect(claimHandover(state, `kairo team exec --task-sha256 ${D1}${'c'.repeat(8)}`, 'kairo-codex')).toBeUndefined()
+  expect(state.handovers.get(D1)!.used).toBe(false)
+  expect(claimHandover(state, `kairo team exec --task-sha256 ${D1}`, 'kairo-codex')).toBeDefined()
+})
+
+test('hand-over binding: a command presenting two recorded digests binds neither; a new or reloaded session state is empty', () => {
+  const state = stashed()
+  rememberHandover(state, D2, { provider: 'claude', agentType: 'kairo-claude', contained: true })
+  expect(claimHandover(state, `${D1} ${D2}`, 'kairo-codex')).toBeUndefined()
+  expect(claimHandover(state, D2, 'kairo-claude')).toMatchObject({ contained: true, used: false })
+  expect(claimHandover(newSessionState('sess-2'), `kairo team exec --task-sha256 ${D1}`, 'kairo-codex')).toBeUndefined()
+})
+
+test('hand-over binding: the record is bounded', () => {
+  const state = newSessionState('sess-1')
+  for (let n = 0; n < 250; n++) rememberHandover(state, n.toString(16).padStart(64, '0'), { provider: 'codex', agentType: 'kairo-codex', contained: false })
+  expect(state.handovers.size).toBe(200)
+  expect(state.handovers.has('0'.repeat(64))).toBe(false)
 })

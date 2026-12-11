@@ -1,10 +1,10 @@
 import type { Register, EngineInterface } from 'claude-code'
 import { PANE, registerPane, setPane } from './pane'
 import { COVERAGE_INCOMPLETE, judgeSnapshot, snapshotPath } from './reviewer-snapshot'
-import { LAUNCH_DIRECTIVE_V1, CONTAINED_ROUTE_UNAVAILABLE, bridgeMetadata, isNativeClaudeSubagent, admissionRemembered, applyDirective, cachedDirectiveCurrent, claimsDirective, projectKeyFromStatus, rememberAdmission, cachedRestrictions, classifyReply, fileStateFromStatus, launchFacts, learnDirective, newSessionState, restrictionKnown, stage1, stage2, statusAnswered, transportDenial } from './launch-protocol'
+import { LAUNCH_DIRECTIVE_V1, CONTAINED_ROUTE_UNAVAILABLE, TASK_RESULT, TRANSPORT_AGENT_NAME, agentDefinitionDispatch, launchConformance, launchScope, routeLine, splitBridgePrompt, withTaskHandover, bridgeMetadata, isNativeClaudeSubagent, admissionRemembered, applyDirective, cachedDirectiveCurrent, claimsDirective, projectKeyFromStatus, rememberAdmission, cachedRestrictions, classifyReply, fileStateFromStatus, launchFacts, learnDirective, newSessionState, restrictionKnown, stage1, stage2, statusAnswered, transportDenial, rememberHandover, claimHandover, settleHandover, type Handover } from './launch-protocol'
 import type { Classified, Directive, Reply, SessionState, Target } from './launch-protocol'
 
-type Route = { containment?: string | null, launchTransport?: string | null, launchTransportRefusal?: string, effort?: string, forwardRole?: string, excludedProviders?: string[], exhaustedProviders?: string[], admissionContract?: string, taskId?: string, priceBandExclusions?: Array<{ provider: string, modelId: string }>, role?: string, decision: string, provider: string, targetAgent?: string, targetModel: string, displayName?: string, distribution?: { targets?: Record<string, number>, deficits?: Record<string, number>, excludedForPressure?: string[] }, admission?: { candidates?: Array<{ provider?: string, modelId?: string, admitted?: boolean }> } }
+type Route = { agentRedirect?: { state?: string, code?: string, from?: string, transport?: string, reason?: string, note?: string }, containment?: string | null, launchTransport?: string | null, launchTransportRefusal?: string, effort?: string, forwardRole?: string, excludedProviders?: string[], exhaustedProviders?: string[], admissionContract?: string, taskId?: string, priceBandExclusions?: Array<{ provider: string, modelId: string }>, role?: string, decision: string, provider: string, targetAgent?: string, targetModel: string, displayName?: string, distribution?: { targets?: Record<string, number>, deficits?: Record<string, number>, excludedForPressure?: string[] }, admission?: { candidates?: Array<{ provider?: string, modelId?: string, admitted?: boolean }> } }
 
 type ProviderPacing = { tier: string | null, expectedDeadTimeMs: number | null, windows: Array<{ name?: string, remainingPercent?: number, resetsAt?: string | null, tier?: string, expectedDeadTimeMs?: number }> }
 type Pacing = { stale?: boolean, generatedAt?: string, quotaObservedAt?: string | null, providers: Record<string, ProviderPacing>, preferredProvider?: string | null, nextWriter: string | null, writerCounts?: { claude: number, codex: number } }
@@ -100,10 +100,8 @@ const orchestratorAdmissionDeny = 'The orchestrator does not change the admissio
  */
 const admissionTokens = /\bteam\s+admission\s+(?:enable|disable)\b/
 
-/** Recognize common shell writes and delivery commands, not arbitrary program side effects or a shell sandbox. */
-function bashMatchesGuard(command: string, guard: 'write' | 'delivery' | 'admission'): boolean {
-  // Keep quoted operators inside words; only unquoted operators are shell syntax.
-  // Heredoc bodies are data: drop them (and their terminator) so their text is never scanned as shell syntax.
+// Heredoc bodies are data for the simple-command scanner, not shell syntax.
+function withoutHeredocs(command: string): string {
   const lines = command.replace(/\\\r?\n/g, '').split('\n')
   const kept: string[] = []
   for (let n = 0; n < lines.length; n++) {
@@ -119,11 +117,26 @@ function bashMatchesGuard(command: string, guard: 'write' | 'delivery' | 'admiss
       } else n = lines.length
     }
   }
+  return kept.join('\n')
+}
+const shellTokens = (text: string) => text.match(/(?:[^\s"'<>|;&()]+|'[^']*'|"(?:\\.|[^"\\])*"|\\.)+|&?>>?|<>|<<-?|[|;&()\n]/g) ?? []
+const word = (token: string) => token.replace(/'([^']*)'|"((?:\\.|[^"\\])*)"/g, (_, single, double) => single ?? double)
+function simpleCommands(tokens: string[]): string[][] {
+  const segments: string[][] = [[]]
+  for (const token of tokens) {
+    if (/^[|;&()\n]$/.test(token)) segments.push([])
+    else segments[segments.length - 1].push(token)
+  }
+  return segments
+}
+
+/** Recognize common shell writes and delivery commands, not arbitrary program side effects or a shell sandbox. */
+function bashMatchesGuard(command: string, guard: 'write' | 'delivery' | 'admission'): boolean {
+  const text = withoutHeredocs(command)
   // Quote characters and backslashes are deleted so concatenations such as te'am' or dis"able" still read as the tokens.
   // Variable expansion and encoded commands are deliberately not parsed: this is an operational control (S100).
-  if (guard === 'admission') return admissionTokens.test(kept.join('\n').replace(/['"\\]/g, '').replace(/\s+/g, ' '))
-  const tokens = kept.join('\n').match(/(?:[^\s"'<>|;&()]+|'[^']*'|"(?:\\.|[^"\\])*"|\\.)+|&?>>?|<>|<<-?|[|;&()\n]/g) ?? []
-  const word = (token: string) => token.replace(/'([^']*)'|"((?:\\.|[^"\\])*)"/g, (_, single, double) => single ?? double)
+  if (guard === 'admission') return admissionTokens.test(text.replace(/['"\\]/g, '').replace(/\s+/g, ' '))
+  const tokens = shellTokens(text)
   const scratch = (path: string) => {
     if (!path.startsWith('/') || /[$`\\]/.test(path)) return false
     const parts: string[] = []
@@ -141,12 +154,7 @@ function bashMatchesGuard(command: string, guard: 'write' | 'delivery' | 'admiss
       if (!scratch(word(tokens[i + 1] ?? ''))) return true
     }
   }
-  const segments: string[][] = [[]]
-  for (const token of tokens) {
-    if (/^[|;&()\n]$/.test(token)) segments.push([])
-    else segments[segments.length - 1].push(token)
-  }
-  for (const segment of segments) {
+  for (const segment of simpleCommands(tokens)) {
     // A backslash inside a word is removed by the shell (`g\it` is `git`): the delivery guard reads the word the shell runs.
     const words = segment.map(word).map(item => guard === 'delivery' ? item.replace(/\\(.)/g, '$1') : item)
     // Also recognizes executable paths and common wrappers such as env or sudo.
@@ -650,13 +658,13 @@ async function agentDenial($: EngineInterface, agent: string | undefined, cwd?: 
  * check-agent's verdict on an agent name: allowed only when it answered (exit 0, in time) with a JSON verdict whose `allowed` is explicitly true.
  * Any other outcome is not an allow; a reason is carried only when the core gave one.
  */
-async function agentVerdict($: EngineInterface, agent: string, cwd?: string): Promise<{ allowed: boolean, reason?: string }> {
+async function agentVerdict($: EngineInterface, agent: string, cwd?: string): Promise<{ allowed: boolean, reason?: string, code?: string }> {
   try {
     const ran = await bounded(() => runKairo($, ['team', 'check-agent', '--agent', agent, ...(cwd ? ['--cwd', cwd] : []), '--json'], { timeoutMs: 2000 }))
     if (ran.timedOut || ran.exitCode !== 0) return { allowed: false }
     const verdict = JSON.parse(ran.stdout)
     if (verdict?.allowed === true) return { allowed: true }
-    return { allowed: false, ...(typeof verdict?.reason === 'string' && verdict.reason ? { reason: verdict.reason } : {}) }
+    return { allowed: false, ...(typeof verdict?.reason === 'string' && verdict.reason ? { reason: verdict.reason } : {}), ...(typeof verdict?.code === 'string' && verdict.code ? { code: verdict.code } : {}) }
   } catch { return { allowed: false } }
 }
 /** True only when check-agent explicitly allowed the agent. */
@@ -1015,15 +1023,99 @@ async function runKairo($: EngineInterface, args: string[], init?: any): Promise
  * tool.call event carries `agentId` and no agent type (probed on Claude Code 2.1.341), so no agent type spelled on the event, in the prompt,
  * in the tool input or in the environment is read: they are caller text. An id the host does not list, lists twice, or cannot list is sent
  * without a type: the core then cannot establish its role and denies delivery.
- * The core process is asked only for a call that can deliver or touch the authorization store (a loose text prefilter, quotes removed so
- * `pu""sh` still reads, plus every text it cannot read as a command: substitution, expansion, backslash, glob or brace in a path) and for every
- * call of a Deliverer-named agent, which the core guards completely. A core that cannot answer denies
- * (a delivery call has no fail-open path). The prefilter only saves a process: the decision, and every denial, belongs to the core.
+ * The prefilter only decides when to ask the core. Delivery, opaque delivery candidates, and guarded descendant calls fail closed
+ * if the core does not answer; ordinary top-level calls keep their baseline behavior. An explicit core denial always applies.
  */
+// Opaque delivery remains fail-closed. These expressions only route candidates; the core owns the decision.
+// Baseline text check, kept so the prefilter fails closed: git or gh followed by a delivery verb anywhere in the text (any launcher, trap, nested text) asks the core.
 const deliverySuspect = /\b(?:git|gh)\b[\s\S]*\b(?:push|send-pack|http-push|api|pr|release)\b|\b(?:eval|base64|xargs)\b|delivery-?auth/
-// A text no regex can read as a command: a substitution or expansion, a backslash, a glob or brace in a path word. The core classifier decides these (opaque
-// delivery when the command word is built at run time), so the prefilter only has to let them through.
 const deliveryUnreadable = /[`$\\]|\/\S*[*?[{]|\{[^\s{}]*[,.][^\s{}]*\}/
+const deliveryVerb = /\b(?:push|send-pack|http-push|api|pr|release)\b/
+const deliveryStorePath = /(?:^|\/)delivery-?auth(?:orization)?\.json(?:\/|$)/
+const controlPlanePath = /(?:^|\/)(?:\.harness|authority\.key|admission-contract\.json|\.claude\/(?:plugins|settings\.json)|\.codex\/hooks\.json)(?:\/|$)/
+const protectedPath = (path: string) => controlPlanePath.test(path) || deliveryStorePath.test(path)
+const privilegedExecutable = /^(?:kairo|npx|pnpx|bunx|claude|codex|opencode|gemini|cursor-agent|eval)$/
+const controlPlaneExecutable = /^(?:node|nodejs|bun|deno|tsx|ts-node|python[\d.]*|ruby|perl|php|sh|bash|zsh|dash|ksh|env|xargs|exec|source|cp|mv|rm|rmdir|ln|install|touch|mkdir|truncate|chmod|chown|chgrp|dd|rsync|scp|tar|zip|unzip|curl|wget|sed|patch|tee|grep|rg|find|ag|ack|ditto)$/
+const shellExecutable = /^(?:sh|bash|zsh|dash|ksh)$/
+const interpreter = /^(?:node|nodejs|bun|deno|tsx|ts-node|python[\d.]*|ruby|perl|php|lua|osascript|tclsh|awk|gawk)$/
+const commandTextRunner = /^(?:ssh|rsh|slogin|mosh|su|runuser|doas|pkexec|tmux|screen|watch|script|at|parallel|batch)$/
+const commandPrefix = /^(?:env|sudo|command|exec|nohup|nice|ionice|time|timeout|xargs|builtin|stdbuf|setsid|unbuffer|caffeinate|rtk|if|then|else|elif|while|until|do|!|\{)$/
+const wrapperWithOptions = /^(?:env|sudo|command|exec|nohup|nice|ionice|time|timeout|xargs|builtin|stdbuf|setsid|unbuffer|caffeinate|rtk)$/
+const assignment = /^[A-Za-z_][A-Za-z0-9_]*=/
+const executableName = (value: string) => value.split('/').pop() ?? ''
+const redirectToken = /^(?:[0-9]+)?(?:&?>>?|<>|<<-?|<)$/
+export const GUARD_SCOPE = 'delivery'
+
+/** Follow command positions and known wrappers, as the core does; ordinary argument text is not executable. */
+function commandGuardSuspect(command: string, mode: 'delivery' | 'privileged' | 'delegated', depth = 0): boolean {
+  if (depth > 8) return true
+  const flat = command.replace(/['"\\]/g, '')
+  if (mode === 'delivery' && (deliveryUnreadable.test(command) || deliverySuspect.test(flat))) return true
+  const mentionsDelivery = /\b(?:git|gh)\b/.test(flat) && deliveryVerb.test(flat)
+  const tokens = shellTokens(withoutHeredocs(command))
+  if (mode === 'delegated' && tokens.some(token => redirectToken.test(token))) return true
+  for (const segment of simpleCommands(tokens)) {
+    const words = segment.filter((token, i) => !redirectToken.test(token) && !redirectToken.test(segment[i - 1] ?? '') &&
+      !(/^\d+$/.test(token) && redirectToken.test(segment[i + 1] ?? '')))
+      .map(token => word(token).replace(/\\(.)/g, '$1'))
+    let wrapped = false
+    let prefix = ''
+    for (let i = 0; i < words.length; i++) {
+      if (prefix === 'env' && /^(?:-u|--unset|-C|--chdir)$/.test(words[i])) { i++; continue }
+      if (assignment.test(words[i]) || (wrapped && /^(?:-.*|\d+(?:\.\d+)?[smhd]?)$/.test(words[i]))) continue
+      const exe = executableName(words[i])
+      const args = words.slice(i + 1)
+      const shell = shellExecutable.test(exe)
+      const flagC = shell ? args.findIndex(arg => /^-[A-Za-z]*c$/.test(arg)) : -1
+      const shellCode = flagC >= 0 ? args[flagC + 1] : undefined
+      if (shellCode !== undefined && commandGuardSuspect(shellCode, mode, depth + 1)) return true
+      if (mode === 'delivery') {
+        if (/^(?:eval|xargs|base64)$/.test(exe) || args.some(arg => deliveryStorePath.test(arg))) return true
+        if (/^(?:git|gh)$/.test(exe) && deliveryVerb.test(args.join(' '))) return true
+        // Wrapper flags can consume values or embed commands. Leave ambiguous delivery text to the core rather than treating it as inert.
+        if (mentionsDelivery && (commandTextRunner.test(exe) || interpreter.test(exe) ||
+            shell && shellCode === undefined || wrapperWithOptions.test(exe) && args.some(arg => arg.startsWith('-')))) return true
+      } else {
+        if (privilegedExecutable.test(exe)) return true
+        if (/^(?:pnpm|npm|yarn|bun)$/.test(exe) && args.some(arg => /^(?:dlx|exec|x)$/.test(arg))) return true
+        if (interpreter.test(exe) && args.some(arg => /^(?:kairo|cli)\.(?:[mc])?js$/.test(executableName(arg)))) return true
+        // These programs can treat their operands as code; only they need a conservative text check.
+        if ((commandTextRunner.test(exe) || shell && shellCode === undefined ||
+             interpreter.test(exe) && (args.some(arg => /^-[A-Za-z]*[ecp]$|^--(?:eval|print)(?:=|$)/.test(arg)) || tokens.includes('|') || tokens.includes('<<')) ||
+             exe === 'env' && args.some(arg => /^(?:-[A-Za-z]*S|--split-string)/.test(arg))) &&
+            /\b(?:kairo|claude|codex|opencode|gemini|cursor-agent)\b|\.harness|authority\.key|admission-contract/.test(flat)) return true
+        if (mode === 'delegated' && (controlPlaneExecutable.test(exe) || args.some(protectedPath))) return true
+      }
+      wrapped = commandPrefix.test(exe)
+      if (!wrapped) break
+      prefix = exe
+      if (exe === 'rtk' && args[0] === 'proxy') i++
+    }
+  }
+  return false
+}
+export function guardPrefilter(command: string | undefined, delegated = false): boolean {
+  return command !== undefined && (commandGuardSuspect(command, 'delivery') || commandGuardSuspect(command, delegated ? 'delegated' : 'privileged'))
+}
+
+/** Send possible control-plane targets to the core, including writes through an existing symlink. */
+async function pathSuspect(path: string, where: string | undefined, run?: PolicyPorts['run']): Promise<boolean> {
+  if (!path) return false
+  if (protectedPath(path) || /[$`*?[{~\\]/.test(path)) return true
+  const rootPath = where?.startsWith('/') ? where : undefined
+  if (!rootPath && /(?:^|\/)\.\.(?:\/|$)/.test(path)) return true
+  if (rootPath && !insideRoot(path, rootPath, rootPath)) return true
+  const absolute = path.startsWith('/') ? path : rootPath ? `${rootPath}/${path}` : undefined
+  if (!absolute) return Boolean(run)
+  if (!run) return false
+  try {
+    const target = await physicalPath(run, absolute)
+    if (!target || protectedPath(target)) return true
+    if (!rootPath || insideRoot(target, rootPath)) return false
+    const root = await physicalPath(run, rootPath)
+    return !root || !insideRoot(target, root)
+  } catch { return true }
+}
 /** The type the host spawned the agent loop `agentId` as, from its own agent list; nothing when the host lists it zero times, twice, or fails. */
 async function hostAgentType($: EngineInterface, agentId: string): Promise<string | undefined> {
   try {
@@ -1032,24 +1124,34 @@ async function hostAgentType($: EngineInterface, agentId: string): Promise<strin
     return rows.length === 1 ? nonEmpty(rows[0].type) : undefined
   } catch { return undefined }
 }
-async function deliveryGate($: EngineInterface, e: { command?: string, agentId?: string, cwd?: string, file_path?: string, notebook_path?: string, tool?: string }, where: string | undefined, paths: string[] = []): Promise<string | undefined> {
+async function deliveryGate($: EngineInterface, e: { command?: string, agentId?: string, cwd?: string, file_path?: string, notebook_path?: string, tool?: string, subagent_type?: string }, where: string | undefined, paths: string[] = [], force = false, claim?: (agent: string) => Handover | undefined): Promise<string | undefined> {
   const delegated = e.agentId !== undefined
   const agent = typeof e.agentId === 'string' && e.agentId ? await hostAgentType($, e.agentId) : undefined
   const command = typeof e.command === 'string' ? e.command : undefined
-  const flat = (command ?? '').replace(/['"\\]/g, '')
-  const names = paths.some(path => /delivery-?auth/.test(path))
+  const names = paths.some(path => deliveryStorePath.test(path))
   const deliverer = delegated && /deliverer/i.test(agent ?? '')
-  if (!deliverer && !names && !(command !== undefined && (deliverySuspect.test(flat) || deliveryUnreadable.test(command)))) return undefined
-  const payload = { host: 'claude-code', tool: e.tool ?? 'Bash', ...(command !== undefined ? { command } : {}), ...(paths.length ? { paths } : {}), delegated,
-    ...(agent ? { callerAgent: agent } : {}), ...(deliverer ? {} : { scope: 'delivery' }) }
+  const possibleDelivery = names || (command !== undefined && commandGuardSuspect(command, 'delivery'))
+  if (!deliverer && !possibleDelivery && !force && (command === undefined || !commandGuardSuspect(command, delegated ? 'delegated' : 'privileged'))) return undefined
+  // L2 U2: a child launch by a delegated agent names the agent it launches (the core denies every descendant launch). A delegated bridge command that presents a hand-over this session
+  // stashed, unused and handed to this agent type, is bound (single use) before the core is asked: the core never trusts a digest by itself.
+  const launched = e.tool === 'Agent' && typeof e.subagent_type === 'string' && e.subagent_type ? { agent: e.subagent_type } : {}
+  const handover = delegated && agent && command !== undefined ? claim?.(agent) : undefined
+  const payload = { host: 'claude-code', tool: e.tool ?? 'Bash', ...(command !== undefined ? { command } : {}), ...(paths.length ? { paths } : {}), ...launched, delegated,
+    ...(agent ? { callerAgent: agent } : {}), ...(handover ? { handoverBound: true, ...(handover.contained ? { handoverContained: true } : {}) } : {}), ...(deliverer ? {} : { scope: GUARD_SCOPE }) }
   const place = nonEmpty(e.cwd) ?? where
   let decision: { allow?: unknown, reason?: unknown } | undefined
+  let allowed = false
   try {
     const ran = await bounded(() => runKairo($, ['team', 'guard', '--json', ...(place ? ['--cwd', place] : [])], { timeoutMs: 5000, stdin: JSON.stringify(payload) }), 5500)
     if (!ran.timedOut) decision = JSON.parse(String(ran.stdout ?? ''))
-    if (decision?.allow === true && ran.exitCode === 0) return undefined
+    allowed = decision?.allow === true && ran.exitCode === 0
   } catch { decision = undefined }
-  return decision?.allow === false && typeof decision.reason === 'string' && decision.reason.trim() ? decision.reason : 'Delivery denied: the Kairo team guard could not be reached, so no authorization can be proven.'
+  // The hand-over is consumed only by an allowed exec; a deny, timeout, failure or an allowed non-exec command (cat, ls) leaves it unused for the retry.
+  if (handover) settleHandover(handover, allowed && /\bteam\s+exec\b/.test(command ?? ''))
+  if (allowed) return undefined
+  if (decision?.allow === false && typeof decision.reason === 'string' && decision.reason.trim()) return decision.reason
+  if (decision?.allow !== false && !delegated && !possibleDelivery && !force) return undefined
+  return 'Delivery denied: the Kairo team guard could not be reached, so no authorization can be proven.'
 }
 async function* spawnKairo($: EngineInterface, args: string[]): AsyncGenerator<any> {
   const binding = await readManagedBinding($)
@@ -1128,7 +1230,9 @@ export const register: Register = (on, options = {}) => {
   for (const tool of ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'] as const) on('tool.call', { tool }, async ($, e, next) => {
     const target = tool === 'NotebookEdit' ? (e as { notebook_path?: string }).notebook_path : (e as { file_path?: string }).file_path
     // The delivery authorization store is never written by an agent or by the orchestrator: the core guard denies any write tool that names it.
-    const storeDenied = typeof target === 'string' && /delivery-?auth/.test(target) ? await deliveryGate($, { ...(e as object), tool, command: undefined } as never, cwd, [target]) : undefined
+    // L2 U2: a delegated agent's write that can reach the control plane (outside its working directory, climbing out of it, naming the Kairo home) is decided by the core too.
+    const storeDenied = typeof target === 'string' && (deliveryStorePath.test(target) || (e.agentId !== undefined && await pathSuspect(target, nonEmpty((e as { cwd?: string }).cwd) ?? cwd, (argv, init) => $.process.run(argv, init))))
+      ? await deliveryGate($, { ...(e as object), tool, command: undefined } as never, cwd, [target], true) : undefined
     if (storeDenied !== undefined) return { deny: storeDenied }
     if (e.agentId !== undefined) {
       if (tool !== 'NotebookEdit' && isRegistryPath((e as { file_path?: string }).file_path, cwd)) {
@@ -1146,6 +1250,15 @@ export const register: Register = (on, options = {}) => {
     if (await directWritesAllowed($, scope, { path: file })) return next(e)
     return { deny: orchestratorWriteDeny }
   })
+  // L2 U2: a delegated agent may not read the secrets of the control plane (authority.key, the delivery store): a read that can reach them is decided by the core.
+  for (const tool of ['Read', 'Grep', 'Glob'] as const) on('tool.call', { tool }, async ($, e, next) => {
+    const target = (e as { file_path?: string, path?: string }).file_path ?? (e as { path?: string }).path
+    if (e.agentId !== undefined && typeof target === 'string' && await pathSuspect(target, nonEmpty((e as { cwd?: string }).cwd) ?? cwd)) {
+      const denied = await deliveryGate($, { ...(e as object), tool, command: undefined } as never, cwd, [target], true)
+      if (denied !== undefined) return { deny: denied }
+    }
+    return next(e)
+  })
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
     if (e.agentId === undefined) {
       if (bashMatchesGuard(e.command, 'delivery')) return { deny: orchestratorDeliveryDeny }
@@ -1154,7 +1267,7 @@ export const register: Register = (on, options = {}) => {
     }
     // Delivery is decided by the core for every caller, whatever the command spelling (env prefixes, wrappers, nested shells): the main session
     // and every subagent reach the same decision. Previous text guards above keep their own messages.
-    const denied = await deliveryGate($, e as never, cwd)
+    const denied = await deliveryGate($, e as never, cwd, [], false, agent => typeof e.command === 'string' ? claimHandover(protocol, e.command, agent) : undefined)
     if (denied !== undefined) return { deny: denied }
     return next(e)
   })
@@ -1308,6 +1421,12 @@ export const register: Register = (on, options = {}) => {
   })
 
   on('tool.call', { tool: 'Agent' }, async ($, e, next) => {
+    // L2 U2: delegation is centralized in the orchestrator: a subagent never launches a child. The core decides from the host-recorded type of the requester (every identified
+    // descendant launch is denied); the top-level session is not asked and keeps the path below exactly as before.
+    if ((e as { agentId?: string }).agentId !== undefined) {
+      const refused = await deliveryGate($, { ...(e as object), tool: 'Agent', command: undefined } as never, cwd, [], true)
+      if (refused !== undefined) return { deny: refused }
+    }
     const trace = (build: () => Record<string, unknown>) => {
       const failed = () => {
         traceFailures++
@@ -1375,7 +1494,8 @@ export const register: Register = (on, options = {}) => {
       // A launch the core already classified admission-bound for this task and agent stays a task-marked reviewer while that directive is current (it can only restrict).
       const reviewer = taskId !== undefined && ((e.subagent_type ?? '').startsWith('review-') || admissionRemembered(protocol, admissionKey, now))
       const known = restrictionKnown(protocol, agentProvider(e.subagent_type), now)
-      const row = stage2(state, reviewer, known)
+      const nativeLaunch = isNativeClaudeSubagent(e.subagent_type, gentleName)
+      const row = stage2(state, reviewer, known, false, nativeLaunch)
       if (row.action === 'deny') return { kind: 'deny', code: row.code as string, text: transportDenial(row), row: row.row }
       // L7 (F2): the legacy route is for a wrapper and a gentle-ai actor here. A native Claude subagent reaches this point only without a valid directive and without a
       // valid contract_inactive envelope (an older core, a disabled contract next to a failed route, an incompatible negotiation): the same fail-closed row as X7 decides it,
@@ -1507,6 +1627,8 @@ export const register: Register = (on, options = {}) => {
     // The last route answer that parsed as an object; empty when the read failed, timed out or was invalid.
     let reply: { body?: any } = {}
     let rawRoute: any
+    // The role of the core directive the hook applied: the core decided this very launch and named the role (S10 trusted identity `core_directive`).
+    let directiveRole: string | undefined
     let routeError: string | undefined
     const readRoute = async (provider?: string): Promise<Route> => {
       if (!e.subagent_type) throw new Error('Agent has no subagent_type')
@@ -1527,6 +1649,42 @@ export const register: Register = (on, options = {}) => {
     }
     const canLaunch = (route: Route) => typeof route.provider === 'string' && route.provider.length > 0
       && typeof route.targetModel === 'string' && route.targetModel.length > 0
+    // Compare the decided route with the definition as the host loads it unless the hook composed the bridge itself.
+    // Other trusted identities still attest unreadable definitions only; they do not override a readable mismatch.
+    let composedTransport = false
+    const dispatchRefusal = async (selected: Route, launchedName: string): Promise<{ code: string, text: string } | undefined> => {
+      let text: string | undefined
+      if (!composedTransport) try {
+        const home = await $.env.get('HOME')
+        for (const dir of [cwd ? `${cwd}/.claude/agents` : undefined, home ? `${home}/.claude/agents` : undefined]) {
+          if (!dir) continue
+          const read = await $.fs.read(`${dir}/${launchedName}.md`).catch(() => undefined)
+          if (typeof read !== 'string') continue
+          text = read
+          break
+        }
+      } catch { /* An unreadable definition is judged as unreadable. */ }
+      const trustedIdentity = composedTransport ? 'composed_transport' : selected.targetAgent === launchedName || (typeof rawRoute?.targetAgent === 'string' && rawRoute.targetAgent === launchedName) ? 'core_mapped_agent' : typeof rawRoute?.role === 'string' && rawRoute.role.length > 0 && rawRoute.decision === 'ROUTED' && launchedName === e.subagent_type ? 'core_resolved_role' : directiveRole !== undefined && launchedName === e.subagent_type ? 'core_directive' : null
+      const verdict = launchConformance({ scope: launchScope({ decided: true, governedParent: taskId !== undefined }), route: { provider: selected.provider, model: selected.targetModel }, name: launchedName, dispatch: agentDefinitionDispatch(launchedName, text), trustedIdentity })
+      return verdict.allow ? undefined : { code: verdict.code, text: `Kairo denied this launch (${verdict.code}): the route authorized ${selected.provider}/${selected.targetModel}, but ${verdict.reason}. Nothing was launched and no model or agent was substituted; launch through the Kairo transport for the authorized provider, or ask Kairo for a route this agent can run.` }
+    }
+    // L2 U1: the data hand-over of a transport wrapper task (`kairo team task-stash`, see launch-protocol.ts). Returns the launch with the hand-over lines, the launch unchanged when it is
+    // not a hook-built wrapper prompt, or the denial text when the task could not be handed over.
+    const handOverTask = async (launched: typeof e, redirected = false): Promise<typeof e | string> => {
+      const transport = TRANSPORT_AGENT_NAME.test(launched.subagent_type ?? '')
+      const split = transport ? splitBridgePrompt(launched.prompt) : undefined
+      const refuse = (why: string) => `Kairo could not hand the task of ${launched.subagent_type} over as data (${why}); nothing was launched, and the task is never re-typed by the wrapper.`
+      // S10 (R1): a launch the hook redirected to a transport carries a hook-built prompt; one that does not parse is never launched with a task the wrapper would have to type.
+      if (!split) return redirected && transport ? refuse('the redirected wrapper prompt is not the one the hook built') : launched
+      try {
+        const ran = await bounded(() => runKairo($, ['team', 'task-stash', '--provider', routeLine(split.route, 'provider') ?? '', '--model', routeLine(split.route, 'model') ?? '', ...(routeLine(split.route, 'effort') ? ['--effort', routeLine(split.route, 'effort')!] : [])], { timeoutMs: 2000, stdin: split.task }))
+        const result = TASK_RESULT.exec(typeof ran.stdout === 'string' ? ran.stdout.trim() : '')
+        if (ran.timedOut || ran.exitCode !== 0 || !result) return refuse(ran.timedOut ? 'timed out' : `the hand-over process exited ${ran.exitCode}`)
+        // L2 U2: the session binds the digest to this launch (agent type, provider, contained P12 or not); a bridge exec is allowed only for a digest recorded here, once.
+        rememberHandover(protocol, result[1], { provider: routeLine(split.route, 'provider') ?? '', agentType: launched.subagent_type ?? '', contained: launched.subagent_type === CLAUDE_TRANSPORT && redirected })
+        return { ...launched, prompt: withTaskHandover(split, result[2], result[1]) }
+      } catch (error) { return refuse(error instanceof Error ? error.message : String(error)) }
+    }
     // A catalog agent that already runs on the route's provider stays in place;
     // only a provider change needs a transport wrapper.
     // Only while the route's model is the model that agent actually runs: a fixed-model agent
@@ -1535,17 +1693,17 @@ export const register: Register = (on, options = {}) => {
     // even when its pinned model equals the routed one: its effort and its output files are its own, so the launch would not be the governed one.
     // Every non-Claude route runs through the transport bridge with the route's model, provider, effort, role and execution id.
     const keepsAgent = (_route: Route, _launched = e.subagent_type) => false
-    // L2 T6b (L17): the transport for a routed Claude model the Agent tool cannot name. true = launch through kairo-claude (the core's route names it for
-    // this role, and the core allows the agent); false = the model has an alias or the route is contained (it already runs through the wrapper). Anything
-    // else throws UnrepresentableModel: no path keeps the agent file's model or the session model when the route selected another one.
+    // L2 T6b (L17), simplified (L2 U2 batch 2): the uncontained `kairo-claude` transport is disabled. A routed Claude model the Agent tool cannot name throws UnrepresentableModel:
+    // no path keeps the agent file's model or the session model when the route selected another one. A contained route (P12) still runs through the transport, with a hand-over the
+    // session binds.
     const needsTransport = (route: Route) => route.provider === 'claude' && !(typeof route.containment === 'string' && route.containment.length > 0) && !claudeModelAlias(route.targetModel)
     const claudeTransportFor = async (route: Route): Promise<boolean> => {
       if (!needsTransport(route)) return false
       let why: string
       if (route.launchTransport === CLAUDE_TRANSPORT) {
         const verdict = await agentVerdict($, CLAUDE_TRANSPORT, cwd)
-        if (verdict.allowed) return true
-        why = `${CLAUDE_TRANSPORT} is not allowed${verdict.reason ? ` (${oneLineReason(verdict.reason, 160)})` : ' (the core gave no allow verdict)'}`
+        why = verdict.allowed ? `the uncontained ${CLAUDE_TRANSPORT} transport is disabled; only the contained route runs through it`
+          : `${CLAUDE_TRANSPORT} is not allowed${verdict.reason ? ` (${oneLineReason(verdict.reason, 160)})` : ' (the core gave no allow verdict)'}`
       } else if (typeof route.launchTransportRefusal === 'string' && route.launchTransportRefusal.trim()) why = oneLineReason(route.launchTransportRefusal, 160)
       else why = `the core names no authorized ${CLAUDE_TRANSPORT} transport for this role (it is not installed, or the role may not launch through one)`
       throw new UnrepresentableModel(route.provider, route.targetModel, why)
@@ -1563,6 +1721,7 @@ export const register: Register = (on, options = {}) => {
       // A route whose mapped agent is the governed transport bridge itself (an official seat on Codex) is a wrapper launch like any unmapped one.
       const bridgeTarget = mappedAgent && /^kairo-(codex|opencode|opencode-go|opencode-zen|cursor|gemini)$/.test(route.targetAgent as string)
       const wrapper = throughTransport || (route.provider !== 'claude' && (bridgeTarget || (!mappedAgent && !keepsAgent(route, launched))))
+      composedTransport = wrapper
       return {
         ...(route.provider === 'claude' ? rest : e),
         ...(throughTransport ? { subagent_type: CLAUDE_TRANSPORT } : mappedAgent ? { subagent_type: route.targetAgent } : wrapper ? { subagent_type: `kairo-${route.provider}` } : {}),
@@ -1662,7 +1821,7 @@ export const register: Register = (on, options = {}) => {
     // The provider the launch would reach when the route attempt fails after naming one.
     let intended: string | undefined
     // A launch target from a directive. The route-shaped record only feeds the shared launch plumbing (wrapper, alias, accounting).
-    const routeOf = (target: Target): Route => ({ decision: 'ROUTED', provider: target.provider, targetAgent: target.agent ?? undefined, targetModel: target.model ?? '', ...(typeof target.effort === 'string' && target.effort ? { effort: target.effort } : {}), ...(target.role ? { forwardRole: target.role } : {}), ...(target.containment ? { containment: target.containment } : {}) })
+    const routeOf = (target: Target): Route => ({ decision: 'ROUTED', provider: target.provider, targetAgent: target.agent ?? undefined, targetModel: target.model ?? '', ...(typeof target.effort === 'string' && target.effort ? { effort: target.effort } : {}), ...(target.role ? { forwardRole: target.role } : {}), ...(target.containment ? { containment: target.containment } : {}), ...(target.agentRedirect ? { agentRedirect: target.agentRedirect } : {}) })
     // The launch that realizes EXACTLY the target provider and model, or undefined: no other model runs for convenience.
     const directiveInput = (target: Target, executionId: string, prompt = e.prompt) => {
       const wanted = routeOf(target)
@@ -1682,7 +1841,10 @@ export const register: Register = (on, options = {}) => {
       application = { result: 'applied', row: proto.directive.row }
       if (applied.action === 'redirect') {
         route = routeOf(applied.target); input = applied.input
-        rawRoute = { decision: proto.directive.reasonCode, provider: route.provider, targetModel: route.targetModel, why: `directive ${proto.directive.row}` }
+        directiveRole = typeof applied.target.role === 'string' && applied.target.role ? applied.target.role : undefined
+        // L2 S15: a directive target that carries the core's redirect record gets its one sentence in the trace (selection reason), as the legacy route's `why` does; the trace row also
+        // carries the directive's attempt id, so the record is correlated with the authorized attempt, and the launch writes exactly one row.
+        rawRoute = { decision: proto.directive.reasonCode, provider: route.provider, targetModel: route.targetModel, why: `directive ${proto.directive.row}${route.agentRedirect?.state === 'redirected' && route.agentRedirect.note ? `; ${route.agentRedirect.note}` : ''}` }
       }
       else routeError = `directive ${proto.directive.row} ${proto.directive.reasonCode}: launched unchanged, no credit`
     } else if (proto?.kind === 'unchanged') {
@@ -1747,6 +1909,60 @@ export const register: Register = (on, options = {}) => {
         toast(`${error instanceof Error ? error.message : String(error)}; launching unchanged`)
       }
     }
+    // L2 S15: the core decided what to do with a static agent whose definition is not a way to run the authorized provider, model and effort (`agentRedirect`). A redirect already
+    // changed the launch to the governed transport of the same provider (the route's model, effort and role travel in its metadata, the task as data); it is launched only while
+    // check-agent allows that transport. A refusal names the reason no equivalent transport exists. Neither ever falls back to the agent's own model.
+    const enforceLaunch = async (selected: Route | undefined, launched: typeof e): Promise<string | undefined> => {
+      if (selected?.agentRedirect && launched.subagent_type) {
+        const redirect = selected.agentRedirect
+        let why: string | undefined
+        if (redirect.state === 'refused') why = oneLineReason(redirect.reason ?? 'no equivalent transport can run the authorized route', 400)
+        else if (redirect.state !== 'redirected' || typeof redirect.transport !== 'string' || launched.subagent_type !== redirect.transport) why = 'the core answered a redirect this hook cannot apply exactly'
+        else {
+          const transport = await agentVerdict($, redirect.transport, cwd)
+          if (!transport.allowed) why = `${redirect.transport} is not allowed${transport.reason ? ` (${oneLineReason(transport.reason, 160)})` : ' (the core gave no allow verdict)'}, so ${redirect.from ?? 'the static agent'} has no equivalent transport`
+        }
+        if (why) {
+          const text = `Kairo denied this launch (AGENT_DISPATCH_REDIRECT_REFUSED): the route authorized ${selected.provider}/${selected.targetModel}, but ${why}. Nothing was launched and no model or agent was substituted.`
+          trace(() => ({ source: 'hook', role: selected?.role ?? rawRoute?.role, agent: e.subagent_type, taskId, admissionContract: 1, selectedProvider: selected?.provider, selectedModel: selected?.targetModel,
+            routingDecision: { kind: 'denied', code: 'AGENT_DISPATCH_REDIRECT_REFUSED', reason: text }, effectiveLaunch: { evidence: 'unknown' }, quotaSnapshot: pacing }))
+          return text
+        }
+      }
+      // L2 U1 (PEP): the launch that is about to run must be the launch that was authorized.
+      if (selected && launched.subagent_type) {
+        const refusal = await dispatchRefusal(selected, launched.subagent_type)
+        if (refusal) {
+          trace(() => ({ source: 'hook', role: selected?.role ?? rawRoute?.role, agent: e.subagent_type, taskId, admissionContract: 1, selectedProvider: selected?.provider, selectedModel: selected?.targetModel,
+            routingDecision: { kind: 'denied', code: refusal.code, reason: refusal.text }, effectiveLaunch: { evidence: 'unknown' }, quotaSnapshot: pacing }))
+          return refusal.text
+        }
+      }
+      // L2 R3-002 (L47): a bridge wrapper runs only a hook-bound hand-over, which exists only under an effective activation. The core is asked about the wrapper the launch is about to
+      // dispatch to, as it already is for a direct launch, so an inactive contract is denied here with the core's own actionable reason before anything is handed over or dispatched.
+      // A wrapper the hook redirected to is denied on any non-allow (no usable verdict included); a wrapper launched as is under name enforcement was already asked about, and with
+      // enforcement off only the hand-over denial applies. Launches that do not use the bridge transport never reach this check.
+      const wrapperName = launched.subagent_type
+      if (typeof wrapperName === 'string' && TRANSPORT_AGENT_NAME.test(wrapperName) && (wrapperName !== e.subagent_type || options.enforceAgents === false)) {
+        const asked = await agentVerdict($, wrapperName, cwd)
+        const handoverMissing = asked.code === 'handover_unavailable'
+        if (!asked.allowed && (handoverMissing || wrapperName !== e.subagent_type)) {
+          const text = asked.reason ?? `Kairo denied this launch (HANDOVER_UNVERIFIED): ${wrapperName} runs only a task hand-over and the core gave no allow verdict for it. Nothing was launched.`
+          trace(() => ({ source: 'hook', role: selected?.role ?? rawRoute?.role, agent: e.subagent_type, taskId, admissionContract: 1, selectedProvider: selected?.provider, selectedModel: selected?.targetModel,
+            routingDecision: { kind: 'denied', code: handoverMissing ? 'handover_unavailable' : 'HANDOVER_UNVERIFIED', reason: text }, effectiveLaunch: { evidence: 'unknown' }, quotaSnapshot: pacing }))
+          return text
+        }
+      }
+    }
+    { const refused = await enforceLaunch(route, input); if (refused !== undefined) return { deny: refused } }
+    // L2 U1: a transport wrapper receives its task as data. The exact bytes the wrapper would pipe to `team exec` are written by a process, never re-typed by
+    // the wrapper agent (which lost `$`, backslashes and quotes). A launch that cannot hand its task over is denied, not launched with a retyped task.
+    const handOver = await handOverTask(input, route !== undefined)
+    if (typeof handOver === 'string') {
+      trace(() => ({ source: 'hook', agent: e.subagent_type, taskId, routingDecision: { kind: 'denied', code: 'TASK_HANDOVER_FAILED', reason: handOver }, effectiveLaunch: { evidence: 'unknown' } }))
+      return { deny: handOver }
+    }
+    input = handOver
     const decisionDeny = await decisionDenial($, e.prompt, cwd)
     if (decisionDeny) return { deny: decisionDeny }
     // Stage 02 Unit 6: launch authority on the native path. When the verdict said this project's authority is active, the launch takes its
@@ -2006,6 +2222,13 @@ export const register: Register = (on, options = {}) => {
       toast(`${stopped.provider} ${verb}; handover unavailable (${error instanceof Error ? error.message : String(error)}); keeping original result`)
       return original
     }
+    // R3-001: the replacement passes the same enforcement as the first launch (redirect, dispatch conformance, bridge wrapper) before its hand-over; a non-conformant one is no replacement.
+    { const refused = await enforceLaunch(replacement, retry)
+      if (refused !== undefined) { toast(`${stopped.provider} ${verb}; handover unavailable (${oneLineReason(refused)}); keeping original result`); return original } }
+    // L2 U1: the replacement wrapper receives its task as data too; a replacement that cannot is no replacement.
+    { const handed = await handOverTask(retry, true)
+      if (typeof handed === 'string') { toast(`${stopped.provider} ${verb}; handover unavailable (${oneLineReason(handed)}); keeping original result`); return original }
+      retry = handed }
     // The replacement is a new launch: under an active launch authority it takes its own grant first.
     if (verdict.authorityRequired) {
       const refused = await grantLaunch(retry, replacement, resumedTraceId)
