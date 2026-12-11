@@ -1,4 +1,5 @@
 // Runtime Convergence S8-S10: install, update, repeat, rollback and recovery of the managed runtime through one journaled
+import { projectKeyForPath } from '../src/global/next/project-key.js';
 // transaction, validated in an isolated temp HOME with real packed archives and a fake claude CLI that models the Claude
 // plugin registry (scopes, marketplaces). The real HOME, ~/.claude and ~/.codex are never touched.
 import test from 'node:test';
@@ -181,7 +182,7 @@ test('install, repeat, update, repeat, rollback and rollback again, all scoped a
   assert.deepEqual(w.snapshot(), afterUpdate);
 
   // Rollback the update: exactly the state after the install.
-  const rolled = await rollbackManagedRuntime({ homeDir: w.homeDir, native: w.claude.run });
+  const rolled = await rollbackManagedRuntime({ homeDir: w.homeDir, native: w.claude.run, projectDir: w.project });
   assert.equal(rolled.action, 'rolled-back');
   assert.equal(rolled.restoredRuntimeRoot, installed.runtimeRoot);
   const afterRollback = w.snapshot();
@@ -194,7 +195,7 @@ test('install, repeat, update, repeat, rollback and rollback again, all scoped a
   assert.equal(inspectManagedRuntime({ homeDir: w.homeDir }).state, 'valid');
 
   // Rollback the install: the original files, the legacy registry intact, the managed one gone.
-  await rollbackManagedRuntime({ homeDir: w.homeDir, native: w.claude.run });
+  await rollbackManagedRuntime({ homeDir: w.homeDir, native: w.claude.run, projectDir: w.project });
   const restored = w.snapshot();
   for (const path of Object.keys(original).filter(path => path !== w.claude.known && path !== w.claude.installed)) {
     assert.equal(restored[path], original[path], `${path} back to the original`);
@@ -204,7 +205,7 @@ test('install, repeat, update, repeat, rollback and rollback again, all scoped a
   assert.deepEqual(w.claude.effective(w.project), [LEGACY]);
   assert.equal(inspectManagedRuntime({ homeDir: w.homeDir }).state, 'absent');
   assert.equal(classifyInstallation({ homeDir: w.homeDir }).kind, 'legacy');
-  assert.equal((await rollbackManagedRuntime({ homeDir: w.homeDir, native: w.claude.run })).action, 'nothing-to-roll-back');
+  assert.equal((await rollbackManagedRuntime({ homeDir: w.homeDir, native: w.claude.run, projectDir: w.project })).action, 'nothing-to-roll-back');
 });
 
 test('blocker (a): a failed native plugin step rolls back every host, Codex included', async () => {
@@ -226,7 +227,7 @@ test('an interrupted install is recovered from its journal; the retry is idempot
   await assert.rejects(w.install(v1, { faultInjection: { crashAt: 'wrappers' } }), error => error.crash === true);
   assert.notDeepEqual(w.snapshot(), original, 'the crash left a partial install');
   assert.notEqual(classifyInstallation({ homeDir: w.homeDir }).kind, 'legacy', 'a partial managed install is never legacy');
-  const recovered = await recoverManagedRuntime({ homeDir: w.homeDir, native: w.claude.run });
+  const recovered = await recoverManagedRuntime({ homeDir: w.homeDir, native: w.claude.run, projectDir: w.project });
   assert.equal(recovered.length, 1);
   assert.deepEqual(w.snapshot(), original);
   assert.equal((await w.install(v1)).action, 'install');
@@ -335,7 +336,7 @@ test('B2: rollback still accepts the exact state the last committed journal reco
   // The recorded state text is untouched; only its bound runtime CLI went missing, which inspect reports as corrupt.
   await rm(join(runtimeRoot, 'bin/kairo.js'));
   assert.equal(inspectManagedRuntime({ homeDir: w.homeDir }).state, 'corrupt');
-  assert.equal((await rollbackManagedRuntime({ homeDir: w.homeDir, native: w.claude.run })).action, 'rolled-back');
+  assert.equal((await rollbackManagedRuntime({ homeDir: w.homeDir, native: w.claude.run, projectDir: w.project })).action, 'rolled-back');
   const restored = w.snapshot();
   for (const path of Object.keys(original).filter(path => path !== w.claude.known && path !== w.claude.installed)) {
     assert.equal(restored[path], original[path], `${path} back to the original`);
@@ -345,18 +346,21 @@ test('B2: rollback still accepts the exact state the last committed journal reco
 
 /**
  * Writes a pending journal like the one an interrupted install leaves: it changed only the owned wrapper, whose
- * pre-image it recorded, so recovery restores that file and leaves the managed state as it is.
+ * pre-image it recorded, so recovery restores that file and leaves the managed state as it is. The journal carries the
+ * batch B2 binding (projectKey of the project, scope) and the post-image the wrapper step left (L2 batch B2, S11).
  */
 async function interruptWrapperWrite(w) {
   const paths = managedPaths(w.homeDir);
   const preImage = readFileSync(w.wrapperPath, 'utf8');
+  const partial = `${preImage}partial write\n`;
   const journalPath = join(paths.journalDir, '9999-12-31T00-00-00-000Z-interrupted.json');
   writeJson(journalPath, {
+    evidence: 2, scope: 'project', projectKey: projectKeyForPath(w.project),
     schema: 'kairo.managed-journal/v1', status: 'pending', action: 'update', projectDir: w.project,
     previousRuntimeRoot: null, runtimeRoot: null, createdRuntime: null, stateAfterSha256: null,
-    files: [{ path: w.wrapperPath, preImage }], native: { done: [] }
+    files: [{ path: w.wrapperPath, preImage, step: 'wrappers', postImage: { kind: 'file', sha256: createHash('sha256').update(partial).digest('hex') } }], native: { done: [] }
   });
-  await writeFile(w.wrapperPath, `${preImage}partial write\n`);
+  await writeFile(w.wrapperPath, partial);
   return { journalPath, preImage };
 }
 
@@ -367,7 +371,7 @@ test('B3: a refusal after recovering an interrupted transaction reports the reco
   const damaged = readFileSync(statePath, 'utf8').slice(0, 40);
   writeFileSync(statePath, damaged);
   const { journalPath, preImage } = await interruptWrapperWrite(w);
-  await assert.rejects(rollbackManagedRuntime({ homeDir: w.homeDir, native: w.claude.run }), error => {
+  await assert.rejects(rollbackManagedRuntime({ homeDir: w.homeDir, native: w.claude.run, projectDir: w.project }), error => {
     assert.equal(error.name, 'ManagedRollbackRefusedError');
     assert.equal(error.state, 'corrupt');
     assert.deepEqual(error.recovered, [journalPath], 'the error carries the recovered journals');
@@ -393,7 +397,7 @@ test('B3: a state rebound to another runtime is refused truthfully, with and wit
     const interrupted = pending ? await interruptWrapperWrite(w) : null;
     const before = treeDigest(w.homeDir, w.project, w.other);
     const calls = w.claude.calls.length;
-    await assert.rejects(rollbackManagedRuntime({ homeDir: w.homeDir, native: w.claude.run }), error => {
+    await assert.rejects(rollbackManagedRuntime({ homeDir: w.homeDir, native: w.claude.run, projectDir: w.project }), error => {
       assert.equal(error.name, 'ManagedRollbackRefusedError');
       assert.equal(error.state, 'valid');
       assert.match(error.message, /the managed state changed after the last install/);

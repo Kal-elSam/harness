@@ -10,6 +10,8 @@
 //             Kairo-marked legacy kit agents and the managed state. Writes nothing and runs nothing.
 //   migrate   (L2 U7) installManagedRuntime plus the removal of the Kairo-marked legacy kit agents in ONE journaled transaction, so `rollback`
 //             restores every change. Without --yes it verifies the distribution and prints every add, rewrite and removal; nothing is written.
+//             Legacy fixed-model wrappers (L2 U3: agents that launch another provider with a fixed model instead of a route, often skillshare
+//             links) are only candidates: each one is retired (its link, never its target) only when named with --retire-wrapper NAME; --yes alone retires none.
 //   deactivate (L2 U8) deactivateManagedProject: Kairo off in ONE project through the native local-scope plugin disable, one journaled transaction
 //             (`rollback` re-enables it, an install for the project activates it again). Without --yes it prints the plan; nothing is written.
 // install and rollback recover interrupted (pending) transactions first, as the API does, and run the claude CLI (plugin
@@ -19,12 +21,12 @@ import { isAbsolute, resolve } from "node:path";
 import { resolveHomeDir } from "../paths.js";
 import {
   classifyInstallation, deactivateManagedProject, inspectManagedRuntime, installManagedRuntime, ManagedRollbackRefusedError, ManagedRuntimeError,
-  previewManagedInstall, rollbackManagedRuntime, verifyManagedDistribution
+  previewManagedInstall, reconcileInstructions, retryInstructions, rollbackManagedRuntime, verifyManagedDistribution
 } from "./managed-runtime.js";
-import { detectLegacyInstall, ownsLegacyAgent } from "./legacy-migration.js";
+import { detectLegacyInstall, ownsLegacyAgent, ownsLegacyWrapper } from "./legacy-migration.js";
 
 export const RUNTIME_ACTIONS = Object.freeze(["status", "detect", "install", "migrate", "deactivate", "rollback"]);
-export const RUNTIME_USAGE = "Use kairo runtime status [--json] | detect [--json] | install --archive PATH --receipt PATH [--project PATH] [--yes] [--json] | migrate --archive PATH --receipt PATH [--project PATH] [--yes] [--json] | deactivate [--project PATH] [--yes] [--json] | rollback [--yes] [--json].";
+export const RUNTIME_USAGE = "Use kairo runtime status [--json] | detect [--json] | install --archive PATH --receipt PATH [--project PATH] [--yes] [--json] | migrate --archive PATH --receipt PATH [--project PATH] [--retire-wrapper NAME]... [--yes] [--json] | deactivate [--project PATH] [--yes] [--json] | rollback [--yes] [--json].";
 
 /** Strictly scoped flags for `kairo runtime`: none leak into the shared parser of other commands. */
 export function parseRuntimeArgs(args, options) {
@@ -37,6 +39,12 @@ export function parseRuntimeArgs(args, options) {
   for (let index = 0; index < args.length; index += 1) {
     const token = args[index];
     if (token === "--help" || token === "-h") { options.help = true; continue; }
+    if (action === "migrate" && (token === "--retire-wrapper" || token.startsWith("--retire-wrapper="))) {
+      const value = token === "--retire-wrapper" ? args[++index] : token.slice("--retire-wrapper=".length);
+      if (value === undefined || value === "" || value.startsWith("--")) throw new Error(`--retire-wrapper needs a value. ${RUNTIME_USAGE}`);
+      (options.runtimeRetire ??= []).push(value);
+      continue;
+    }
     if (switches.includes(token)) { options[token === "--json" ? "json" : "yes"] = true; continue; }
     const equal = token.indexOf("=");
     const flag = equal < 0 ? token : token.slice(0, equal);
@@ -48,11 +56,21 @@ export function parseRuntimeArgs(args, options) {
   return options;
 }
 
-// The error of a failed transaction as the JSON value and the text: a refused journal lists its violations, an incomplete undo its errors (the
-// journal stays undo-incomplete and the next run retries only the missing undo), a rolled back transaction says so.
-const failureValue = (schema, error) => ({ schema, applied: false, error: error.message, ...(error instanceof ManagedRuntimeError ? { state: error.state } : {}),
-  ...(error.rolledBack ? { rolledBack: true } : {}), ...(error.undoErrors ? { undoErrors: error.undoErrors } : {}), ...(error.violations ? { violations: error.violations, manualRecovery: true } : {}) });
-const failureText = (error, noun) => `${error.message}${error.rolledBack ? ` The ${noun} was rolled back.` : ""}${error.rollbackIncomplete ? ` The ${noun} was NOT fully rolled back: undo errors: ${error.undoErrors.join("; ")}. The journal stays undo-incomplete; run again to retry only the missing undo.` : ""}`;
+const keptLines = (entries = []) => entries.map(({ path, reason }) => `  kept    ${path} (${reason})`);
+const recoveryDetails = (error) => ({
+  ...(error.preserved?.length ? { preserved: error.preserved } : {}),
+  ...(error.recovered ? { recovered: error.recovered } : {}),
+  ...(error.journalPath ? { journal: error.journalPath } : {})
+});
+const failureValue = (schema, error) => ({ schema, applied: false,
+  error: error.rollbackIncomplete ? `${error.message} ${reconcileInstructions(error.journalPath)}` : error.message, ...(error instanceof ManagedRuntimeError ? { state: error.state } : {}),
+  ...(error.rolledBack ? { rolledBack: true } : {}), ...(error.undoErrors ? { undoErrors: error.undoErrors } : {}), ...(error.violations ? { violations: error.violations, manualRecovery: true } : {}),
+  ...recoveryDetails(error) });
+const failureText = (error, noun) => [
+  `${error.message}${error.rolledBack ? ` The ${noun} was rolled back.` : ""}`,
+  ...(error.rollbackIncomplete ? [`The ${noun} was NOT fully rolled back: ${error.undoErrors.join("; ")}.`, reconcileInstructions(error.journalPath)] : []),
+  ...keptLines(error.preserved)
+].join("\n");
 
 const absolute = (path, cwd) => (isAbsolute(path) ? path : resolve(cwd, path));
 
@@ -76,9 +94,12 @@ const packageVersionOf = () => { try { return JSON.parse(readFileSync(new URL(".
 /** The detect facts plus `legacyInstall`: an unmigrated home that shows at least one legacy trace. */
 function detectView(detected) {
   const traces = Boolean(detected.cli.onPath || detected.plugin.installed || detected.agents.remove.length || detected.agents.keep.length || detected.agents.foreign.length
-    || detected.managed.installation === "legacy");
+    || detected.managed.installation === "legacy" || detected.legacyWrappers?.length);
   return { ...detected, legacyInstall: detected.legacyUnmigrated && traces };
 }
+
+const wrapperProvenance = (entry) => (entry.provenance.kind === "file" ? "plain file" : `${entry.provenance.kind} ${entry.provenance.link} -> ${entry.provenance.target}`);
+const wrapperLine = (entry) => `  ${entry.name} (${entry.incompatibility.kind === "fixed-model" ? `${entry.incompatibility.provider} fixed model ${entry.incompatibility.model}` : `${entry.incompatibility.provider} fixed model rule: ${entry.incompatibility.models.join(", ")}`}; ${wrapperProvenance(entry)})${entry.reappeared ? " [reappeared after a skillshare sync; was retired by a migration]" : ""}${entry.retirable ? "" : ` [not retirable: ${entry.retirableReason}]`}`;
 
 function detectText(view) {
   const agentLine = (label, list) => (list.length ? [`${label}: ${list.map((entry) => entry.name).join(", ")}`] : []);
@@ -89,7 +110,8 @@ function detectText(view) {
     `Managed runtime: ${view.managed.state} (installation: ${view.managed.installation})`,
     ...agentLine("Legacy kit agents to remove", view.agents.remove),
     ...agentLine("Kit agents kept", view.agents.keep),
-    ...agentLine("Not Kairo-marked, kept as is", view.agents.foreign)
+    ...agentLine("Not Kairo-marked, kept as is", view.agents.foreign),
+    ...(view.legacyWrappers?.length ? ["Legacy-unmanaged wrappers (fixed provider model, not a route):", ...view.legacyWrappers.map(wrapperLine)] : [])
   ].join("\n");
 }
 
@@ -175,6 +197,15 @@ export async function runRuntimeCli(options, deps = {}) {
     const projectDir = absolute(options.runtimeProject ?? cwd, cwd);
     const schema = "kairo.runtime-migrate/v1";
     const detected = await detectLegacyInstall({ homeDir, projectDir, env: deps.env ?? process.env, packageVersion: deps.packageVersion ?? packageVersionOf() });
+    const wrappers = detected.legacyWrappers ?? [];
+    const asked = [...new Set(options.runtimeRetire ?? [])];
+    for (const name of asked) {
+      const found = wrappers.find((entry) => entry.name === name);
+      if (!found) { err(`${name} is not a legacy-unmanaged wrapper (it is absent, compatible with the route, or not an incompatible wrapper); nothing was changed. Run kairo runtime detect.`); return 1; }
+      if (!found.retirable) { err(`${name} is not retirable: ${found.retirableReason}; nothing was changed.`); return 1; }
+    }
+    const candidates = wrappers.filter((entry) => !asked.includes(entry.name)).map((entry) => ({ ...entry, approved: false }));
+    const candidateLines = candidates.map((entry) => `  candidate ${entry.path} (${entry.reason}; kept: approve with --retire-wrapper ${entry.name})`);
     const report = { removed: detected.agents.remove.map(({ name, path }) => ({ name, path })), kept: detected.agents.keep.map(({ name }) => ({ name })),
       preserved: detected.agents.foreign.map(({ name, path, reason }) => ({ name, path, reason })) };
     const nextStep = "Next: run kairo setup --yes to register the baseline kit under its canonical names, bound to the managed runtime.";
@@ -182,14 +213,16 @@ export async function runRuntimeCli(options, deps = {}) {
       try {
         const { receipt, receiptSha256 } = await verifyManagedDistribution({ archivePath, receiptPath });
         const plan = await previewManagedInstall({ homeDir, receipt, receiptSha256, projectDir });
-        const changes = [...plan.changes, ...detected.agents.remove.map(({ name, path, reason }) => ({ path, change: "remove", kind: "legacy-agent", name, reason }))];
-        const value = { schema, action: "preview", applied: false, archivePath, receiptPath, projectDir, changes, nativeSteps: plan.nativeSteps, ...report,
+        const changes = [...plan.changes, ...detected.agents.remove.map(({ name, path, reason }) => ({ path, change: "remove", kind: "legacy-agent", name, reason })),
+          ...wrappers.filter((entry) => asked.includes(entry.name)).map(({ name, path, reason }) => ({ path, change: "retire", kind: "legacy-wrapper", name, reason }))];
+        const value = { schema, action: "preview", applied: false, archivePath, receiptPath, projectDir, changes, nativeSteps: plan.nativeSteps, ...report, ...(candidates.length ? { candidates } : {}),
           distribution: { packageName: receipt.packageName, packageVersion: receipt.packageVersion, pluginVersion: receipt.plugin?.version ?? null, sourceCommit: receipt.sourceCommit },
           current: { state: detected.managed.state, installation: detected.managed.installation } };
         print(value, [`Preview: migrate to ${receipt.packageName} ${receipt.packageVersion} (plugin ${receipt.plugin?.version ?? "unknown"}) for ${projectDir}.`,
           ...changes.map((entry) => `  ${entry.change.padEnd(7)} ${entry.path}`),
           ...plan.nativeSteps.map((step) => `  claude  ${step}`),
           ...report.preserved.map((entry) => `  kept    ${entry.path} (${entry.reason})`),
+          ...candidateLines,
           "  Nothing was written. Run again with --yes to migrate in one journaled transaction (kairo runtime rollback --yes restores every change)."].join("\n"));
         return 0;
       } catch (error) { err(error.message); return 1; }
@@ -197,13 +230,17 @@ export async function runRuntimeCli(options, deps = {}) {
     try {
       const result = await installManagedRuntime({ homeDir, archivePath, receiptPath, projectDir, native: await nativeRunner(),
         migration: { removals: async () => (await detectLegacyInstall({ homeDir, projectDir, env: deps.env ?? process.env, packageVersion: deps.packageVersion ?? packageVersionOf() })).agents.remove,
-          owned: ownsLegacyAgent } });
+          owned: ownsLegacyAgent,
+          retirements: async () => (asked.length ? ((await detectLegacyInstall({ homeDir, projectDir, env: deps.env ?? process.env, packageVersion: deps.packageVersion ?? packageVersionOf() })).legacyWrappers ?? []).filter((entry) => asked.includes(entry.name)) : []),
+          ownsWrapper: ownsLegacyWrapper } });
       const migrated = result.action === "migrate";
       // `removed` comes from the transaction itself: the files are planned after the recovery of an interrupted run, inside the lock.
-      const value = { schema, applied: migrated, ...result, ...report, removed: migrated ? result.removed : [] };
+      const value = { schema, applied: migrated, ...result, ...report, ...(candidates.length ? { candidates } : {}), removed: migrated ? result.removed : [] };
       print(value, [migrated ? `Legacy install migrated: ${result.runtimeRoot}` : "Already migrated: nothing to change.",
         ...(migrated ? value.removed.map((entry) => `  removed ${entry.path}`) : []),
+        ...(migrated ? (result.retired ?? []).map((entry) => `  retired ${entry.path} (the link only; its target is untouched)`) : []),
         ...value.preserved.map((entry) => `  kept    ${entry.path} (${entry.reason})`),
+        ...candidateLines,
         ...(result.recovered?.length ? [`  recovered ${result.recovered.length} interrupted transaction(s) first`] : []),
         ...(result.journal ? [`  journal ${result.journal}`] : []),
         ...(migrated ? [`  ${nextStep}`] : [])].join("\n"));
@@ -252,27 +289,30 @@ export async function runRuntimeCli(options, deps = {}) {
       return 0;
     }
     try {
-      const result = await rollbackManagedRuntime({ homeDir, native: await nativeRunner() });
-      const value = { schema: "kairo.runtime-rollback/v1", applied: result.action === "rolled-back", ...result };
+      const result = await rollbackManagedRuntime({ homeDir, native: await nativeRunner(), projectDir: cwd });
+      // A kept path (a later user edit, or a native undo that was not run for it) is never a clean rollback: exit 1 and every kept path is listed.
+      const kept = result.preserved ?? [];
+      const value = { schema: "kairo.runtime-rollback/v1", applied: result.action === "rolled-back" && kept.length === 0, ...result };
       if (result.action === "undo-incomplete") {
-        // Files are restored but a native undo failed: never a clean rollback. The journal stays undo-incomplete and the next run retries only the missing undo.
-        if (options.json) out(JSON.stringify(value, null, 2));
-        else err([`Managed runtime rollback is INCOMPLETE: ${result.undoErrors.length} native undo step(s) failed.`, ...result.undoErrors.map((entry) => `  undo error: ${entry}`),
-          "  The journal stays undo-incomplete; fix the cause and run kairo runtime rollback --yes again to retry only the missing undo."].join("\n"));
+        const instructions = result.retryable ? retryInstructions(result.journal) : reconcileInstructions(result.journal);
+        if (options.json) out(JSON.stringify({ ...value, error: instructions }, null, 2));
+        else err(["Managed runtime rollback is INCOMPLETE: operational effects remain unresolved.", ...result.undoErrors.map((entry) => `  undo error: ${entry}`),
+          ...keptLines(kept), instructions].join("\n"));
         return 1;
       }
       print(value, result.action === "rolled-back"
-        ? [`Managed runtime rolled back${result.restoredRuntimeRoot ? ` to ${result.restoredRuntimeRoot}` : " (no previous managed runtime)"}.`,
-          ...(result.preserved ?? []).map((entry) => `  kept    ${entry.path} (${entry.reason})`),
+        ? [kept.length ? `Managed runtime rollback finished with ${kept.length} preserved path(s).` : `Managed runtime rolled back${result.restoredRuntimeRoot ? ` to ${result.restoredRuntimeRoot}` : " (no previous managed runtime)"}.`,
+          ...keptLines(kept),
           ...(result.undoErrors?.length ? [`  undo errors: ${result.undoErrors.join("; ")}`] : [])].join("\n")
         : `Nothing to roll back${result.recovered?.length ? ` (recovered ${result.recovered.length} interrupted transaction(s))` : ""}.`);
-      return result.undoErrors?.length ? 1 : 0;
+      return result.undoErrors?.length || kept.length ? 1 : 0;
     } catch (error) {
       const value = { schema: "kairo.runtime-rollback/v1", applied: false, error: error.message,
         ...(error instanceof ManagedRollbackRefusedError ? { refused: true, state: error.state, recovered: error.recovered, manualRecovery: true } : {}),
-        ...(error.undoErrors ? { undoErrors: error.undoErrors, recovered: error.recovered, incomplete: true } : {}), ...(error.violations ? { refused: true, violations: error.violations, manualRecovery: true } : {}) };
+        ...(error.undoErrors ? { undoErrors: error.undoErrors, incomplete: true } : {}), ...(error.violations ? { refused: true, violations: error.violations, manualRecovery: true } : {}),
+        ...recoveryDetails(error) };
       if (options.json) out(JSON.stringify(value, null, 2));
-      else err(error.message);
+      else err([error.message, ...keptLines(error.preserved)].join("\n"));
       return 1;
     }
   }

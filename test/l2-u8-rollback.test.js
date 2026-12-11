@@ -21,7 +21,7 @@ import { markerText } from '../src/global/hosts/render.js';
 const repoRoot = fileURLToPath(new URL('../', import.meta.url));
 const scratch = await mkdtemp(join(tmpdir(), 'kairo-l2-u8-'));
 console.log(`l2 u8 scratch: ${scratch}`);
-test.after(() => rm(scratch, { recursive: true, force: true }));
+if (process.env.KAIRO_TEST_ISOLATION_KEEP !== "1") test.after(() => rm(scratch, { recursive: true, force: true }));
 const dist = await packManagedDistribution({ repoRoot, ref: 'HEAD', outDir: join(scratch, 'dist') });
 const packageVersion = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8')).version;
 const readJson = path => existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : null;
@@ -280,7 +280,8 @@ test('R1 rollback never overwrites a file the user created after the migration a
   assert.equal(w.migrate('--yes').status, 0);
   put(architect, '---\nname: kairo-architect\n---\nmy own agent, written after the migration\n');
   const rolled = w.kairo('runtime', 'rollback', '--yes', '--json');
-  assert.equal(rolled.status, 0, rolled.stderr);
+  // Contract change (L2 batch B2, S11): a kept path exits 1; the other paths are still restored.
+  assert.equal(rolled.status, 1, rolled.stderr);
   assert.equal(readFileSync(architect, 'utf8'), '---\nname: kairo-architect\n---\nmy own agent, written after the migration\n', 'the user file is kept');
   assert.deepEqual(rolled.json.preserved?.map(entry => entry.path), [architect], 'the kept file is reported');
   assert.equal(readFileSync(role, 'utf8'), before[role], 'the Kairo-marked legacy agent is restored byte for byte');
