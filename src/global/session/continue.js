@@ -103,7 +103,39 @@ export function buildResumePrompt({ feature, docPath, nextTask, branch, checkpoi
   ].join("\n");
 }
 
-function renderCheckpoint(c) {
+const HANDOFF_SECTIONS = ["Effective state", "Standing decisions", "Evidence", "Blockers", "Next operation", "Pending authorizations"];
+
+/** Carry the last explicit entry for each handoff field from the feature's existing log. */
+function checkpointHandoff(text) {
+  const entries = new Map();
+  let inLog = false, section = null, fence = null;
+  for (const line of String(text ?? "").split(/\r?\n/)) {
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (marker) {
+      if (!fence) fence = marker[1];
+      else if (marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) fence = null;
+    } else if (!fence) {
+      if (/^##\s/.test(line)) {
+        inLog = /^##\s+Log\s*$/.test(line);
+        section = null;
+        continue;
+      }
+      const heading = /^#{3,6}\s+(.+?)\s*$/.exec(line);
+      if (heading) {
+        section = inLog && line.startsWith("### ") && HANDOFF_SECTIONS.includes(heading[1]) ? heading[1] : null;
+        if (section) entries.set(section, []);
+        continue;
+      }
+    }
+    if (section) entries.get(section).push(line);
+  }
+  return HANDOFF_SECTIONS.flatMap(heading => {
+    const body = entries.get(heading)?.join("\n").trim();
+    return body ? [`### ${heading}`, body, ""] : [];
+  });
+}
+
+function renderCheckpoint(c, handoff) {
   return [
     `# Checkpoint: ${c.feature}`, "",
     `- Feature document: ${c.docPath}`,
@@ -111,7 +143,8 @@ function renderCheckpoint(c) {
     `- Branch: ${c.branch}`,
     `- Last commit: ${c.lastCommit}`,
     `- Uncommitted files: ${c.dirty}`,
-    `- Saved at: ${c.savedAt}`, ""
+    `- Saved at: ${c.savedAt}`, "",
+    ...(handoff.length ? ["## Handoff notes", "", "This checkpoint records context; it never grants authorization.", "", ...handoff] : [])
   ].join("\n");
 }
 
@@ -132,18 +165,19 @@ export function writeCheckpoint(deps, root, branch, doc) {
   const dirty = status ? status.split("\n").filter(Boolean).length : 0;
   const checkpointPath = join(harnessHomePaths(deps.homeDir).sessionsDir, projectKeyForPath(root), "checkpoints", `${doc.name}.md`);
   const info = { feature: doc.name, docPath: doc.path, nextTask, branch, lastCommit, dirty, savedAt: deps.now().toISOString() };
+  const checkpoint = renderCheckpoint(info, checkpointHandoff(doc.text));
   const result = { ok: true, nextTask, checkpointPath, dirty, engramError: null, error: null };
   try {
     deps.fs.mkdirSync(dirname(checkpointPath), { recursive: true });
     // Temp file plus rename: a reader never sees a half-written checkpoint.
     const temp = `${checkpointPath}.${process.pid}.tmp`;
-    deps.fs.writeFileSync(temp, renderCheckpoint(info));
+    deps.fs.writeFileSync(temp, checkpoint);
     deps.fs.renameSync(temp, checkpointPath);
   } catch (error) {
     return { ...result, ok: false, error: error.message };
   }
   try {
-    const saved = deps.engram(["save", `Checkpoint ${doc.name}`, renderCheckpoint(info), "--type", "architecture",
+    const saved = deps.engram(["save", `Checkpoint ${doc.name}`, checkpoint, "--type", "architecture",
       "--project", engramProject(deps, root), "--topic", `odd/${doc.name}/checkpoint`]);
     if (!saved || saved.error || saved.status !== 0) result.engramError = saved?.error?.message ?? `exit ${saved?.status ?? "unknown"}`;
   } catch (error) {

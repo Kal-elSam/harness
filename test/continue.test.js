@@ -97,6 +97,25 @@ test("writes the checkpoint file and saves to engram", () => {
   assert.match(calls.out, /mem_context and mem_search for odd\/one/);
 });
 
+test("checkpoint carries the standing handoff from the feature log without granting authority", () => {
+  const sections = [
+    ["Effective state", "T9 remains partial."],
+    ["Standing decisions", "Keep existing routing."],
+    ["Evidence", "Fixture suite passed."],
+    ["Blockers", "Live capability unavailable."],
+    ["Next operation", "Verify the candidate diff."],
+    ["Pending authorizations", "Publishing not authorized."]
+  ];
+  const doc = `${BOX_DOC}\n\n${sections.map(([heading, body]) => `### ${heading}\n${body}`).join("\n\n")}\n`;
+  const { root, deps, calls } = project({ one: doc });
+  assert.equal(runContinue({ cwd: root, print: true }, deps), 0);
+  const checkpoint = readFileSync(calls.out.match(/Checkpoint: (\S+)\.\n/)[1], "utf8");
+  for (const [heading, body] of sections) assert.ok(checkpoint.includes(`### ${heading}\n${body}`), heading);
+  assert.match(checkpoint, /never grants authorization/);
+  assert.equal(calls.engram[0][2], checkpoint);
+  assert.deepEqual(calls.spawn, []);
+});
+
 test("engram failure is only a warning", () => {
   const { root, deps, calls } = project({ one: BOX_DOC });
   deps.engram = () => ({ error: new Error("spawn engram ENOENT") });
