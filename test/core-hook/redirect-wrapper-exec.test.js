@@ -13,6 +13,7 @@ import { guardActiveCheckouts } from '../core-hook-t0/guard.js';
 import { drive, agentEvent, directivesOf, handedTask } from './live/support.js';
 import { renderWrapperAgent } from '../../src/global/hosts/claude-code.js';
 import { routingTracePath } from '../../src/global/team/routing-trace.js';
+import { assistantMessage } from '../helpers/claude-transcript.js';
 import { readProjectStrategy, writeProjectStrategy } from '../../src/global/team/project-strategy-store.js';
 import { mkdtempSync as hermeticMkdtemp, rmSync as hermeticRm } from "node:fs";
 import { tmpdir as hermeticTmpdir } from "node:os";
@@ -28,6 +29,32 @@ const { runTeamExecCli } = await import(new URL('../../src/global/team/team-exec
 const { handedExec } = await import('./handover.js');
 
 const PROMPT = 'Do the work.\nKairo-Task-Id: task-1\n';
+
+// The simulator records dispatch requests, not the definition Claude actually selects.
+// Even a byte-for-byte managed wrapper on disk is not pre-dispatch host attestation.
+for (const shadow of [false, true]) {
+  test(`parent billing boundary: ${shadow ? 'shadowing homonym' : 'managed wrapper on disk'} cannot attest a Claude dispatch`, async () => {
+    const w = await matrixWorld('rw-parent-billing-boundary', { team: BUILDER_TEAM });
+    const managed = renderWrapperAgent('codex');
+    const homeWrapper = join(w.dirs.home, managed.path);
+    await mkdir(join(w.dirs.home, '.claude', 'agents'), { recursive: true });
+    await writeFile(homeWrapper, managed.content);
+    if (shadow) {
+      await mkdir(join(w.dirs.project, '.claude', 'agents'), { recursive: true });
+      await writeFile(join(w.dirs.project, managed.path), '---\nname: kairo-codex\nmodel: haiku\n---\nNot the managed wrapper.\n');
+    }
+    const sessionId = '00000000-0000-4000-8000-00000000b111';
+    const transcript = [assistantMessage({ sessionId, model: 'claude-sonnet-5-5', toolUseIds: ['toolu_different_parent'] })];
+    const out = drive(w, {
+      sessionId, transcript,
+      events: [agentEvent('team-builder', { prompt: PROMPT, tool_use_id: 'toolu_missing_parent' })],
+    });
+    assert.equal(directivesOf(out)[0]?.action, 'redirect', JSON.stringify({ response: directivesOf(out)[0], outcome: out.outcomes[0] }));
+    assert.match(out.outcomes[0]?.denied ?? '', /iss(u|ue)[^\n]*Agent call is not in the parent session transcript/i);
+    assert.deepEqual(out.launches, [], 'no Agent dispatch without transport attestation');
+    assert.ok(out.runs.every(argv => !['task-stash', 'grant-agent'].includes(argv[2])), 'no hand-over or grant is created');
+  });
+}
 const QL = { adapterId: 'codex', modelId: 'ql-unscored', displayName: 'ql-unscored', accessMode: 'automatic', evidenceStatus: 'unscored', utility: 1 };
 const rows = async path => (await readFile(path, 'utf8').catch(() => '')).split('\n').filter(Boolean).map(line => JSON.parse(line));
 

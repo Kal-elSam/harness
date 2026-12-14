@@ -387,12 +387,14 @@ function distinctByFrequency(models: string[]): string[] {
 }
 
 /** Bound even a process transport that fails to settle its own timeout. */
+class BoundedTimeout extends Error {}
+
 async function bounded<T>(run: () => Promise<T>, ms = 2000): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
     return await Promise.race([
       run(),
-      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('accounting or route timed out')), ms) }),
+      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new BoundedTimeout('accounting or route timed out')), ms) }),
     ])
   } finally { clearTimeout(timer) }
 }
@@ -1479,7 +1481,7 @@ export const register: Register = (on, options = {}) => {
       try {
         reply = await bounded(() => runKairo($, ['team', 'route', '--agent', e.subagent_type as string, ...location, '--json', '--host', 'claude-code',
           '--launch-protocol', LAUNCH_DIRECTIVE_V1, '--launch-facts', JSON.stringify(facts)], { timeoutMs: 2000 }))
-      } catch { reply = undefined }
+      } catch (error) { reply = error instanceof BoundedTimeout ? { timedOut: true } : undefined }
       // The project key is the core's, asked once per session and only when a directive needs it. Without it no directive is accepted.
       if (protocol.projectKey === undefined && claimsDirective(reply)) {
         try { protocol.projectKey = projectKeyFromStatus(await bounded(() => runKairo($, ['team', 'admission', 'status', '--json', ...location, '--launch-protocol', LAUNCH_DIRECTIVE_V1], { timeoutMs: 2000 }))) } catch { /* stays unknown */ }

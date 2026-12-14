@@ -15,6 +15,25 @@ import { runTeamExecCli } from '../src/global/team/team-exec.js';
 import { renderWrapperAgent } from '../src/global/hosts/claude-code.js';
 
 const HOOK = new URL('../integrations/claude-code/kairo-router/hooks/launch-protocol.ts', import.meta.url);
+
+test('X7 distinguishes timeout, process failure and invalid replies without authorizing a native launch', async () => {
+  const { classifyReply, newSessionState, stage1, stage2, LAUNCH_DIRECTIVE_V1 } = await import(HOOK.href);
+  const session = newSessionState('session');
+  const binding = { sessionId: 'session', attemptId: 'attempt', now: 0 };
+  for (const [reply, expected] of [
+    [{ timedOut: true }, { state: 'transport_error', detail: 'route timed out' }],
+    [undefined, { state: 'transport_error', detail: 'route could not be started' }],
+    [{ exitCode: null }, { state: 'transport_error', detail: 'route process did not report an exit code' }],
+    [{ exitCode: 2 }, { state: 'transport_error', detail: 'route exited 2' }],
+    [{ exitCode: 0, stdout: '' }, { state: 'malformed', detail: 'route printed nothing' }],
+    [{ exitCode: 0, stdout: '{' }, { state: 'malformed', detail: 'route output is not JSON' }]
+  ]) {
+    const replyState = classifyReply(reply, session, binding, [LAUNCH_DIRECTIVE_V1]);
+    assert.deepEqual(replyState, expected);
+    const action = stage2(stage1(replyState.state, 'absent', false), false, false, true);
+    assert.deepEqual([action.row, action.action, action.code], ['X7', 'deny', 'CONTAINMENT_UNVERIFIED']);
+  }
+});
 const CODEX_ROWS = [
   { id: 'gpt-6.1-sol', displayName: 'GPT-6.1 Sol', isDefault: true, hidden: false, supportedReasoningEfforts: ['low', 'medium', 'high', 'xhigh'], defaultReasoningEffort: 'medium', contextWindow: 400000 },
   { id: 'gpt-6.1-luna', displayName: 'GPT-6.1 Luna', isDefault: false, hidden: false, supportedReasoningEfforts: ['low', 'medium'], defaultReasoningEffort: 'low', contextWindow: 200000 },

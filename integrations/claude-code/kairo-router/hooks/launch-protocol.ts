@@ -297,7 +297,7 @@ export const cachedDirectiveCurrent = (state: SessionState, now: number) => !!st
 // ---- Channel states H1 to H7 --------------------------------------------------------------------------------------------
 
 export type ChannelState = 'transport_error' | 'malformed' | 'protocol_unsupported' | 'negotiation_incomplete' | 'envelope_corrupt' | 'envelope_inactive' | 'valid_directive'
-export type Reply = { exitCode?: number, stdout?: string, stderr?: string, timedOut?: boolean }
+export type Reply = { exitCode?: number | null, stdout?: string, stderr?: string, timedOut?: boolean }
 export type Classified = { state: Exclude<ChannelState, 'valid_directive'>, detail: string } | { state: 'valid_directive', directive: Directive }
 
 /**
@@ -305,11 +305,12 @@ export type Classified = { state: Exclude<ChannelState, 'valid_directive'>, deta
  * A directive that fails the schema, the matrix, or its binding is `malformed`: treated exactly as no directive.
  */
 export function classifyReply(reply: Reply | undefined, state: SessionState, binding: Binding, offered: string[], gentleActor = false): Classified {
-  if (!reply || reply.timedOut) return { state: 'transport_error', detail: reply?.timedOut ? 'route timed out' : 'route could not be run' }
+  if (!reply || reply.timedOut) return { state: 'transport_error', detail: reply?.timedOut ? 'route timed out' : 'route could not be started' }
+  if (!Number.isInteger(reply.exitCode)) return { state: 'transport_error', detail: 'route process did not report an exit code' }
   const text = `${reply.stdout ?? ''}\n${reply.stderr ?? ''}`
   if (reply.exitCode !== 0 && /Unknown option/.test(text)) return { state: 'protocol_unsupported', detail: 'the core does not know the negotiation flags' }
   if (reply.exitCode !== 0) return { state: 'transport_error', detail: `route exited ${reply.exitCode}` }
-  if (!(reply.stdout ?? '').trim()) return { state: 'transport_error', detail: 'route printed nothing' }
+  if (typeof reply.stdout !== 'string' || !reply.stdout.trim()) return { state: 'malformed', detail: 'route printed nothing' }
   let value: any
   try { value = JSON.parse(String(reply.stdout).trim()) } catch { return { state: 'malformed', detail: 'route output is not JSON' } }
   if (!isObject(value)) return { state: 'malformed', detail: 'route output is not an object' }
