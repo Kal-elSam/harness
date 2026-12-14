@@ -286,12 +286,18 @@ export function pacingBand(pacing: Pacing): string | undefined {
 }
 
 /** Claude Code keeps running the hook it loaded at start; an update only takes effect after a restart. */
-export function staleLoadWarning(loaded: string | undefined, installedText: string | undefined): string | undefined {
+export function staleLoadWarning(loaded: string | undefined, installedText: string | undefined, pluginRoot?: string, cwd?: string): string | undefined {
   if (!loaded || !installedText) return undefined
   try {
     const plugins = JSON.parse(installedText)?.plugins ?? {}
-    const entry = Object.entries(plugins).find(([key]) => key.startsWith('kairo-router@'))?.[1]
-    const installed = Array.isArray(entry) ? entry.find(row => typeof row?.version === 'string')?.version : undefined
+    const marketplace = pluginRoot?.match(/\/plugins\/cache\/([^/]+)\/kairo-router\/[^/]+\/?$/)?.[1]
+    const keys = Object.keys(plugins).filter(key => key.startsWith('kairo-router@'))
+    const key = marketplace ? `kairo-router@${marketplace}` : !pluginRoot && keys.length === 1 ? keys[0] : undefined
+    const entry = key ? plugins[key] : undefined
+    const applicable = Array.isArray(entry) ? entry.filter(row => typeof row?.version === 'string') : []
+    const scoped = applicable.filter(row => (row.scope === 'local' || row.scope === 'project') && row.projectPath === cwd && !!cwd)
+    const rows = scoped.length ? scoped : applicable.filter(row => row.scope === 'user')
+    const installed = rows.length === 1 ? rows[0].version : undefined
     return installed && installed !== loaded ? `kairo-router ${loaded} loaded, ${installed} installed: restart Claude Code` : undefined
   } catch { return undefined }
 }
@@ -301,11 +307,11 @@ async function readOwnVersion($: EngineInterface): Promise<string | undefined> {
   catch { return undefined }
 }
 
-async function readStaleLoad($: EngineInterface, loaded: Promise<string | undefined>): Promise<string | undefined> {
+async function readStaleLoad($: EngineInterface, loaded: Promise<string | undefined>, cwd?: string): Promise<string | undefined> {
   try {
     const home = await $.env.get('HOME')
     if (!home) return undefined
-    return staleLoadWarning(await loaded, await $.fs.read(`${home}/.claude/plugins/installed_plugins.json`) as string)
+    return staleLoadWarning(await loaded, await $.fs.read(`${home}/.claude/plugins/installed_plugins.json`) as string, String($.plugin.root ?? ''), cwd)
   } catch { return undefined }
 }
 
@@ -1369,7 +1375,7 @@ export const register: Register = (on, options = {}) => {
     } catch { /* Missing Kairo or accounting failures must not block prompts. */ }
     const snapshot = pacing = await readPacing($, cwd)
     loadedVersion ??= readOwnVersion($)
-    const stale = await readStaleLoad($, loadedVersion)
+    const stale = await readStaleLoad($, loadedVersion, cwd)
     const graph = options.showCodeGraph !== false ? await codegraphContext($, e.text, cwd) : undefined
     const read = await readPlan($, cwd)
     const plan = read.plan
