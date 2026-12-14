@@ -90,7 +90,12 @@ export function officialTeamRoute({ role, selection, approval = null, seat = nul
     verdict: seat.tier === "recommended" ? { qualified: true, code: "official_composition_recommended" } : null,
     continuity: seat.tier === "recommended" ? null : CONTINUITY_POLICY.OFFICIAL_PROVISIONAL, requirementsMet: true }) : null;
   const standingReason = standing && !standing.eligibility.eligible ? standing.eligibility.reason : null;
-  const authorized = selection?.team === "default" && !selection?.unreadable && state === "valid" && linked && admissionActive;
+  const staleEvents = Array.isArray(approval?.staleEvents) ? approval.staleEvents : [];
+  const roleScoped = state === "stale" && staleEvents.length > 0 && staleEvents.every((event) =>
+    event && ["model_outside_authorized_set", "effort_outside_authorized_limits"].includes(event.event)
+      && typeof event.role === "string" && event.role.length > 0 && event.role !== role);
+  const approvalAllowsRole = state === "valid" || roleScoped;
+  const authorized = selection?.team === "default" && !selection?.unreadable && approvalAllowsRole && linked && admissionActive;
   // A review seat the selector labelled `alternative` (a different model of the Builder's provider, seated because no other provider is viable and sustainable) is judged by the
   // ladder, not by the provider's name. The label is the one the live composition wrote for this seat (routing-input-cache.js completes the preset's label with the seat it describes);
   // it is passed on unmodified, so a label that does not describe this seat or is incomplete judges nothing and the seat keeps the provider-level exclusion. The authors are the
@@ -117,9 +122,8 @@ export function officialTeamRoute({ role, selection, approval = null, seat = nul
   const reasonCode = !selection?.team || selection?.unreadable ? "team_selection_unreadable"
     : state === "none" ? "official_team_not_approved"
       : state === "invalid" ? "official_team_approval_invalid"
-        : state === "stale" ? "official_team_approval_stale"
-          : state === "valid" ? (authorized ? seatReason : "official_team_execution_not_authorized") : "official_team_approval_unverifiable";
-  const staleEvents = Array.isArray(approval?.staleEvents) ? approval.staleEvents : [];
+        : state === "stale" && !roleScoped ? "official_team_approval_stale"
+          : approvalAllowsRole ? (authorized ? seatReason : "official_team_execution_not_authorized") : "official_team_approval_unverifiable";
   const why = (launchable ? "The approved official seat is routed for a linked task under active project admission; release grants remain separate."
     : reasonCode === PROVIDER_NOT_IN_TEAM ? `The official seat is on ${seat.provider}, which is not an authorized team provider (${[...authorizedProviderSet(teamProviders)].join(", ")}); nothing is launched and no other team stands in.`
     : OFFICIAL_TEAM_BLOCK_REASON[reasonCode] ?? `The official seat cannot launch (${reasonCode}); no other team stands in.`) + (reasonCode === "official_team_approval_stale" && staleEvents.length
