@@ -335,8 +335,20 @@ async function journalViolations(journal, { homeDir, paths, projectDir: caller =
   const projectDir = nonEmpty(journal.projectDir) && isAbsolute(journal.projectDir) ? journal.projectDir : null;
   if (projectDir) {
     allowed.set(join(projectDir, ".claude", "settings.local.json"), projectDir);
-    for (const provider of Object.keys(INSTALLED_WRAPPER_COMMANDS)) allowed.set(join(projectDir, ".claude", "agents", `kairo-${provider}.md`), projectDir);
+    if (canonicalizeProjectPath(projectDir) !== canonicalizeProjectPath(homeDir)) {
+      for (const provider of Object.keys(INSTALLED_WRAPPER_COMMANDS)) allowed.set(join(projectDir, ".claude", "agents", `kairo-${provider}.md`), projectDir);
+    }
   }
+  const userWrappers = new Map();
+  if (journal.rebindUserWrappers === true && projectDir) {
+    for (const provider of Object.keys(INSTALLED_WRAPPER_COMMANDS)) {
+      const name = `kairo-${provider}`;
+      const path = join(homeDir, ".claude", "agents", `${name}.md`);
+      userWrappers.set(path, name);
+      allowed.set(path, homeDir);
+    }
+  }
+  const { markerText } = await import("../hosts/render.js");
   for (const entry of journal.migration?.removed ?? []) {
     const expected = typeof entry?.name === "string" && kitNames.has(entry.name) ? join(homeDir, ".claude", "agents", `${entry.name}.md`) : null;
     if (expected && entry.path === expected) allowed.set(expected, homeDir);
@@ -361,6 +373,10 @@ async function journalViolations(journal, { homeDir, paths, projectDir: caller =
   for (const file of Array.isArray(journal.files) ? journal.files : []) {
     if (typeof file?.path !== "string" || !allowed.has(file.path)) { violations.push(`${file?.path} is outside the managed set`); continue; }
     if (file.preImage !== null && typeof file.preImage !== "string") { violations.push(`${file.path} has a malformed pre-image`); continue; }
+    if (userWrappers.has(file.path) && (file.step !== "wrappers" || !file.intent
+      || !file.preImage?.includes(markerText("claude-code", userWrappers.get(file.path))))) {
+      violations.push(`${file.path} is not an owned user wrapper rewrite`);
+    }
     const base = allowed.get(file.path);
     if (file.intent !== undefined) {
       const { preImage, postImage, quarantine, started } = file.intent ?? {};
@@ -587,7 +603,7 @@ const runtimeIdentity = (paths, receipt) => { const id = `${receipt.packageVersi
  * the owned wrappers and the native plugin steps. One planner for the install (which applies it) and for the migration preview (which
  * lists it), so the preview is exactly what the install does. The runtime need not be extracted: only its paths are used.
  */
-async function planManagedChanges({ homeDir, paths, receipt, receiptSha256, projectDir, nodePath, previous }) {
+async function planManagedChanges({ homeDir, paths, receipt, receiptSha256, projectDir, nodePath, previous, rebindUserWrappers, activateCodexGuard }) {
   const { id, runtimeRoot } = runtimeIdentity(paths, receipt);
   const next = {
     schema: MANAGED_STATE_SCHEMA, compatibility: receipt.compatibility, packageName: receipt.packageName, packageVersion: receipt.packageVersion,
@@ -602,8 +618,24 @@ async function planManagedChanges({ homeDir, paths, receipt, receiptSha256, proj
   const { planCodexGuard } = await import("../hosts/codex-guard-hook.js");
   const { planNativePluginSteps, planOwnedWrappers } = await import("../hosts/claude-managed-router.js");
   const context = managedAdapterContext({ homeDir, runtime, timestamp: id });
-  const codexPlan = existsSync(join(homeDir, ".codex")) ? planCodexGuard(context) : null;
-  const wrapperPlans = planOwnedWrappers({ projectDir, runtime });
+  const codexDir = join(homeDir, ".codex");
+  if (activateCodexGuard === true && !existsSync(codexDir)) throw new Error("Codex guard activation requires an existing .codex directory.");
+  const codexPlan = existsSync(codexDir) ? planCodexGuard(context, false, { activate: activateCodexGuard === true }) : null;
+  const projectIsHome = canonicalizeProjectPath(projectDir) === canonicalizeProjectPath(homeDir);
+  const wrapperPlans = projectIsHome ? [] : planOwnedWrappers({ projectDir, runtime });
+  if (rebindUserWrappers === true) {
+    const problem = await symlinkViolation(homeDir, join(homeDir, ".claude", "agents"));
+    if (problem) throw new Error(problem);
+    wrapperPlans.push(...planOwnedWrappers({ projectDir: homeDir, runtime }));
+  }
+  for (const plan of wrapperPlans.filter(entry => entry.changed)) {
+    const problem = await symlinkViolation(plan.base, plan.path);
+    if (problem) throw new Error(problem);
+  }
+  if (codexPlan?.changed) {
+    const problem = await symlinkViolation(homeDir, codexPlan.path);
+    if (problem) throw new Error(problem);
+  }
   const previousClaude = previous ? claudeState(JSON.parse(readFileSync(paths.statePath, "utf8"))) : null;
   const steps = planNativePluginSteps({ homeDir, projectDir, runtimeRoot, previous: previousClaude });
   const settingsPath = join(projectDir, ".claude", "settings.local.json");
@@ -616,11 +648,12 @@ async function planManagedChanges({ homeDir, paths, receipt, receiptSha256, proj
  * Every file change an install of `receipt` would make, as `{ path, change: add|rewrite }`, plus the native plugin steps; writes nothing.
  * Refuses (throws ManagedRuntimeError) when the managed state is corrupt or incompatible, exactly like the install.
  */
-export async function previewManagedInstall({ homeDir, receipt, receiptSha256, projectDir, nodePath = process.execPath }) {
+export async function previewManagedInstall({ homeDir, receipt, receiptSha256, projectDir, nodePath = process.execPath, rebindUserWrappers, activateCodexGuard }) {
   const paths = managedPaths(homeDir);
   const before = inspectManagedRuntime({ homeDir });
   if (before.state === "corrupt" || before.state === "incompatible") throw new ManagedRuntimeError(before.state, before.reason);
-  const plan = await planManagedChanges({ homeDir, paths, receipt, receiptSha256, projectDir, nodePath, previous: before.state === "valid" ? before.runtime : null });
+  const plan = await planManagedChanges({ homeDir, paths, receipt, receiptSha256, projectDir, nodePath, previous: before.state === "valid" ? before.runtime : null,
+    rebindUserWrappers, activateCodexGuard });
   const kind = (path) => (existsSync(path) ? "rewrite" : "add");
   const changes = [];
   if (!existsSync(plan.runtimeRoot)) changes.push({ path: plan.runtimeRoot, change: "add", kind: "runtime" });
@@ -681,7 +714,7 @@ async function isOwnOrphanRuntime({ before, runtimeRoot, receipt }) {
  * { beforeLegacyRemoval } runs right before the legacy removals and { afterLegacyCompare(path) } right after the last comparison of each path and before its removal (a test swaps a file there). Steps, in order: runtime, state, codex, wrappers,
  * native, then for a migration validate, legacy (the removals) and revalidate: the legacy agents are retired only after the migration validated.
  */
-export async function installManagedRuntime({ homeDir, archivePath, receiptPath, projectDir, native, nodePath = process.execPath, faultInjection = {}, migration = null }) {
+export async function installManagedRuntime({ homeDir, archivePath, receiptPath, projectDir, native, nodePath = process.execPath, faultInjection = {}, migration = null, rebindUserWrappers, activateCodexGuard }) {
   if (!projectDir || !isAbsolute(projectDir)) throw new Error("installManagedRuntime needs an absolute projectDir.");
   if (typeof native !== "function") throw new Error("installManagedRuntime needs a native claude runner.");
   const paths = managedPaths(homeDir);
@@ -759,7 +792,8 @@ export async function installManagedRuntime({ homeDir, archivePath, receiptPath,
 
       const { applyCodexPacing } = await import("../hosts/codex-pacing-config.js");
       const { applyOwnedWrappers } = await import("../hosts/claude-managed-router.js");
-      const { nextText, context, codexPlan, wrapperPlans, steps, settingsPath, stateBefore, changed: planned } = await planManagedChanges({ homeDir, paths, receipt, receiptSha256, projectDir, nodePath, previous });
+      const { nextText, context, codexPlan, wrapperPlans, steps, settingsPath, stateBefore, changed: planned } = await planManagedChanges({
+        homeDir, paths, receipt, receiptSha256, projectDir, nodePath, previous, rebindUserWrappers, activateCodexGuard });
       const changed = planned || removals.length > 0 || retirements.length > 0 || createdRuntime !== null || repairReceipt;
       if (!changed) return { action: "unchanged", runtimeRoot, previousRuntimeRoot: previous?.runtimeRoot ?? null, recovered, journal: null };
 
@@ -776,6 +810,7 @@ export async function installManagedRuntime({ homeDir, archivePath, receiptPath,
         evidence: 2, scope: "project", projectKey: projectKeyForPath(projectDir),
         schema: MANAGED_JOURNAL_SCHEMA, status: "pending", action: migration ? "migrate" : previous ? "update" : "install", projectDir,
         previousRuntimeRoot: previous?.runtimeRoot ?? null, runtimeRoot, createdRuntime, stateAfterSha256: sha256(nextText), files, native: { done: [] },
+        ...(rebindUserWrappers === true ? { rebindUserWrappers: true } : {}),
         ...(migration ? { migration: { removed: removals.map(({ path, name }) => ({ path, name })), ...(retirements.length ? { retired: retirements.map(retiredRecord) } : {}) } } : {})
       };
       await writeJournal(journal);
@@ -788,7 +823,12 @@ export async function installManagedRuntime({ homeDir, archivePath, receiptPath,
         await step("runtime", async () => {
           if (createdRuntime !== null || repairReceipt) await writeAtomicText(receiptFile, receiptText);
         });
-        await step("state", async () => { await mkdir(paths.root, { recursive: true }); await writeAtomicText(paths.statePath, nextText); });
+        await step("state", async () => {
+          await mkdir(paths.root, { recursive: true });
+          await writeAtomicText(paths.statePath, nextText);
+          const inspected = inspectManagedRuntime({ homeDir });
+          if (inspected.state !== "valid" || inspected.runtime.runtimeRoot !== runtimeRoot) throw new Error("The install did not leave a valid managed runtime.");
+        });
         await step("codex", async () => { if (codexPlan?.changed) await applyCodexPacing(context, codexPlan); });
         await step("wrappers", () => applyOwnedWrappers(wrapperPlans));
         await step("native", () => runNativeSteps({ journal, steps, native, projectDir, faultInjection }));

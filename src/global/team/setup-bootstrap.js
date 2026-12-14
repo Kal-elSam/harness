@@ -21,7 +21,7 @@ import { buildSetupPreview } from '../clack/setup-preview.js';
 import { collectArtificialAnalysisKey, storePendingKey } from '../setup.js';
 import { HOST_ADAPTER, detectSetupFacts, findOnPath, formatDetectLines, hostReadiness, usableAdapters } from './setup-detect.js';
 import { STATUS_ARGV } from '../provider-connections/allowlist.js';
-import { buildSetupChangePreview, changeSummary, confirmationQuestion, formatChangePreview, routerInstalled } from './setup-change-preview.js';
+import { buildSetupChangePreview, changeSummary, confirmationQuestion, formatChangePreview, managedRouterSetupReason, routerInstalled } from './setup-change-preview.js';
 
 const chooseAnalyst = 'Choose an analyst: kairo setup --analyst MODEL --yes';
 const afterAnalyst = 'kairo setup --analyst MODEL --yes';
@@ -66,6 +66,8 @@ const guidedEmptyGuidance = ({ facts, ...rest }) => localEmptyGuidance({ ...rest
 
 /** Installs the kairo-router plugin through the claude CLI. Exported so the launch environment is testable. */
 export async function installRouter({ homeDir, cwd, env }) {
+  const managed = managedRouterSetupReason(homeDir);
+  if (managed) return `skipped (${managed})`;
   const cli = findOnPath('claude', env);
   if (!cli) return 'skipped (claude CLI not on PATH)';
   if (await routerInstalled({ homeDir, cwd, env })) return 'already installed';
@@ -432,7 +434,7 @@ export async function runSetupBootstrap(options, {
       : 'skipped (claude not selected or .claude directory absent)';
     report.steps.push({ name: 'kairo-router', status: routerResult.startsWith('skipped') ? 'skipped' : 'done', reason: routerResult });
     say(`kairo-router: ${routerResult}`);
-    if (decision.claudeEligible) done('kairo-router');
+    if (decision.claudeEligible && !managedRouterSetupReason(homeDir)) done('kairo-router');
     if (json) console.log(JSON.stringify(report));
   };
   try {
@@ -494,7 +496,9 @@ export async function runSetupBootstrap(options, {
         say('4. roles init');
         say(`5. roles sync: ${hosts.map(h => h.id).join(', ') || 'no detected hosts'}`);
       } else say('2–5. Team steps skipped: project is not a Git repository');
-      say('6. kairo-router: install when Claude is selected, its home directory exists and claude CLI is on PATH, unless already installed');
+      const managed = managedRouterSetupReason(homeDir);
+      say(managed ? `6. kairo-router: legacy install skipped: ${managed}`
+        : '6. kairo-router: install when Claude is selected, its home directory exists and claude CLI is on PATH, unless already installed');
       // The same change list the guided Review shows: read-only, from the planners the apply steps use.
       try {
         const changes = await planChanges({

@@ -295,7 +295,7 @@ export function kitAgentsFor({ activeRoles = [] } = {}) {
  * Preview of the user-scope Claude Code kit. Never writes. Registers the baseline responsibilities plus the active ones: `activeRoles` when given,
  * else those of the project's approved team (`projectRoot`), else none (the baseline only).
  */
-export async function planClaudeKit({ homeDir, env = process.env, activeRoles, projectRoot = null } = {}) {
+export async function planClaudeKit({ homeDir, env = process.env, activeRoles, projectRoot = null, preserveManagedWrappers = false } = {}) {
   const files = [];
   activeRoles ??= (projectRoot ? await readActiveRoles({ homeDir, projectRoot, catalog: loadProjectRoleCatalog({ projectRoot }) }) : undefined) ?? [];
   const cliText = kitCliText(homeDir);
@@ -314,8 +314,9 @@ export async function planClaudeKit({ homeDir, env = process.env, activeRoles, p
     const entry = { ...unbound, content: unbound.kind === "wrapper" ? unbound.content : bindKitCommands(unbound.content, cliText) };
     const path = join(homeDir, entry.path);
     const existing = await readIfExists(path);
+    const action = actionFor(existing, entry.content, isOurs(existing, "claude-code", entry.name));
     files.push({ name: entry.name, kind: entry.kind, path, content: entry.content, seen: existing,
-      action: actionFor(existing, entry.content, isOurs(existing, "claude-code", entry.name)) });
+      action: preserveManagedWrappers && cliText && entry.kind === "wrapper" && action === "update" ? "skip-managed-rebind" : action });
   }
   files.push(...routed);
   const mdPath = join(homeDir, ".claude", "CLAUDE.md");
@@ -433,6 +434,7 @@ export function summarizeClaudeKit(result) {
   return [
     `Claude Code kit: ${result.files.filter(f => f.kind !== "command").filter(changed).length} agent file(s)${commandPart} ${verb}, ${count("unchanged")} unchanged, ${count("skip-foreign")} skipped (not Kairo-owned)${count("skip-changed") ? `, ${count("skip-changed")} skipped (changed during setup)` : ""}.`,
     `Claude Code kit: CLAUDE.md Kairo section ${result.claudeMd.action}.`,
+    ...(count("skip-managed-rebind") ? ["Claude Code kit: existing managed wrappers kept; use runtime install --rebind-user-wrappers to rebind them."] : []),
     // One line per active responsibility the kit cannot install: its agent is rendered per project by roles sync.
     ...routedItems(result).map(item => `${item.step}: ${item.text}`)
   ];

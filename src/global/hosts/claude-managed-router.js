@@ -8,7 +8,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { writeAtomicText } from "../runtime/write-atomic-json.js";
-import { LEGACY_MARKETPLACE, MANAGED_MARKETPLACE, ROUTER_PLUGIN } from "../runtime/managed-runtime.js";
+import { LEGACY_MARKETPLACE, MANAGED_MARKETPLACE, ROUTER_PLUGIN, symlinkViolation } from "../runtime/managed-runtime.js";
 import { INSTALLED_WRAPPER_COMMANDS, bindCliCommands, cliWords, renderWrapperAgent } from "./claude-code.js";
 import { markerText } from "./render.js";
 
@@ -32,13 +32,15 @@ export function planOwnedWrappers({ projectDir, runtime }) {
     const current = readFileSync(target, "utf8");
     if (!current.includes(markerText("claude-code", name))) continue;
     const next = renderBoundWrapper(provider, runtime).content;
-    plans.push({ path: target, current, next, changed: next !== current });
+    plans.push({ path: target, base: projectDir, current, next, changed: next !== current });
   }
   return plans;
 }
 
 export async function applyOwnedWrappers(plans) {
   for (const plan of plans.filter((entry) => entry.changed)) {
+    const problem = await symlinkViolation(plan.base, plan.path);
+    if (problem) throw new Error(problem);
     // Re-read before mutation: never overwrite a change made after planning.
     if (readFileSync(plan.path, "utf8") !== plan.current) throw new Error(`${plan.path} changed after planning; retry.`);
     await mkdir(dirname(plan.path), { recursive: true });

@@ -48,6 +48,11 @@ const HISTORY_REASON = 'one line is appended to record that setup ran';
 const RECEIPT_REASON = 'a new record of the SDD skills step is written on every apply';
 const ASSET_REASON = 'it is rewritten with identical bytes on every run';
 
+export function managedRouterSetupReason(homeDir) {
+  const { state } = inspectManagedRuntime({ homeDir });
+  return state === 'absent' ? null : `managed runtime evidence (${state}); use kairo runtime to manage the router`;
+}
+
 /** Whether the kairo-router plugin is already installed for this user or project (the check the router step uses). */
 export async function routerInstalled({ homeDir, cwd, env }) {
   try {
@@ -234,7 +239,7 @@ export async function buildSetupChangePreview({
   // ---------------------------------------------------------------- Claude Code kit
   if (claudeEligible) {
     try {
-      const kit = await planClaudeKit({ homeDir, projectRoot });
+      const kit = await planClaudeKit({ homeDir, projectRoot, preserveManagedWrappers: true });
       const boundary = join(homeDir, '.claude');
       for (const file of kit.files) {
         const path = file.path;
@@ -242,6 +247,7 @@ export async function buildSetupChangePreview({
         if (file.action === 'route') { routed.push(routedItem(file)); continue; }
         if (file.action === 'create') put({ path, step: KIT_STEP, action: 'create', boundary });
         else if (file.action === 'unchanged') put({ path, step: KIT_STEP, action: 'keep', note: 'already current' });
+        else if (file.action === 'skip-managed-rebind') put({ path, step: KIT_STEP, action: 'keep', note: 'rebind explicitly with kairo runtime install --rebind-user-wrappers' });
         else if (file.action === 'update') {
           const entry = put({ path, step: KIT_STEP, action: 'replace', boundary, note: 'Kairo-owned file (it carries the Kairo marker); the whole file is replaced' });
           addBackup(entry, besideBackup(path));
@@ -286,8 +292,9 @@ export async function buildSetupChangePreview({
 
   // ---------------------------------------------------------------- kairo-router
   if (claudeEligible) {
-    const cli = findOnPath('claude', env);
-    if (!cli) unknown.push({ step: 'kairo-router', text: 'skipped: the claude CLI is not on PATH, so nothing is installed' , skipped: true });
+    const managed = managedRouterSetupReason(homeDir);
+    if (managed) unknown.push({ step: 'kairo-router', text: `legacy install skipped: ${managed}`, skipped: true });
+    else if (!findOnPath('claude', env)) unknown.push({ step: 'kairo-router', text: 'skipped: the claude CLI is not on PATH, so nothing is installed' , skipped: true });
     else {
       try {
         if (await routerInstalled({ homeDir, cwd: projectRoot ?? workspaceRoot, env })) unknown.push({ step: 'kairo-router', text: 'already installed; nothing changes', skipped: true });

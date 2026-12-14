@@ -4,7 +4,7 @@
 // Isolated temp HOME, PATH and project only; nothing here touches the real HOME.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MANAGED_COMPATIBILITY, ManagedRuntimeError, managedPaths } from '../src/global/runtime/managed-runtime.js';
@@ -112,6 +112,21 @@ test('U4 rule 2c: a lost or a corrupt runtime refuses and writes no wrapper', as
     await assert.rejects(applyClaudeKit({ yes: true, homeDir: w.homeDir, env: w.env }), ManagedRuntimeError, state);
     assert.equal((await readdir(join(w.homeDir, '.claude'))).includes('agents'), false, `${state}: nothing was written`);
   }
+});
+
+test('managed setup leaves an existing home wrapper for explicit journaled rebinding', async () => {
+  const w = await world(['claude']);
+  await bindRuntime(w.homeDir);
+  const wrapper = renderWrapperAgent('claude');
+  const path = join(w.homeDir, wrapper.path);
+  await mkdir(join(w.homeDir, '.claude/agents'));
+  await writeFile(path, wrapper.content);
+  const options = { homeDir: w.homeDir, env: w.env, preserveManagedWrappers: true };
+  const preview = await planClaudeKit(options);
+  assert.equal(preview.files.find(file => file.path === path).action, 'skip-managed-rebind');
+  const result = await applyClaudeKit({ ...options, yes: true });
+  assert.equal(result.files.find(file => file.path === path).action, 'skip-managed-rebind');
+  assert.equal(await readFile(path, 'utf8'), wrapper.content);
 });
 
 test('U4 rule 2d: an installed kairo-claude is re-pinned to the bound runtime like every owned wrapper, and a foreign file is left alone', async () => {

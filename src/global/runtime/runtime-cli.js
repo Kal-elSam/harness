@@ -26,7 +26,8 @@ import {
 import { detectLegacyInstall, ownsLegacyAgent, ownsLegacyWrapper } from "./legacy-migration.js";
 
 export const RUNTIME_ACTIONS = Object.freeze(["status", "detect", "install", "migrate", "deactivate", "rollback"]);
-export const RUNTIME_USAGE = "Use kairo runtime status [--json] | detect [--json] | install --archive PATH --receipt PATH [--project PATH] [--yes] [--json] | migrate --archive PATH --receipt PATH [--project PATH] [--retire-wrapper NAME]... [--yes] [--json] | deactivate [--project PATH] [--yes] [--json] | rollback [--yes] [--json].";
+const HOST_OPTIONS = "[--rebind-user-wrappers] [--activate-codex-guard]";
+export const RUNTIME_USAGE = `Use kairo runtime status [--json] | detect [--json] | install --archive PATH --receipt PATH [--project PATH] ${HOST_OPTIONS} [--yes] [--json] | migrate --archive PATH --receipt PATH [--project PATH] ${HOST_OPTIONS} [--retire-wrapper NAME]... [--yes] [--json] | deactivate [--project PATH] [--yes] [--json] | rollback [--yes] [--json].`;
 
 /** Strictly scoped flags for `kairo runtime`: none leak into the shared parser of other commands. */
 export function parseRuntimeArgs(args, options) {
@@ -39,6 +40,10 @@ export function parseRuntimeArgs(args, options) {
   for (let index = 0; index < args.length; index += 1) {
     const token = args[index];
     if (token === "--help" || token === "-h") { options.help = true; continue; }
+    if (action === "install" || action === "migrate") {
+      if (token === "--rebind-user-wrappers") { options.runtimeRebindUserWrappers = true; continue; }
+      if (token === "--activate-codex-guard") { options.runtimeActivateCodexGuard = true; continue; }
+    }
     if (action === "migrate" && (token === "--retire-wrapper" || token.startsWith("--retire-wrapper="))) {
       const value = token === "--retire-wrapper" ? args[++index] : token.slice("--retire-wrapper=".length);
       if (value === undefined || value === "" || value.startsWith("--")) throw new Error(`--retire-wrapper needs a value. ${RUNTIME_USAGE}`);
@@ -143,6 +148,7 @@ export async function runRuntimeCli(options, deps = {}) {
     return createClaudeCliRunner();
   };
   const action = options.runtimeAction;
+  const hostOptions = { rebindUserWrappers: options.runtimeRebindUserWrappers, activateCodexGuard: options.runtimeActivateCodexGuard };
 
   if (action === "status") {
     const view = statusView(homeDir);
@@ -156,20 +162,26 @@ export async function runRuntimeCli(options, deps = {}) {
     const receiptPath = absolute(options.runtimeReceipt, cwd);
     const projectDir = absolute(options.runtimeProject ?? cwd, cwd);
     if (options.yes !== true) {
-      let verified;
-      try { verified = await verifyManagedDistribution({ archivePath, receiptPath }); } catch (error) { err(error.message); return 1; }
-      const { receipt } = verified;
+      let receipt, plan;
+      try {
+        const verified = await verifyManagedDistribution({ archivePath, receiptPath });
+        receipt = verified.receipt;
+        plan = await previewManagedInstall({ homeDir, projectDir, ...verified, ...hostOptions });
+      } catch (error) { err(error.message); return 1; }
       const current = statusView(homeDir);
       const preview = { schema: "kairo.runtime-install/v1", action: "preview", applied: false, archivePath, receiptPath, projectDir,
+        changes: plan.changes, nativeSteps: plan.nativeSteps,
         distribution: { packageName: receipt.packageName, packageVersion: receipt.packageVersion, pluginVersion: receipt.plugin?.version ?? null,
           sourceCommit: receipt.sourceCommit, archiveSha256: receipt.archive.sha256 }, current: { state: current.state, installation: current.installation } };
       print(preview, [`Preview: install ${receipt.packageName} ${receipt.packageVersion} (plugin ${receipt.plugin?.version ?? "unknown"}, commit ${receipt.sourceCommit}) for ${projectDir}.`,
         `  The distribution matches its receipt. Current managed runtime: ${current.state}.`,
+        ...plan.changes.map(entry => `  ${entry.change.padEnd(7)} ${entry.path}`),
+        ...plan.nativeSteps.map(step => `  claude  ${step}`),
         "  Nothing was written. Run again with --yes to install (recovers interrupted transactions first, registers the router plugin for this project)."].join("\n"));
       return 0;
     }
     try {
-      const result = await installManagedRuntime({ homeDir, archivePath, receiptPath, projectDir, native: await nativeRunner() });
+      const result = await installManagedRuntime({ homeDir, archivePath, receiptPath, projectDir, ...hostOptions, native: await nativeRunner() });
       const value = { schema: "kairo.runtime-install/v1", applied: result.action !== "unchanged", ...result };
       print(value, [`Managed runtime ${result.action}: ${result.runtimeRoot}`,
         ...(result.previousRuntimeRoot ? [`  previous runtime ${result.previousRuntimeRoot}`] : []),
@@ -212,7 +224,7 @@ export async function runRuntimeCli(options, deps = {}) {
     if (options.yes !== true) {
       try {
         const { receipt, receiptSha256 } = await verifyManagedDistribution({ archivePath, receiptPath });
-        const plan = await previewManagedInstall({ homeDir, receipt, receiptSha256, projectDir });
+        const plan = await previewManagedInstall({ homeDir, receipt, receiptSha256, projectDir, ...hostOptions });
         const changes = [...plan.changes, ...detected.agents.remove.map(({ name, path, reason }) => ({ path, change: "remove", kind: "legacy-agent", name, reason })),
           ...wrappers.filter((entry) => asked.includes(entry.name)).map(({ name, path, reason }) => ({ path, change: "retire", kind: "legacy-wrapper", name, reason }))];
         const value = { schema, action: "preview", applied: false, archivePath, receiptPath, projectDir, changes, nativeSteps: plan.nativeSteps, ...report, ...(candidates.length ? { candidates } : {}),
@@ -228,7 +240,7 @@ export async function runRuntimeCli(options, deps = {}) {
       } catch (error) { err(error.message); return 1; }
     }
     try {
-      const result = await installManagedRuntime({ homeDir, archivePath, receiptPath, projectDir, native: await nativeRunner(),
+      const result = await installManagedRuntime({ homeDir, archivePath, receiptPath, projectDir, ...hostOptions, native: await nativeRunner(),
         migration: { removals: async () => (await detectLegacyInstall({ homeDir, projectDir, env: deps.env ?? process.env, packageVersion: deps.packageVersion ?? packageVersionOf() })).agents.remove,
           owned: ownsLegacyAgent,
           retirements: async () => (asked.length ? ((await detectLegacyInstall({ homeDir, projectDir, env: deps.env ?? process.env, packageVersion: deps.packageVersion ?? packageVersionOf() })).legacyWrappers ?? []).filter((entry) => asked.includes(entry.name)) : []),

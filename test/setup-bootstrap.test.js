@@ -130,6 +130,31 @@ test('R3 missing analyst installs harness, kit and router, skips team and exits 
   ]);
 });
 
+test('setup does not install the legacy router when managed runtime evidence exists', async () => {
+  const h = await fixture();
+  const managed = join(h.home, '.harness/managed');
+  const root = join(managed, 'runtimes', 'fixture');
+  const identity = { schema: 'kairo.managed-identity/v1', compatibility: 'kairo.managed-runtime/v1',
+    packageName: '@kal-elsam/kairo-runtime', packageVersion: '1.0.0', pluginName: 'kairo-router', pluginVersion: '0.9.1',
+    sourceCommit: 'a'.repeat(40) };
+  const cliPath = join(root, 'bin/kairo.js');
+  await mkdir(join(root, 'bin'), { recursive: true });
+  await writeFile(cliPath, '// fixture, never launched\n');
+  await writeFile(join(root, 'kairo-managed.json'), JSON.stringify(identity));
+  await writeFile(join(managed, 'runtime.json'), JSON.stringify({ ...identity, schema: 'kairo.managed-state/v1',
+    runtimeRoot: root, cliPath, nodePath: process.execPath, archiveSha256: 'b'.repeat(64), receiptSha256: 'c'.repeat(64) }));
+  const before = await h.snapshot();
+  const preview = h.run(['setup', '--json']);
+  success(preview);
+  assert.match(preview.stdout, /legacy install skipped: managed runtime evidence/);
+  assert.deepEqual(await h.snapshot(), before);
+  const result = h.run(['setup', '--yes']);
+  success(result);
+  assert.match(result.stdout, /kairo-router: skipped \(managed runtime evidence/);
+  await assert.rejects(readFile(h.calls), { code: 'ENOENT' });
+  assert.match(await readFile(join(h.home, '.claude/agents/kairo-technical-lead.md'), 'utf8'), /Kairo/);
+});
+
 test('C2 router skips when HOME has no .claude even with claude on PATH', async () => {
   const h = await fixture({ git: false, claude: false });
   const p = h.run(['setup', '--yes']);

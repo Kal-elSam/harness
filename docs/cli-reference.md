@@ -4540,8 +4540,8 @@ PATH or a working tree. It is validated in isolated temporary homes only.
 ```bash
 kairo runtime status [--json]
 kairo runtime detect [--json]
-kairo runtime install --archive PATH --receipt PATH [--project PATH] [--yes] [--json]
-kairo runtime migrate --archive PATH --receipt PATH [--project PATH] [--yes] [--json]
+kairo runtime install --archive PATH --receipt PATH [--project PATH] [--rebind-user-wrappers] [--activate-codex-guard] [--yes] [--json]
+kairo runtime migrate --archive PATH --receipt PATH [--project PATH] [--rebind-user-wrappers] [--activate-codex-guard] [--yes] [--json]
 kairo runtime deactivate [--project PATH] [--yes] [--json]
 kairo runtime rollback [--yes] [--json]
 ```
@@ -4561,8 +4561,8 @@ These commands are thin wrappers over `src/global/runtime/managed-runtime.js`
   `incompatible`.
 - `runtime install` installs or updates the managed runtime for one project
   (`--project`, default the current directory). Without `--yes` it verifies the
-  archive against its receipt and prints what would be installed and the
-  current state (`action: preview`, `applied: false`); nothing is written and no
+  archive against its receipt and lists planned file changes and native steps
+  (`action: preview`, `applied: false`); nothing is written and no
   command runs. With `--yes` it calls `installManagedRuntime`: interrupted
   transactions are recovered first, then one journaled transaction writes the
   managed state, repoints the Codex pacing hook, re-pins the owned wrappers and
@@ -4570,6 +4570,14 @@ These commands are thin wrappers over `src/global/runtime/managed-runtime.js`
   back (exit 1, `rolledBack: true`). A repeated install answers
   `action: unchanged`. A tampered archive, a receipt mismatch or a corrupt or
   incompatible current state is refused with exit 1.
+- Both commands rebind existing owned project wrappers. Use
+  `--rebind-user-wrappers` to include existing Kairo-owned wrappers under
+  `~/.claude/agents`, and `--activate-codex-guard` to register the guard in an
+  existing Codex configuration. Neither flag authorizes a write without
+  `--yes`. These changes share the runtime journal and rollback. Normal sync may
+  rebind an existing guard but does not activate it. Setup does not install the
+  legacy Claude router when managed runtime evidence exists, and leaves existing
+  managed user wrappers for explicit rebinding.
 - `runtime detect` is read-only: the facts of a legacy install (JSON schema
   `kairo.legacy-detect/v1`): the global `kairo` found on PATH (and its resolved
   target and npm prefix), the legacy `kairo-router@kairo` plugin with its

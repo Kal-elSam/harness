@@ -102,8 +102,10 @@ export function inspectManagedRuntime({ homeDir, compatibility = MANAGED_COMPATI
   try { identity = JSON.parse(readFileSync(join(state.runtimeRoot, MANAGED_IDENTITY_FILE), "utf8")); } catch {
     return result("corrupt", { reason: "the bound runtime identity is missing or unreadable" });
   }
-  if (identity?.compatibility !== state.compatibility || identity?.sourceCommit !== state.sourceCommit
-    || identity?.packageVersion !== state.packageVersion) {
+  if (identity?.schema !== MANAGED_IDENTITY_SCHEMA || identity?.compatibility !== state.compatibility
+    || identity?.sourceCommit !== state.sourceCommit || identity?.packageName !== state.packageName
+    || identity?.packageVersion !== state.packageVersion || identity?.pluginName !== ROUTER_PLUGIN
+    || identity?.pluginVersion !== state.pluginVersion) {
     return result("corrupt", { reason: "the bound runtime identity does not match the state" });
   }
   return result("valid", { runtime: { ...state, command: [state.nodePath, state.cliPath] } });
