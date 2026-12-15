@@ -50,6 +50,21 @@ test('S1: a Codex seat without the bridge installed keeps its role-named agent v
   assert.deepEqual({ agent: launch.agent, source: launch.source, launchable: launch.launchable }, { agent: 'kairo-reviewer', source: 'kairo-role', launchable: true });
 });
 
+test('R3-001: a kairo-codex bridge that pins a Codex model carries a seat on that model only; a pin-free bridge carries any Codex model', () => {
+  const pinning = agentsOf({ name: 'kairo-codex', file: 'kairo-codex.md', model: null, codexModel: 'gpt-6.1-sol' });
+  const pinFree = agentsOf({ name: 'kairo-codex', file: 'kairo-codex.md', model: null, codexModel: null });
+  const resolve = (installed, modelId) => resolveSeatLaunch({ seat: { role: 'Quality Lead', provider: 'codex', modelId }, strictAgent: slug('Quality Lead'), installedAgents: installed, userAgents: new Set(installed.keys()), roleCatalog });
+  const mismatch = resolve(pinning, 'gpt-6.1-terra');
+  assert.equal(mismatch.launchable, false);
+  assert.notEqual(mismatch.source, 'governed-bridge');
+  const match = resolve(pinning, 'gpt-6.1-sol');
+  assert.deepEqual({ agent: match.agent, source: match.source, launchable: match.launchable, modelPinned: match.modelPinned, pinnedModel: match.pinnedModel }, { agent: 'kairo-codex', source: 'governed-bridge', launchable: true, modelPinned: true, pinnedModel: 'gpt-6.1-sol' });
+  for (const modelId of ['gpt-6.1-sol', 'gpt-6.1-terra']) {
+    const free = resolve(pinFree, modelId);
+    assert.deepEqual({ agent: free.agent, source: free.source, launchable: free.launchable, modelPinned: free.modelPinned }, { agent: 'kairo-codex', source: 'governed-bridge', launchable: true, modelPinned: false }, modelId);
+  }
+});
+
 // ---------- the public path: the route reads the seat's native agent from the launch verdict ----------
 
 const aaRow = (id, intelligence) => ({

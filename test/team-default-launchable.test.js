@@ -170,9 +170,10 @@ async function preset(t, { agents = NATIVE_KIT, withIndices = true, wrappers = [
   return buildDefaultPreset({ service, homeDir: home, now: () => NOW, env: {}, userHome: home, independentSnapshots: withIndices ? tbench : [], officialSnapshots: [] });
 }
 const seatsOf = (result) => [...result.recommended, ...result.conditional, ...result.provisional];
-// What the fixture kit pins: team-builder sonnet, team-test-runner haiku, both Codex wrappers gpt-6.1-sol.
+// What the fixture kit pins: team-builder sonnet, team-test-runner haiku; the kairo-codex bridge fixture pins no Codex model.
 const expectedLaunchable = (seat) => {
-  // M2 S1: every non-delivering Codex seat launches through the installed kairo-codex bridge (it holds no model, so the seat model never matters).
+  // M2 S1: every non-delivering Codex seat launches through the installed kairo-codex bridge; this fixture pins no Codex model, so the seat model never matters.
+  // A bridge that pins a model carries only that model's seats (pinned in test/m2-native-agent-route.test.js, R3-001).
   if (seat.provider === 'codex') return roleCatalog.registry[seat.role]?.permission !== 'authorized-delivery';
   const agent = NATIVE_AGENT_FOR_SEAT[seat.role]?.[seat.provider];
   if (!agent) return false;

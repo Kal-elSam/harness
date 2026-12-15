@@ -113,8 +113,11 @@ export function resolveSeatLaunch({ seat, strictAgent, installedAgents = new Map
   const seatPermission = roleCatalog?.registry?.[mappedRole(seat.role)]?.permission ?? roleCatalog?.registry?.[seat.role]?.permission ?? null;
   if (bridge && seatPermission !== DELIVERY_PERMISSION) {
     const known = new Set([...userAgents, ...installedAgents.keys()]);
-    if (known.has(bridge) && evaluateAgentLaunch(bridge, roleCatalog, known).allowed === true) {
-      return { agent: bridge, source: 'governed-bridge', launchable: true, modelPinned: false, pinnedModel: null, reasonCode: null, reason: null };
+    // A bridge that pins a Codex model (`codex exec -m`) carries only a seat on that model; a mismatch keeps the verdict it had. A pin-free bridge carries any.
+    const found = pinnedModelOf(installedAgents.get(bridge));
+    const pin = found?.provider === 'codex' ? found : null;
+    if (known.has(bridge) && evaluateAgentLaunch(bridge, roleCatalog, known).allowed === true && (!pin || pinMatchesSeat(pin, seat))) {
+      return { agent: bridge, source: 'governed-bridge', launchable: true, modelPinned: Boolean(pin), pinnedModel: pin?.model ?? null, reasonCode: null, reason: null };
     }
   }
   const launch = resolveSeatLaunchOwn({ seat, strictAgent, installedAgents, userAgents, roleCatalog });
