@@ -1,7 +1,7 @@
 import type { Register, EngineInterface } from 'claude-code'
 import { PANE, registerPane, setPane } from './pane'
 import { COVERAGE_INCOMPLETE, judgeSnapshot, snapshotPath } from './reviewer-snapshot'
-import { LAUNCH_DIRECTIVE_V1, CONTAINED_ROUTE_UNAVAILABLE, TASK_RESULT, TRANSPORT_AGENT_NAME, agentDefinitionDispatch, launchConformance, launchScope, routeLine, splitBridgePrompt, withTaskHandover, bridgeMetadata, isNativeClaudeSubagent, admissionRemembered, applyDirective, cachedDirectiveCurrent, claimsDirective, projectKeyFromStatus, rememberAdmission, cachedRestrictions, classifyReply, fileStateFromStatus, launchFacts, learnDirective, newSessionState, restrictionKnown, stage1, stage2, statusAnswered, transportDenial, rememberHandover, claimHandover, settleHandover, type Handover } from './launch-protocol'
+import { LAUNCH_DIRECTIVE_V1, CONTAINED_ROUTE_UNAVAILABLE, TASK_RESULT, TRANSPORT_AGENT_NAME, agentDefinitionDispatch, launchConformance, launchScope, routeLine, splitBridgePrompt, withTaskHandover, bridgeMetadata, isNativeClaudeSubagent, admissionRemembered, applyDirective, cachedDirectiveCurrent, claimsDirective, projectKeyFromStatus, rememberAdmission, cachedRestrictions, classifyReply, fileStateFromStatus, launchFacts, learnDirective, newSessionState, restrictionKnown, routeReadBudget, stage1, stage2, statusAnswered, transportDenial, rememberHandover, claimHandover, settleHandover, type Handover } from './launch-protocol'
 import type { Classified, Directive, Reply, SessionState, Target } from './launch-protocol'
 
 type Route = { agentRedirect?: { state?: string, code?: string, from?: string, transport?: string, reason?: string, note?: string }, containment?: string | null, launchTransport?: string | null, launchTransportRefusal?: string, effort?: string, forwardRole?: string, excludedProviders?: string[], exhaustedProviders?: string[], admissionContract?: string, taskId?: string, priceBandExclusions?: Array<{ provider: string, modelId: string }>, role?: string, decision: string, provider: string, targetAgent?: string, targetModel: string, displayName?: string, distribution?: { targets?: Record<string, number>, deficits?: Record<string, number>, excludedForPressure?: string[] }, admission?: { candidates?: Array<{ provider?: string, modelId?: string, admitted?: boolean }> } }
@@ -1575,9 +1575,12 @@ export const register: Register = (on, options = {}) => {
       const facts = launchFacts({ agent: e.subagent_type as string, originalProvider: agentProvider(e.subagent_type), model: extra.model, sessionId: protocol.sessionId, attemptId, taskId, prompt: e.prompt, attemptKind,
         handover: extra.handover, cached: cachedRestrictions(protocol, now) })
       let reply: Reply | undefined
+      // The first read of a session (no directive learned yet) gets the cold budget; a read that does not answer inside its budget is
+      // still a transport error, never an admission.
+      const budget = routeReadBudget(protocol)
       try {
         reply = await bounded(() => runKairo($, ['team', 'route', '--agent', e.subagent_type as string, ...location, '--json', '--host', 'claude-code',
-          '--launch-protocol', LAUNCH_DIRECTIVE_V1, '--launch-facts', JSON.stringify(facts)], { timeoutMs: 2000 }))
+          '--launch-protocol', LAUNCH_DIRECTIVE_V1, '--launch-facts', JSON.stringify(facts)], { timeoutMs: budget.timeoutMs }), budget.boundMs)
       } catch (error) { reply = error instanceof BoundedTimeout ? { timedOut: true } : undefined }
       // The project key is the core's, asked once per session and only when a directive needs it. Without it no directive is accepted.
       if (protocol.projectKey === undefined && claimsDirective(reply)) {

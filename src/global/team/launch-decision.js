@@ -333,7 +333,11 @@ export async function collectLaunchEvidence({ facts, cwd, homeDir, projectRoot, 
   // The declared task risk rides to the scorer as an effort signal only; the scorer strips it before any route or admission read.
   if (facts.task?.risk === 'high') scoringTarget.risk = 'high';
   if (gentle && !admissionCandidate) { evidence.qualification = { state: 'ok', role: null, qualified: [], poolModels: [], scored: false }; return evidence; }
-  evidence.qualification = await readQualification({ scoringTarget, cwd, homeDir, activeHost, snapshotReader, scorer });
+  // M2 T4 (cold read): an agent that no role of the catalog claims (a plugin agent such as codex:codex-rescue, a user agent, a transport with no accepted claim, a typo) can
+  // never be routed: the scorer answers it unknown_agent before it reads anything. Say that here, without reading the routing snapshot and the official composition first (the heavy
+  // part of a cold route read, which the hook bounds): the same typed failure, so every row decides exactly as before. A gentle-ai actor and a claimed transport are scored as ever.
+  const unclaimed = !gentle && !claimed && typeof facts.agent === 'string' && facts.agent !== '' && evidence.catalog !== null && !agentNameToRole(evidence.catalog).byAgent.has(facts.agent);
+  evidence.qualification = unclaimed ? { state: 'failed', reason: 'unknown_agent' } : await readQualification({ scoringTarget, cwd, homeDir, activeHost, snapshotReader, scorer });
   // The core's own resolution: the role the approved team routed this launch to, with the registry's independent-review flag. A task kind
   // supplied in the facts never makes a role a review role (P12u needs this).
   if (evidence.qualification.state === 'ok') {

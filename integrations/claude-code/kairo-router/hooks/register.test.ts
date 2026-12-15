@@ -4730,12 +4730,17 @@ const directiveBody = (row: string, stamps: Record<string, unknown>, extra: Reco
 const p10Marked = (stamps: Record<string, unknown>) => directiveBody('P10', stamps, { reasonCode: 'WAIT_FOR_INDEPENDENT_REVIEW', identity: { state: 'linked', taskId: 'task-1', admissionBound: true },
   qualification: { state: 'ok', reason: MARKER, qualified: ['claude'], s5Excluded: ['claude'], eligible: [], candidates: [{ provider: 'claude', model: 'sonnet', agent: null, effort: null }] } })
 // A world whose negotiated read answers with a directive built from the facts the hook declared, and whose status says the contract is effective.
-function directiveWorld(on: On, build: (stamps: Record<string, unknown>) => unknown, { expiresInMs = 299_000, advanceOnCheck = 0, checkAnswer = { allowed: true } }: { expiresInMs?: number, advanceOnCheck?: number, checkAnswer?: unknown } = {}) {
-  const calls: Array<Record<string, unknown>> = [], toasts: string[] = [], traces: any[] = [], argvs: string[][] = []
+function directiveWorld(on: On, build: (stamps: Record<string, unknown>) => unknown, { expiresInMs = 299_000, advanceOnCheck = 0, checkAnswer = { allowed: true }, timeoutFrom = Infinity }: { expiresInMs?: number, advanceOnCheck?: number, checkAnswer?: unknown, timeoutFrom?: number } = {}) {
+  const calls: Array<Record<string, unknown>> = [], toasts: string[] = [], traces: any[] = [], argvs: string[][] = [], routeTimeouts: Array<number | undefined> = []
   const clock = mock.clock(on, { now: T0 })
   on('process.run', async (_, e) => {
     const argv = e.argv as string[]
     argvs.push(argv)
+    // M2 T6: the process timeout the hook gave each negotiated route read; from the `timeoutFrom`-th read on, the core does not answer in time.
+    if (argv[2] === 'route' && argv.includes('--launch-protocol')) {
+      routeTimeouts.push((e.init as { timeoutMs?: number } | undefined)?.timeoutMs)
+      if (routeTimeouts.length > timeoutFrom) return { value: { exitCode: null, stdout: '', stderr: '', timedOut: true } }
+    }
     if (argv[2] === 'record-trace') { traces.push(JSON.parse(argv[4])); return { value: { exitCode: 0, stdout: '', stderr: '', timedOut: false } } }
     if (argv[2] === 'check-agent') { if (advanceOnCheck) await clock.advance(advanceOnCheck); return { value: { exitCode: 0, stdout: JSON.stringify(checkAnswer), stderr: '', timedOut: false } } }
     if (argv[2] === 'admission') return { value: { exitCode: 0, stdout: JSON.stringify({ schema: 'kairo.admission-state/v1', action: 'status', state: 'active', reason: 'enabled', effective: true, protocolVersion: V1_ID, projectKey: PROJECT_KEY,
@@ -4751,8 +4756,39 @@ function directiveWorld(on: On, build: (stamps: Record<string, unknown>) => unkn
   on('ui.toast', (_, e) => { toasts.push(e.text); return { value: undefined } })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('tool.call', (_, e) => { const { tool_use_id, ...input } = e; calls.push(input); return { result: { content: [{ type: 'text', text: 'done' }] } } })
-  return { calls, toasts, traces, argvs }
+  return { calls, toasts, traces, argvs, routeTimeouts }
 }
+
+// M2 T6 (B2, router latency): the first negotiated read of a session may run in a cold core, so it gets the cold budget; once a valid directive was learned the
+// warm budget applies again. A read that does not answer in time is a transport error: the native Claude subagent is denied (X7), never admitted.
+baseTest('M2 T6: the first negotiated route read of a session gets the cold timeout, the next one the warm timeout', async ($, on) => {
+  const w = directiveWorld(on, stamps => directiveBody('P17', stamps))
+  await start($)
+  await $.tool.call({ tool: 'Agent', subagent_type: 'team-explorer', description: 'work', prompt: 'do it' })
+  await $.tool.call({ tool: 'Agent', subagent_type: 'team-explorer', description: 'work', prompt: 'do it again' })
+  expect(w.routeTimeouts).toEqual([5000, 2000])
+  expect(w.calls).toEqual([])
+})
+
+baseTest('M2 T6: a cold negotiated read that times out is still a transport error: X7, nothing launches', async ($, on) => {
+  const w = directiveWorld(on, stamps => directiveBody('P17', stamps), { timeoutFrom: 0 })
+  await start($)
+  const result = await $.tool.call({ tool: 'Agent', subagent_type: 'team-explorer', description: 'work', prompt: 'do it' })
+  expect(result.deny).toContain('(CONTAINMENT_UNVERIFIED, X7)')
+  expect(w.routeTimeouts).toEqual([5000])
+  expect(w.calls).toEqual([])
+  expect(w.traces.some(row => row.routingDecision?.kind === 'denied' && row.routingDecision?.code === 'CONTAINMENT_UNVERIFIED')).toBe(true)
+})
+
+baseTest('M2 T6: a warm negotiated read that times out keeps the warm timeout and is still denied (X7), never admitted on the earlier directive', async ($, on) => {
+  const w = directiveWorld(on, stamps => directiveBody('P17', stamps), { timeoutFrom: 1 })
+  await start($)
+  await $.tool.call({ tool: 'Agent', subagent_type: 'team-explorer', description: 'work', prompt: 'do it' })
+  const result = await $.tool.call({ tool: 'Agent', subagent_type: 'team-explorer', description: 'work', prompt: 'do it again' })
+  expect(result.deny).toContain('(CONTAINMENT_UNVERIFIED, X7)')
+  expect(w.routeTimeouts).toEqual([5000, 2000])
+  expect(w.calls).toEqual([])
+})
 
 // M2 S4: the hook hands the core the linked task of a launch (check-agent --task-id) and the role line of a transport wrapper (launch facts), and nothing more than before otherwise.
 const factsOf = (argvs: string[][]) => argvs.filter(a => a[2] === 'route' && a.includes('--launch-facts')).map(a => JSON.parse(a[a.indexOf('--launch-facts') + 1]))

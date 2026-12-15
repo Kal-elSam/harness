@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { LAUNCH_DIRECTIVE_V1, LAUNCH_ENVELOPE_V1, MATRIX, applyDirective, CONTAINMENT_MODES, isNativeClaudeSubagent, bindingError, cachedDirectiveCurrent, cachedRestrictions, classifyReply, fileStateFromStatus, learnDirective, launchFacts, roleMarker, HOOK_ROWS, newSessionState, rememberHandover, claimHandover, settleHandover, restrictionKnown, stage1, stage2, validateDirective } from './launch-protocol'
+import { LAUNCH_DIRECTIVE_V1, LAUNCH_ENVELOPE_V1, MATRIX, applyDirective, CONTAINMENT_MODES, isNativeClaudeSubagent, bindingError, cachedDirectiveCurrent, cachedRestrictions, classifyReply, fileStateFromStatus, learnDirective, launchFacts, roleMarker, HOOK_ROWS, newSessionState, rememberHandover, claimHandover, settleHandover, restrictionKnown, routeReadBudget, stage1, stage2, validateDirective } from './launch-protocol'
 import { agentDefinitionDispatch, launchConformance, launchScope } from './launch-protocol'
 import type { ChannelState, Directive, FileState } from './launch-protocol'
 
@@ -391,4 +391,24 @@ test('hand-over binding: the record is bounded', () => {
   for (let n = 0; n < 250; n++) rememberHandover(state, n.toString(16).padStart(64, '0'), { provider: 'codex', agentType: 'kairo-codex', contained: false })
   expect(state.handovers.size).toBe(200)
   expect(state.handovers.has('0'.repeat(64))).toBe(false)
+})
+
+// M2 T4 (cold read): the first route read of a session runs in a cold core (module graph, official composition), so a legitimate launch is not denied (X7) for being first.
+// Only the wait is longer, bounded: a read that does not answer in time is still no directive, and no directive is never an admission.
+test('the first route read of a session gets the cold budget; once a valid directive was learned the warm one applies', () => {
+  const state = newSessionState('sess-1')
+  state.projectKey = 'abcd1234abcd1234'
+  expect(routeReadBudget(state)).toEqual({ timeoutMs: 5000, boundMs: 5500 })
+  learnDirective(state, p14(), NOW)
+  expect(routeReadBudget(state)).toEqual({ timeoutMs: 2000, boundMs: 2000 })
+  // A new session starts cold again; the hook-side bound stays above the process timeout and the cold budget stays finite.
+  const fresh = routeReadBudget(newSessionState('sess-2'))
+  expect(fresh.boundMs).toBeGreaterThan(fresh.timeoutMs)
+  expect(fresh.boundMs).toBeLessThanOrEqual(6000)
+})
+
+test('a route read that timed out is still transport_error, so the launch of a native Claude subagent stays X7-closed (never admitted on an unverifiable route)', () => {
+  const classified = classify({ timedOut: true })
+  expect(classified.state).toBe('transport_error')
+  expect(stage2('S3', false, false, true).row).toBe('X7')
 })

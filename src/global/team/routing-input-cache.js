@@ -38,7 +38,7 @@ import { qualifiedRolePool, storedProjectDemand } from './project-strategy.js';
 import { providerAuthority, PROVIDER_NOT_IN_TEAM } from './approval-authority.js';
 import { readManualPicks, manualPickForRole } from './manual-picks.js';
 import { builderQuotaPool } from '../intelligence/price-tier.js';
-import { withRoleCatalog, currentRegistry } from '../intelligence/role-registry.js';
+import { withRoleCatalog, currentRegistry, officialSeatRoleFor } from '../intelligence/role-registry.js';
 import { sameProviderAllowedFor } from '../intelligence/model-intelligence.js';
 import { providersWithUnusedQuota } from '../intelligence/quota-pacing.js';
 import { evaluateReviewAdmission } from './task-governance.js';
@@ -588,6 +588,12 @@ const officialCatalog = preset => [...(preset?.candidates ?? []).map(row => ({ a
 async function officialSelectionRoute({ role, selection, homeDir, host, projectRoot, taskId, provider, catalog, declared = false }, deps) {
   if (!selection.team || selection.unreadable) { const answer = officialTeamRoute({ role, selection }); return { ...answer, ...hostFields(host, answer) }; }
   const state = deps.officialTeamState ?? await readOfficialTeamState({ homeDir, env: deps.env ?? process.env, now: deps.now, activeHost: host.id ? host : null }, deps);
+  // M2 T4 (S5): an available responsibility that is no seat itself (Researcher, Change Verifier) is governed by the seat of the role it specialises, when it asks for no more than
+  // that role (officialSeatRoleFor). The answer is then the seat role's answer, so every check of that role (containment, independence, linked task, approval) applies unchanged.
+  const requestedRole = role;
+  const seated = row => state.preset?.seats?.some((seat) => seat.role === row) === true;
+  const seatRole = seated(role) ? null : officialSeatRoleFor(role, catalog.registry);
+  if (seatRole && seated(seatRole)) role = seatRole;
   const held = state.preset?.seats?.find((row) => row.role === role) ?? null;
   // The preset's label (its own wording) is what the live composition decided for this seat; it is completed here, where the seat is read, with the provider and model it describes,
   // in the shape the ladder consumer checks. officialTeamRoute never builds one.
@@ -622,7 +628,7 @@ async function officialSelectionRoute({ role, selection, homeDir, host, projectR
   }
   const answer = officialTeamRoute({ role, selection, approval: state.approval, seat, linked, admissionActive, provider,
     excludedProviders: gate?.excludedProviders ?? [], host, teamProviders, builders, models: officialCatalog(state.preset), sameProviderAllowed });
-  return { ...answer, ...hostFields(host, answer) };
+  return { ...answer, ...hostFields(host, answer), ...(requestedRole !== role ? { requestedRole } : {}) };
 }
 
 /** The effort list a source declares for the routed model, or null (no source lists one, or it cannot be read). Reads stored files only. */

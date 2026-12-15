@@ -149,14 +149,14 @@ const OLD_ALIASES = {
 
 test('host agent names resolve to the new roles and every previous alias is unchanged', () => {
   for (const [name, role] of Object.entries(OLD_ALIASES)) assert.equal(WORK_ROLE_ALIASES[name], role, name);
-  assert.deepEqual(Object.keys(WORK_ROLE_ALIASES).filter(name => !(name in OLD_ALIASES)).sort(), ['team-researcher', 'team-verifier']);
+  assert.deepEqual(Object.keys(WORK_ROLE_ALIASES).filter(name => !(name in OLD_ALIASES)).sort(), ['team-researcher', 'team-researcher-codex', 'team-verifier']);
   const { byAgent } = agentNameToRole(loadProjectRoleCatalog({}));
   assert.equal(byAgent.get('team-researcher'), 'Researcher');
   assert.equal(byAgent.get('team-verifier'), 'Change Verifier');
   assert.equal(byAgent.get('kairo-researcher'), 'Researcher');
   assert.equal(byAgent.get('kairo-change-verifier'), 'Change Verifier');
   assert.equal(byAgent.get('Researcher'), 'Researcher');
-  assert.equal(byAgent.get('team-researcher-codex'), undefined, 'the codex variant is not claimed');
+  assert.equal(byAgent.get('team-researcher-codex'), 'Researcher', 'the codex variant plays Researcher like team-researcher');
   for (const [name, role] of Object.entries(OLD_ALIASES)) assert.equal(byAgent.get(name), role, name);
   assert.equal(byAgent.get('Verifier'), 'Verifier', 'the legacy Verifier id keeps its own meaning');
 });

@@ -294,6 +294,16 @@ export const restrictionKnown = (state: SessionState, provider: string | undefin
 /** The cached last valid directive is valid and current: bound to this session and project, before the expiresAt the core stamped. */
 export const cachedDirectiveCurrent = (state: SessionState, now: number) => !!state.last && !!state.projectKey && state.last.expiresAt > now
 
+/**
+ * M2 T4 (cold read): the wait one route read may take. `timeoutMs` is the process timeout, `boundMs` the hook-side bound over it (a transport that does not settle its own timeout).
+ * The first read of a session has no valid directive learned yet and runs in a cold core (module graph, official composition), where two seconds is not enough: a legitimate launch
+ * (a plugin agent such as codex:codex-rescue, a hand-built team-* agent) was then closed with X7 for being first and admitted only on a retry. It gets a longer, bounded budget;
+ * every later read keeps the two seconds. Only the wait changes: a read that still does not answer is a transport_error, which no row ever admits.
+ */
+export const ROUTE_READ_WARM = Object.freeze({ timeoutMs: 2000, boundMs: 2000 })
+export const ROUTE_READ_COLD = Object.freeze({ timeoutMs: 5000, boundMs: 5500 })
+export const routeReadBudget = (state: SessionState): { timeoutMs: number, boundMs: number } => ({ ...(state.last ? ROUTE_READ_WARM : ROUTE_READ_COLD) })
+
 // ---- Channel states H1 to H7 --------------------------------------------------------------------------------------------
 
 export type ChannelState = 'transport_error' | 'malformed' | 'protocol_unsupported' | 'negotiation_incomplete' | 'envelope_corrupt' | 'envelope_inactive' | 'valid_directive'

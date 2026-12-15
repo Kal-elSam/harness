@@ -618,6 +618,23 @@ export function implicitRoleRisks(role, registry = currentRegistry()) {
   const risks = roleIdsOnRead(role).flatMap(id => Array.isArray(registry?.[id]?.implicitRisks) ? registry[id].implicitRisks : []);
   return Object.freeze([...new Set(risks.filter(risk => typeof risk === "string" && risk))]);
 }
+
+// M2 recovery (T4, S5): the available responsibilities are never seats of the official team, so a launch of one would have no route at all (P17). Each is a
+// specialisation of a seated role and is governed by that seat: Researcher (external, read-only research) by the Explorer seat, Change Verifier (requirement
+// check of a change, independent of its authors) by the Reviewer seat. The table is closed: no other role, and no user role, gets a seat this way.
+const OFFICIAL_SEAT_OF_AVAILABLE_ROLE = Object.freeze({ Researcher: "Explorer", "Change Verifier": "Reviewer" });
+
+/**
+ * The seated role whose official seat governs `role`, or null. Only an available responsibility of the closed table above, and only when it asks for no more
+ * than the seat's role: the same permission (containment) and the same independent-review flag, read from the registry given. A registry that does not carry
+ * both roles, or carries them differently, gives null (the role then has no seat, as before).
+ */
+export function officialSeatRoleFor(role, registry = currentRegistry()) {
+  const seatRole = typeof role === "string" && Object.hasOwn(OFFICIAL_SEAT_OF_AVAILABLE_ROLE, role) ? OFFICIAL_SEAT_OF_AVAILABLE_ROLE[role] : null;
+  const own = seatRole ? registry?.[role] : null, seated = seatRole ? registry?.[seatRole] : null;
+  if (!own || !seated) return null;
+  return own.permission === seated.permission && Boolean(own.independentReview) === Boolean(seated.independentReview) ? seatRole : null;
+}
 /**
  * Legacy-keyed lookup tables (probes, validators, answer fields) serve v2 seats through the
  * same LEGACY_ROLE_IDS table: a v2 id resolves to the first key of its own legacy ids that

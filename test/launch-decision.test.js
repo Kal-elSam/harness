@@ -103,3 +103,42 @@ test('with no model that has room the directive names no model at all', async t 
   assert.deepEqual(full.qualification.candidates, []);
   assert.notEqual(full.action, 'allow');
 });
+
+// M2 T4 (S5, cold read): an agent that no role of the catalog claims can never be routed, so the launch decision answers it without reading the routing snapshot and the
+// official composition (the heavy part of a cold first route read, the one the hook gives two seconds). The answer is the one the scorer gave for it: failed, unknown_agent.
+const coldBase = (seen, scorer) => ({ cwd: '/nowhere', homeDir: '/nowhere', projectRoot: '/nowhere', now: Date.now, scorer,
+  snapshotReader: async () => { seen.snapshot += 1; return { cache: {} }; },
+  readers: { readContract: async () => ({ contract: { state: 'active', reason: 'fixture' }, activation: { protocolVersions: [V1], consumers: ['hook'] } }), readMarkers: async () => ({}), readAuthorship: async () => ({ taskIdStatus: 'linked', excludedProviders: [] }) } });
+const coldFacts = extra => ({ role: null, agent: null, originalProvider: 'claude', attemptKind: 'initial', rows: [], cachedRestrictions: [], task: null, sessionId: null, attemptId: null, handover: null, model: null, ...extra });
+
+for (const agent of ['codex:codex-rescue', 'team-no-such-agent', 'kairo-codex', 'some-user-agent']) {
+  test(`a launch of ${agent}, which no role claims, is answered unknown_agent without reading the routing snapshot or scoring`, async () => {
+    const seen = { snapshot: 0, scorer: 0 };
+    const scorer = async () => { seen.scorer += 1; return { decision: 'ROUTED', role: 'Builder', provider: 'alpha', model: a1 }; };
+    for (const task of [null, { id: 'task-1', kind: null }]) {
+      const evidence = await collectLaunchEvidence({ ...coldBase(seen, scorer), facts: coldFacts({ agent, task }) });
+      assert.deepEqual({ state: evidence.qualification.state, reason: evidence.qualification.reason }, { state: 'failed', reason: 'unknown_agent' }, agent);
+    }
+    assert.deepEqual(seen, { snapshot: 0, scorer: 0 });
+  });
+}
+
+test('a launch of an agent a role claims still reads the routing snapshot and scores it (previous behavior)', async () => {
+  for (const agent of ['team-explorer', 'team-researcher', 'kairo-builder', 'team-verifier']) {
+    const seen = { snapshot: 0, scorer: 0 };
+    const scorer = async () => { seen.scorer += 1; return { decision: 'ROUTED', role: 'Builder', provider: 'alpha', model: a1 }; };
+    await collectLaunchEvidence({ ...coldBase(seen, scorer), facts: coldFacts({ agent }) });
+    assert.equal(seen.snapshot, 1, agent);
+    assert.ok(seen.scorer >= 1, agent);
+  }
+});
+
+test('a gentle-ai actor and a transport claiming a role are still scored (previous behavior)', async () => {
+  const seen = { snapshot: 0, scorer: 0 };
+  const scorer = async () => { seen.scorer += 1; return { decision: 'ROUTED', role: 'Reviewer', provider: 'alpha', model: a1 }; };
+  await collectLaunchEvidence({ ...coldBase(seen, scorer), facts: coldFacts({ agent: 'review-risk', task: { id: 'task-1', kind: null } }) });
+  assert.equal(seen.snapshot, 1);
+  const claimed = { snapshot: 0, scorer: 0 };
+  await collectLaunchEvidence({ ...coldBase(claimed, scorer), facts: coldFacts({ agent: 'kairo-codex', role: 'Explorer', task: { id: 'task-1', kind: null } }) });
+  assert.equal(claimed.snapshot, 1);
+});
