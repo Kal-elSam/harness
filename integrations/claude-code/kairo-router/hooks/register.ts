@@ -645,13 +645,13 @@ type Unavailable = { cause: 'timeout' | 'missing' | 'incompatible' | 'nonzero' |
  * The launch's execution id lets the core answer `authorityRequired` (Stage 02 Unit 6): the project's launch authority is active and this
  * native launch carries a grant, taken at the launch boundary (kairo team grant-agent) and settled when it stops (kairo team settle-agent).
  */
-async function agentLaunchVerdict($: EngineInterface, agent: string | undefined, cwd: string | undefined, model: string | undefined, parent: ParentCall = {}, executionId?: string): Promise<{ denial?: string, billing?: string, diagnostic?: Record<string, unknown>, unavailable?: Unavailable, authorityRequired?: boolean }> {
+async function agentLaunchVerdict($: EngineInterface, agent: string | undefined, cwd: string | undefined, model: string | undefined, parent: ParentCall = {}, executionId?: string, taskId?: string): Promise<{ denial?: string, billing?: string, diagnostic?: Record<string, unknown>, unavailable?: Unavailable, authorityRequired?: boolean }> {
   const parentArgs = parent.sessionId && parent.transcriptPath && parent.toolUseId
     ? ['--session-id', parent.sessionId, '--transcript-path', parent.transcriptPath, '--tool-use-id', parent.toolUseId] : []
   let ran: { exitCode?: number | null, stdout: string, stderr?: string, timedOut?: boolean }
   try {
     ran = await bounded(() => runKairo($, ['team', 'check-agent', '--agent', agent ?? '', ...(cwd ? ['--cwd', cwd] : []), ...(model ? ['--model', model] : []), ...parentArgs,
-      ...(executionId ? ['--execution-id', executionId] : []), '--json'], { timeoutMs: 2000 }))
+      ...(executionId ? ['--execution-id', executionId] : []), ...(taskId ? ['--task-id', taskId] : []), '--json'], { timeoutMs: 2000 }))
   } catch (error) {
     const text = String((error as { message?: unknown })?.message ?? error)
     if ((error as { code?: unknown })?.code === 'ENOENT' || /ENOENT|not found/i.test(text)) return { unavailable: { cause: 'missing', detail: oneLineReason(text) } }
@@ -1504,7 +1504,7 @@ export const register: Register = (on, options = {}) => {
     type Negotiated = { kind: 'legacy' } | { kind: 'directive', directive: Directive } | { kind: 'deny', code: string, text: string, row: string, coverage?: string } | { kind: 'unchanged', row: string, detail: string, coverage?: string }
     const askCore = async (attemptKind: 'initial' | 'handover', attemptId: string, extra: { model?: string, handover?: { priorProvider: string, priorModel?: string, failureCategory: string, attempt: number, budget: number } } = {}): Promise<{ classified: Classified, now: number }> => {
       const now = await clockNow()
-      const facts = launchFacts({ agent: e.subagent_type as string, originalProvider: agentProvider(e.subagent_type), model: extra.model, sessionId: protocol.sessionId, attemptId, taskId, attemptKind,
+      const facts = launchFacts({ agent: e.subagent_type as string, originalProvider: agentProvider(e.subagent_type), model: extra.model, sessionId: protocol.sessionId, attemptId, taskId, prompt: e.prompt, attemptKind,
         handover: extra.handover, cached: cachedRestrictions(protocol, now) })
       let reply: Reply | undefined
       try {
@@ -1617,7 +1617,7 @@ export const register: Register = (on, options = {}) => {
     const explicitModel = typeof e.model === 'string' && e.model ? e.model : undefined
     // An inherited launch runs the parent conversation model: the core reads it from the exact parent message of this call (L11).
     const parent = await parentCall($, e)
-    const verdict = await agentLaunchVerdict($, e.subagent_type, cwd, explicitModel, parent, launchTraceId)
+    const verdict = await agentLaunchVerdict($, e.subagent_type, cwd, explicitModel, parent, launchTraceId, gentleName ? undefined : taskId)
     // The agent's own definition as the host loads it (the project's agents before the user's): the model it names, for launch labels.
     if (e.subagent_type) {
       ownModels.delete(e.subagent_type)

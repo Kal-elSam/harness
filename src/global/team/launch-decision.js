@@ -20,6 +20,7 @@ import { readTaskAuthorship, authorshipGaps } from './task-authorship.js';
 import { CROSS_PROVIDER_REVIEW_RISKS, reviewIndependenceDecision } from './route-substitution.js';
 import { physicalIdentityKeyOf, sameProviderAllowedFor } from '../intelligence/model-intelligence.js';
 import { storedProjectDemand } from './project-strategy.js';
+import { DELIVERY_PERMISSION, isTransportAgentName } from '../hosts/transport-agents.js';
 
 export const LAUNCH_DIRECTIVE_SCHEMA = 'kairo.launch-directive/v1';
 export const LAUNCH_ENVELOPE_SCHEMA = 'kairo.launch-envelope/v1';
@@ -216,9 +217,26 @@ export function containmentUnknown(role, catalog) {
   return failed && typeof role === 'string' && !isGentleOwnedActor(role) && !roleIdsOnRead(role).some(id => catalog.registry?.[id]);
 }
 
+/**
+ * M2 S4 (E2): the role a launch of a transport wrapper (kairo-codex, ...) claims with its `Kairo-Role: ROLE` line, as the registry's own id, or null. A transport is a wrapper, never a
+ * role: it resolves to a role only for a linked task (the hook declares the claim only then), only for a role the registry carries and never for a gentle-ai actor or a delivering role
+ * (a transport is never a way to start the Deliverer: MA55). Anything else is the unknown agent it always was (P17). The claim selects the SEAT the role's own agent would get; the
+ * seat's provider, model and effort come from the route, never from the claim.
+ */
+export function transportClaimedRole(facts, catalog) {
+  if (!isTransportAgentName(facts.agent) || typeof facts.role !== 'string' || !facts.role || !facts.task || isGentleOwnedActor(facts.role)) return null;
+  const registry = catalog?.registry ?? {};
+  const id = roleIdsOnRead(facts.role).find(candidate => registry[candidate]);
+  return id && registry[id].permission !== DELIVERY_PERMISSION ? id : null;
+}
+/** A gentle-ai actor by its agent name or its declared role; the role a transport wrapper claims never makes it one (a transport is not a gentle-ai actor and its claim is checked by transportClaimedRole). */
+const gentleActor = facts => isGentleOwnedActor(facts.agent) || (!isTransportAgentName(facts.agent) && isGentleOwnedActor(facts.role));
+
 function roleFacts(facts, catalog) {
   let role = facts.role;
   if (facts.agent && catalog) { try { role = agentNameToRole(catalog).byAgent.get(facts.agent) ?? role; } catch { /* declared role stays */ } }
+  // A transport wrapper has no role of its own: only a claim transportClaimedRole accepts gives it one.
+  if (isTransportAgentName(facts.agent)) role = catalog ? transportClaimedRole(facts, catalog) : null;
   const registry = catalog?.registry ?? {};
   const independentReview = typeof role === 'string' && !isGentleOwnedActor(role) && roleIdsOnRead(role).some(id => registry[id]?.independentReview === true);
   const reviewerRole = Object.keys(registry).find(id => !isGentleOwnedActor(id) && registry[id]?.independentReview === true) ?? null;
@@ -305,9 +323,10 @@ export async function collectLaunchEvidence({ facts, cwd, homeDir, projectRoot, 
   }
   evidence.restrictions = restrictions;
 
-  const gentle = isGentleOwnedActor(facts.agent) || isGentleOwnedActor(facts.role);
+  const gentle = gentleActor(facts);
   const admissionCandidate = facts.agent?.startsWith('review-') || facts.task !== null;
-  const scoringTarget = gentle ? { role: evidence.roleFacts.reviewerRole ?? 'Reviewer' } : facts.agent ? { agent: facts.agent } : { role: facts.role };
+  const claimed = gentle ? null : transportClaimedRole(facts, evidence.catalog);
+  const scoringTarget = gentle ? { role: evidence.roleFacts.reviewerRole ?? 'Reviewer' } : claimed ? { role: claimed } : facts.agent ? { agent: facts.agent } : { role: facts.role };
   // G5: the shared scorer also reads the roles this task already holds per model (occupancy only: it is not the admission `taskId`, so no
   // gate, exclusion or contract state of the scorer changes). A launch without a task scores exactly as before.
   if (facts.task?.id) scoringTarget.occupancyTaskId = facts.task.id;
@@ -368,7 +387,7 @@ export function deriveSets(facts, evidence) {
 
 /** Facts the decision derives for itself from the declared facts and the snapshot. */
 export function deriveLaunchClass(facts, evidence) {
-  const gentle = isGentleOwnedActor(facts.agent) || isGentleOwnedActor(facts.role);
+  const gentle = gentleActor(facts);
   const reviewName = typeof facts.agent === 'string' && facts.agent.startsWith('review-');
   const reviewOperation = evidence.roleFacts.independentReview || facts.task?.kind === 'review';
   const identity = evidence.identity.state;

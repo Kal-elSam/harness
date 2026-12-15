@@ -4516,10 +4516,11 @@ const p10Marked = (stamps: Record<string, unknown>) => directiveBody('P10', stam
   qualification: { state: 'ok', reason: MARKER, qualified: ['claude'], s5Excluded: ['claude'], eligible: [], candidates: [{ provider: 'claude', model: 'sonnet', agent: null, effort: null }] } })
 // A world whose negotiated read answers with a directive built from the facts the hook declared, and whose status says the contract is effective.
 function directiveWorld(on: On, build: (stamps: Record<string, unknown>) => unknown, { expiresInMs = 299_000, advanceOnCheck = 0 }: { expiresInMs?: number, advanceOnCheck?: number } = {}) {
-  const calls: Array<Record<string, unknown>> = [], toasts: string[] = [], traces: any[] = []
+  const calls: Array<Record<string, unknown>> = [], toasts: string[] = [], traces: any[] = [], argvs: string[][] = []
   const clock = mock.clock(on, { now: T0 })
   on('process.run', async (_, e) => {
     const argv = e.argv as string[]
+    argvs.push(argv)
     if (argv[2] === 'record-trace') { traces.push(JSON.parse(argv[4])); return { value: { exitCode: 0, stdout: '', stderr: '', timedOut: false } } }
     if (argv[2] === 'check-agent') { if (advanceOnCheck) await clock.advance(advanceOnCheck); return { value: { exitCode: 0, stdout: '{"allowed":true}', stderr: '', timedOut: false } } }
     if (argv[2] === 'admission') return { value: { exitCode: 0, stdout: JSON.stringify({ schema: 'kairo.admission-state/v1', action: 'status', state: 'active', reason: 'enabled', effective: true, protocolVersion: V1_ID, projectKey: PROJECT_KEY,
@@ -4535,8 +4536,32 @@ function directiveWorld(on: On, build: (stamps: Record<string, unknown>) => unkn
   on('ui.toast', (_, e) => { toasts.push(e.text); return { value: undefined } })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('tool.call', (_, e) => { const { tool_use_id, ...input } = e; calls.push(input); return { result: { content: [{ type: 'text', text: 'done' }] } } })
-  return { calls, toasts, traces }
+  return { calls, toasts, traces, argvs }
 }
+
+// M2 S4: the hook hands the core the linked task of a launch (check-agent --task-id) and the role line of a transport wrapper (launch facts), and nothing more than before otherwise.
+const factsOf = (argvs: string[][]) => argvs.filter(a => a[2] === 'route' && a.includes('--launch-facts')).map(a => JSON.parse(a[a.indexOf('--launch-facts') + 1]))
+baseTest('M2 S4: a linked launch passes its task id to check-agent, an unlinked one passes none', async ($, on) => {
+  const w = directiveWorld(on, stamps => directiveBody('P17', stamps))
+  await start($)
+  await $.tool.call({ tool: 'Agent', subagent_type: 'team-explorer', description: 'work', prompt: 'do it\nKairo-Task-Id: task-1' })
+  await $.tool.call({ tool: 'Agent', subagent_type: 'team-explorer', description: 'work', prompt: 'do it' })
+  const checks = w.argvs.filter(a => a[2] === 'check-agent')
+  expect(checks).toHaveLength(2)
+  expect(checks[0]).toEqual(expect.arrayContaining(['--task-id', 'task-1']))
+  expect(checks[0].indexOf('--task-id')).toBeLessThan(checks[0].indexOf('--json'))
+  expect(checks[1]).not.toContain('--task-id')
+})
+
+baseTest('M2 S4: a kairo-codex launch of a linked task declares the role of its Kairo-Role line in the launch facts; without the line, or on a native agent, no role', async ($, on) => {
+  const w = directiveWorld(on, stamps => directiveBody('P17', stamps))
+  await start($)
+  await $.tool.call({ tool: 'Agent', subagent_type: 'kairo-codex', description: 'work', prompt: 'explore\nKairo-Task-Id: task-1\nKairo-Role: Explorer\n' })
+  await $.tool.call({ tool: 'Agent', subagent_type: 'kairo-codex', description: 'work', prompt: 'explore\nKairo-Task-Id: task-1\n' })
+  await $.tool.call({ tool: 'Agent', subagent_type: 'team-explorer', description: 'work', prompt: 'explore\nKairo-Task-Id: task-1\nKairo-Role: Explorer\n' })
+  const facts = factsOf(w.argvs)
+  expect(facts.map(f => [f.agent, f.role])).toEqual([['kairo-codex', 'Explorer'], ['kairo-codex', undefined], ['team-explorer', undefined]])
+})
 
 baseTest('L11 N2 probe 2: the marker cannot bypass P10: a gentle actor with a current, bound P10 carrying the marker is never passed through', async ($, on) => {
   const w = directiveWorld(on, stamps => p10Marked(stamps))

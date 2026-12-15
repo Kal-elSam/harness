@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { LAUNCH_DIRECTIVE_V1, LAUNCH_ENVELOPE_V1, MATRIX, applyDirective, CONTAINMENT_MODES, isNativeClaudeSubagent, bindingError, cachedDirectiveCurrent, cachedRestrictions, classifyReply, fileStateFromStatus, learnDirective, launchFacts, HOOK_ROWS, newSessionState, rememberHandover, claimHandover, settleHandover, restrictionKnown, stage1, stage2, validateDirective } from './launch-protocol'
+import { LAUNCH_DIRECTIVE_V1, LAUNCH_ENVELOPE_V1, MATRIX, applyDirective, CONTAINMENT_MODES, isNativeClaudeSubagent, bindingError, cachedDirectiveCurrent, cachedRestrictions, classifyReply, fileStateFromStatus, learnDirective, launchFacts, roleMarker, HOOK_ROWS, newSessionState, rememberHandover, claimHandover, settleHandover, restrictionKnown, stage1, stage2, validateDirective } from './launch-protocol'
 import { agentDefinitionDispatch, launchConformance, launchScope } from './launch-protocol'
 import type { ChannelState, Directive, FileState } from './launch-protocol'
 
@@ -256,6 +256,21 @@ test('the hook declares the extra rows it can apply in every launch fact', () =>
   expect(HOOK_ROWS).toEqual(['P12u'])
   const facts = launchFacts({ agent: 'kairo-quality-lead', originalProvider: 'codex', sessionId: 's', attemptId: 'a', attemptKind: 'initial', cached: [] })
   expect(facts.rows).toEqual(['P12u'])
+})
+
+test('M2 S4: a transport wrapper of a linked task declares the role of its exact Kairo-Role line; nothing else declares a role', () => {
+  const base = { originalProvider: 'codex', sessionId: 's', attemptId: 'a', attemptKind: 'initial' as const, cached: [] }
+  const prompt = 'Explore the module.\nKairo-Task-Id: task-1\nKairo-Role: Explorer\n'
+  expect(roleMarker(prompt)).toBe('Explorer')
+  expect(roleMarker('Kairo-Role: Test Repro Runner\r\n')).toBe('Test Repro Runner')
+  expect(roleMarker('Kairo-Role: Explorer\nKairo-Role: Builder')).toBeUndefined()
+  expect(roleMarker('mentions Kairo-Role: Explorer inline')).toBeUndefined()
+  expect(roleMarker(undefined)).toBeUndefined()
+  expect(launchFacts({ ...base, agent: 'kairo-codex', taskId: 'task-1', prompt })).toMatchObject({ agent: 'kairo-codex', role: 'Explorer', task: { id: 'task-1' } })
+  // No role line, no linked task, or an agent that is not a transport: the facts are exactly what they were.
+  expect('role' in launchFacts({ ...base, agent: 'kairo-codex', taskId: 'task-1', prompt: 'no marker' })).toBe(false)
+  expect('role' in launchFacts({ ...base, agent: 'kairo-codex', prompt })).toBe(false)
+  expect('role' in launchFacts({ ...base, agent: 'kairo-explorer', taskId: 'task-1', prompt })).toBe(false)
 })
 
 test('a redirect target may name the role the core resolved: a well formed one is valid, an empty or oversized one is not', () => {

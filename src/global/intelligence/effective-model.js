@@ -300,6 +300,14 @@ function findAgentDefinition({ agent, projectRoot, userHome, readText, listDir }
 
 // ---- Inherited model: the exact parent message of the Agent call in the session transcript (Slice 1 continuation, L11) ------------
 
+/**
+ * Every billing reason that says the parent conversation model of an inherited launch could not be identified (M2 S4). The parent message of an Agent call is not yet in the
+ * transcript when the hook asks (Claude Code writes the row after PreToolUse starts: the real file holds it a moment later), so a launch whose model the SEAT decides must not
+ * depend on it. check-agent reads these reasons to tell "the parent is unknown" apart from "the model is blocked".
+ */
+export const PARENT_UNIDENTIFIED_REASONS = Object.freeze(new Set(["inherited_parent_unspecified", "parent_transcript_unreadable", "parent_transcript_outside_projects",
+  "parent_transcript_format_unknown", "parent_transcript_partial", "parent_message_absent", "parent_session_mismatch", "parent_transcript_contradictory"]));
+
 /** Default tail window of a transcript read: the parent message of a launch being decided is among the last lines written. */
 export const MAX_TRANSCRIPT_TAIL_BYTES = 8 * 1024 * 1024;
 

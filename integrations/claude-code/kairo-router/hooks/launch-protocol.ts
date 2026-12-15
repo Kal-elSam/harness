@@ -447,11 +447,21 @@ export const transportDenial = (t: Transport) => `Kairo admission denied this la
 /** The extra matrix rows this hook can apply, declared in every launch's facts. A core that does not know the field ignores it. */
 export const HOOK_ROWS = ['P12u']
 
-/** Facts the hook declares to the core. It declares facts and never conclusions. */
-export function launchFacts(input: { agent: string, originalProvider: string, model?: string, sessionId: string, attemptId: string, taskId?: string,
+/**
+ * M2 S4 (E2): the role a prompt claims with an exact `Kairo-Role: ROLE` line (the same one-line, one-distinct-value rule as the `Kairo-Task-Id` marker). The name is an unauthenticated claim:
+ * the core resolves it against the role registry and judges it like the role's own agent would be; a transport wrapper has no other way to name its role.
+ */
+export function roleMarker(prompt: string | undefined): string | undefined {
+  const markers = new Set([...(prompt ?? '').matchAll(/^Kairo-Role: ([^\r\n]+?)[ \t]*\r?$/gm)].map(match => match[1]))
+  return markers.size === 1 ? [...markers][0] : undefined
+}
+
+/** Facts the hook declares to the core. It declares facts and never conclusions. `prompt` is read only for a transport wrapper of a linked task, for its role line. */
+export function launchFacts(input: { agent: string, originalProvider: string, model?: string, sessionId: string, attemptId: string, taskId?: string, prompt?: string,
   attemptKind: 'initial' | 'handover' | 'fallback' | 'retry', handover?: { priorProvider: string, priorModel?: string, failureCategory: string, attempt: number, budget: number }, cached: CachedRestriction[] }) {
+  const role = input.taskId !== undefined && TRANSPORT_AGENT_NAME.test(input.agent) ? roleMarker(input.prompt) : undefined
   return {
-    agent: input.agent, rows: HOOK_ROWS, originalProvider: input.originalProvider, ...(input.model ? { model: input.model } : {}), sessionId: input.sessionId, attemptId: input.attemptId,
+    agent: input.agent, ...(role ? { role } : {}), rows: HOOK_ROWS, originalProvider: input.originalProvider, ...(input.model ? { model: input.model } : {}), sessionId: input.sessionId, attemptId: input.attemptId,
     ...(input.taskId !== undefined ? { task: { id: input.taskId } } : {}), attemptKind: input.attemptKind,
     ...(input.handover ? { handover: input.handover } : {}), ...(input.cached.length ? { cachedRestrictions: input.cached } : {}),
   }

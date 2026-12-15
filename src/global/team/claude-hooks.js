@@ -12,7 +12,7 @@ import { projectKeyForPath } from '../next/project-key.js';
 import { resolveProjectRoot } from '../architect/architect-store.js';
 import { loadProjectRoleCatalog, agentNameToRole, resolveAgentRole, roleAgentName, WORK_ROLE_ALIASES } from '../intelligence/role-catalog.js';
 import { AUTHORIZED_BRIDGE_PROVIDERS, disabledBridgeReason, isDisabledBridgeName, isTransportAgentName, transportAgentName } from '../hosts/transport-agents.js';
-import { agentLaunchBilling } from '../intelligence/effective-model.js';
+import { agentLaunchBilling, PARENT_UNIDENTIFIED_REASONS } from '../intelligence/effective-model.js';
 import { validExecutionId } from './task-identity.js';
 import { agentDefinitionDispatch, dispatchMismatch } from './model-identity.js';
 
@@ -168,7 +168,6 @@ const rootFor = async (options, deps) => {
  */
 function agentBillingVerdict(options, root, deps) {
   let result;
-  const flag = value => (typeof value === 'string' && value.trim() ? value.trim() : null);
   // The parent of the Agent call (Slice 1 continuation, L11): the hook passes the Claude session id, its transcript path and the tool_use id.
   const parent = { sessionId: flag(options.sessionId), transcriptPath: flag(options.transcriptPath), toolUseId: flag(options.toolUseId) };
   try {
@@ -181,6 +180,44 @@ function agentBillingVerdict(options, root, deps) {
   const { gate } = result;
   return { code: gate.code, reason: `Kairo billing denied this launch: ${gate.message}${modelsLine(result.model)}`, billing: { code: gate.code, state: gate.state, reason: gate.reason, source: gate.source, ...(gate.diagnostic ? { diagnostic: gate.diagnostic } : {}) },
     model: result.model };
+}
+
+const ROUTE_READ_MS = 1200;
+const flag = value => (typeof value === 'string' && value.trim() ? value.trim() : null);
+
+/**
+ * M2 S4 (E1): the billing of a model-less launch of a governed role whose parent model cannot be identified, judged on the model the SEAT decides. The role's own route names provider
+ * and model (the hook then launches that model, or the bridge of another provider, so the parent conversation model never runs the subagent). A Claude seat is billed on its
+ * route model exactly like an explicit model; a seat on another provider runs no Claude model. Returns undefined when no usable route decides the launch (no route, a read
+ * that fails or is slow, a route without a model): billing then keeps its deny, so an unknown model never runs; null when billing admits the seat; else the billing refusal of its model.
+ */
+async function seatModelBilling(options, root, deps) {
+  let route;
+  try {
+    let homeDir = deps.homeDir ?? null;
+    if (!homeDir) homeDir = resolveHomeDir(deps.env ?? process.env);
+    const read = deps.readTeamRoute ?? (await import('./routing-input-cache.js')).readTeamRoute;
+    let timer;
+    const bound = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('route read timed out')), ROUTE_READ_MS); });
+    try { route = await Promise.race([read({ agent: options.agent.trim(), cwd: root, homeDir, admissionContract: 1, ...(flag(options.taskId) ? { taskId: flag(options.taskId) } : {}) }, deps.routeDeps ?? {}), bound]); } finally { clearTimeout(timer); }
+  } catch { return undefined; }
+  const seat = seatOfRoute(route);
+  if (!seat) return undefined;
+  if (seat.provider !== 'claude') return null;
+  return agentBillingVerdict({ ...options, model: seat.model }, root, deps);
+}
+
+/**
+ * The provider and model the seat of a route answer decides, or null. A ROUTED answer names them. With the official team selected, check-agent has no task id (the hook reads the marker
+ * itself), so the same route is read unlinked and answers OFFICIAL_TEAM_BLOCKED with the approved seat it would use once the task is linked: that seat is what the launch would run, and
+ * the launch itself stays denied by the hook's directive (P17) until the task is linked, so this admits nothing. An unapproved team or an unavailable seat decides nothing.
+ */
+function seatOfRoute(route) {
+  const named = (provider, model) => (typeof provider === 'string' && provider && typeof model === 'string' && model && model !== 'agent-own' ? { provider, model } : null);
+  if (route?.decision === 'ROUTED') return named(route.provider, route.targetModel);
+  const seat = route?.officialTeam?.seat;
+  if (route?.decision === 'OFFICIAL_TEAM_BLOCKED' && route.officialTeam?.approval?.state === 'valid' && seat?.available === true) return named(seat.provider, seat.modelId);
+  return null;
 }
 
 /** The requested, resolved and served models of a decision, and the parent transcript version when one was read. */
@@ -282,10 +319,12 @@ function agentReachable(agent, ctx) {
 }
 
 /**
- * kairo team check-agent --agent NAME [--model MODEL] [--session-id ID --transcript-path PATH --tool-use-id ID] [--execution-id ID] [--cwd PATH]
+ * kairo team check-agent --agent NAME [--model MODEL] [--session-id ID --transcript-path PATH --tool-use-id ID] [--execution-id ID] [--task-id ID] [--cwd PATH]
  * [--json]: always exits 0; the caller denies on allowed=false. A name the router does not recognise is denied first (with any billing block
  * attached as `billing`); a recognised one is denied with code billing_blocked when its effective model is not included in the
  * subscription. A launch that inherits the parent model needs the three parent flags: the core reads the exact parent message.
+ * --task-id names the linked task of the launch (the hook's Kairo-Task-Id marker): a model-less role launch whose parent model is unknown is then billed on the seat of the
+ * linked route; without it the unlinked seat answer of the official team is used (M2 S4).
  * --execution-id names the launch the caller is about to start: while the launch authority is active, a native launch with it is allowed
  * with `authority: { state: 'required', executionId }` (the caller takes the grant with grant-agent at the launch boundary and settles it
  * with settle-agent) instead of being refused. Without the authority the answer is the same with or without it.
@@ -298,7 +337,15 @@ export async function runTeamCheckAgentCli(options, deps = {}) {
   const userHome = deps.userHome ?? homedir();
   // L2 S15: the advice only names an agent that some valid path would admit (a static hand-built agent needs the governed transport of its provider).
   const named = evaluateAgentLaunch(options.agent, catalog, userAgents, { reachable: agent => agentReachable(agent, { projectRoot: root, userHome }) });
-  const billing = agentBillingVerdict(options, root, deps);
+  let billing = agentBillingVerdict(options, root, deps);
+  // M2 S4 (E1): the parent of a model-less launch is not identifiable yet, but the seat of a governed role decides the model that runs, so the route's model is what is billed.
+  if (billing && PARENT_UNIDENTIFIED_REASONS.has(billing.billing?.reason) && named.allowed && !flag(options.model)) {
+    const role = agentNameToRole(catalog).byAgent.get(typeof options.agent === 'string' ? options.agent.trim() : '');
+    if (role) {
+      const seat = await seatModelBilling(options, root, deps);
+      if (seat !== undefined) billing = seat;
+    }
+  }
   let verdict = !named.allowed ? { ...named, ...(billing ? { billing: { ...billing.billing, message: billing.reason } } : {}) }
     : billing ? { allowed: false, reason: billing.reason, code: billing.code, billing: billing.billing, model: billing.model } : named;
   // Stage 02 Unit 6: the same launch authority as kairo team exec. A provider bridge (kairo-PROVIDER wrapper) launches through team exec, which
