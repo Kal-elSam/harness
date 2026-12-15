@@ -164,7 +164,7 @@ test('L8 item 1: each seat names its seated configuration with the effort the ro
   }
 });
 
-test('L8 item 1: a seat whose configuration lacks its own evidence is provisional even when the physical model ranks first', async (t) => {
+test('S4: physical qualification remains distinct from configuration confidence', async (t) => {
   const out = await runDefault(t, WORLD);
   const builder = out.seats.find((seat) => seat.role === 'Builder');
   // Physical level: the selector's orientative ranking with every signal keeps its tier.
@@ -172,25 +172,23 @@ test('L8 item 1: a seat whose configuration lacks its own evidence is provisiona
   assert.equal(builder.physicalRanking.tier, 'recommended');
   assert.ok(out.recommended.some((seat) => seat.role === 'Builder'), 'the physical ranking section keeps the Builder');
   // Configuration level: the AA rows measured the effort-unspecified configuration and Terminal-Bench measured max; the routed effort
-  // (medium) has no signal of its own, so nothing is transferred and the seat is provisional.
+  // (medium) has no signal of its own: confidence stays provisional without downgrading the physical tier.
   assert.equal(builder.configuration.evidence.status, 'insufficient');
   assert.deepEqual(builder.configuration.evidence.signals, 0);
   assert.deepEqual(builder.configuration.evidence.missingCapabilities, ['coding', 'terminalExecution', 'agenticExecution']);
   assert.equal(builder.configuration.tier, 'provisional');
-  assert.equal(builder.tier, 'provisional');
-  assert.equal(builder.routable, false, 'a provisional seat is never routable');
-  assert.equal(builder.provisionalReason.level, 'configuration');
-  assert.equal(builder.provisionalReason.code, 'configuration_evidence_insufficient');
-  assert.match(builder.provisionalReason.reason, /never transferred/);
+  assert.equal(builder.tier, 'recommended');
+  assert.equal(builder.configurationConfidence, 'provisional');
+  assert.equal(builder.provisionalReason, null);
   // A seat the physical ranking already made provisional keeps that reason at the physical level.
   for (const seat of out.seats.filter((entry) => entry.available && entry.physicalTier === 'provisional')) {
     assert.equal(seat.tier, 'provisional', seat.role);
     assert.equal(seat.provisionalReason.level, 'physical', seat.role);
   }
-  // Recommended only when both levels qualify.
+  // S4: qualification follows the physical model, not configuration confidence.
   for (const seat of out.seats.filter((entry) => entry.tier === 'recommended')) {
     assert.equal(seat.physicalTier, 'recommended', seat.role);
-    assert.equal(seat.configuration.tier, 'qualified', seat.role);
+    assert.equal(seat.configurationConfidence, seat.configuration.tier, seat.role);
   }
 });
 
@@ -213,7 +211,7 @@ test('L8 item 1: configuration evidence counts only the signals measured at that
   assert.equal(medium.signals, 0);
 });
 
-test('L8 item 1: the text output shows both levels and the provisional reason', async (t) => {
+test('S4: the text output separates physical tier and configuration confidence', async (t) => {
   const home = await scratch(t);
   await seedWorld(home, WORLD);
   const lines = [];
@@ -224,6 +222,6 @@ test('L8 item 1: the text output shows both levels and the provisional reason', 
   });
   process.exitCode = previous;
   const text = lines.join('\n');
-  assert.match(text, /^ {2}Builder: provisional: \S+; /m);
-  assert.match(text, /^ {4}physical ranking recommended; configuration \S+::\S+::medium \(effort medium, [^)]+\): evidence insufficient \(missing coding, terminalExecution, agenticExecution\); provisional: configuration_evidence_insufficient/m);
+  assert.match(text, /^ {2}Builder: recommended: \S+; /m);
+  assert.match(text, /^ {4}physical ranking recommended; configuration \S+::\S+::medium \(effort medium, [^)]+\): confidence provisional; evidence insufficient \(missing coding, terminalExecution, agenticExecution\)/m);
 });

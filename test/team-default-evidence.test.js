@@ -276,10 +276,15 @@ test('OpenRouter as the only supplementary source through the public path: relay
   // Slice 10 (T8): claude-haiku-8-5 is left out so that claude-haiku-8-4 is not its excluded lineage predecessor (see (b)).
   const result = await preset(t, { claude: ['claude-haiku-8-4'], codex: ['gpt-fx-b'], aaModels, openRouterRows,
     independentSnapshots: tbench([['claude', 'claude-haiku-8-4'], ['codex', 'gpt-fx-b']]) });
-  for (const role of ['Builder', 'Test Repro Runner']) assert.equal(seatOf(result.recommended, role), undefined, `${role}: coding is relayed by OpenRouter only`);
-  const held = result.provisional.filter((entry) => entry.modelId === 'claude-haiku-8-4' && entry.withheldCode === 'insufficient_evidence');
-  assert.ok(held.length > 0, JSON.stringify(result.provisional.map((entry) => [entry.role, entry.modelId, entry.withheldCode])));
-  assert.match(held[0].evidence.reason, /OpenRouter as the only source needs two independent measurements per capability/);
+  const codingSeats = result.seats.filter(row => row.available && ['Builder', 'Test Repro Runner'].includes(row.role) && row.evidence);
+  assert.ok(codingSeats.length > 0);
+  for (const seat of codingSeats) {
+    assert.notEqual(seat.tier, 'recommended');
+    assert.equal(seat.evidence.capabilities.coding.state, 'unknown');
+    assert.equal(seat.routable, false);
+    assert.match(seat.evidence.reason, /OpenRouter as the only source needs two independent measurements per capability/);
+    assert.ok(seat.evidence.sources.some(source => source.source === 'openrouter-benchmarks:artificial-analysis' && source.capability === 'coding' && !source.counted));
+  }
   assert.equal(result.capabilityEvidence.roles.Builder.meetingThreshold, 0);
 });
 
@@ -288,12 +293,14 @@ test('(d) Design Arena as sole coding evidence through the public path: the seat
   const openRouterRows = await fixture('openrouter-rows.json').then((rows) => rows.filter((entry) => !entry.model_permaslug.includes('claude-haiku-8-4') && !entry.model_permaslug.includes('gpt-fx-b')));
   const result = await preset(t, { claude: ['claude-haiku-8-5'], codex: [], aaModels, openRouterRows, independentSnapshots: tbench([['claude', 'claude-haiku-8-5']]) });
   assert.equal(result.recommended.length, 0);
-  const held = result.provisional.filter((entry) => entry.modelId === 'claude-haiku-8-5' && entry.withheldCode === 'insufficient_evidence');
-  assert.ok(held.length > 0, JSON.stringify(result.provisional.map((entry) => [entry.role, entry.modelId, entry.withheldCode])));
-  for (const entry of held) {
-    assert.equal(entry.source, 'insufficient_evidence');
-    assert.equal(entry.routable, false);
-    assert.match(entry.evidence.reason, /Design Arena is never sole coding evidence/);
+  const held = result.seats.filter(row => row.available && row.modelId === 'claude-haiku-8-5' && row.evidence?.sources.some(source => source.origin === 'design-arena' && source.capability === 'coding'));
+  assert.ok(held.length > 0, 'a seated model reports Design Arena coding evidence');
+  for (const seat of held) {
+    assert.notEqual(seat.tier, 'recommended');
+    assert.equal(seat.routable, false);
+    assert.match(seat.evidence.reason, /Design Arena is never sole coding evidence/);
+    assert.equal(seat.evidence.capabilities.coding.state, 'unknown');
+    assert.ok(seat.evidence.sources.some(source => source.origin === 'design-arena' && source.capability === 'coding' && !source.counted));
   }
 });
 
@@ -429,9 +436,11 @@ test('--json keeps every previous field: capabilityEvidence.models is the snapsh
   assert.equal(result.capabilityEvidence.models, result.capabilityEvidence.snapshotRows);
   assert.ok(result.recommended.length > 0 && result.provisional.length >= 0);
   for (const entry of result.recommended) hasKeys(entry, PREVIOUS.recommended, 'recommended seat');
-  const held = (await preset(t, { claude: ['claude-haiku-8-5'], codex: [], aaModels, independentSnapshots: [] })).provisional;
+  const heldResult = await preset(t, { claude: ['claude-haiku-8-5'], codex: [], aaModels, independentSnapshots: [] });
+  const held = [...heldResult.provisional, ...heldResult.conditional];
   assert.ok(held.length > 0);
-  for (const entry of held) hasKeys(entry, PREVIOUS.provisional, 'provisional seat');
+  for (const entry of heldResult.provisional) hasKeys(entry, PREVIOUS.provisional, 'provisional seat');
+  for (const entry of heldResult.conditional) hasKeys(entry, PREVIOUS.recommended, 'conditional seat');
   for (const provider of result.access) { hasKeys(provider, PREVIOUS.accessProvider, 'access provider'); for (const model of provider.models) hasKeys(model, PREVIOUS.accessModel, 'access model'); }
   for (const quota of result.quota) hasKeys(quota, PREVIOUS.quota, 'quota');
   for (const launch of result.launchability) hasKeys(launch, PREVIOUS.launchability, 'launchability');

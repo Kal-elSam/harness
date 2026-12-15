@@ -135,7 +135,7 @@ export function officialTeamRoute({ role, selection, approval = null, seat = nul
     provider: launchable ? seat.provider : null, model: launchable ? { adapterId: seat.provider, modelId: seat.modelId } : null,
     assignmentSource: launchable ? "officialTeam" : null, strategyFingerprint: null,
     blockedAssignment: null, suggestedAlternative: null, reasonCode, why, agentName: launchable ? seat.nativeAgent.agent : null,
-    ...(launchable ? { targetAgent: seat.nativeAgent.agent, targetModel: seat.modelId, effort: seat.effort, provisional: seat.tier === "provisional" } : {}),
+    ...(launchable ? { targetAgent: seat.nativeAgent.agent, targetModel: seat.modelId, effort: seat.effort, provisional: seat.tier === "provisional" || seat.tier === "conditional" } : {}),
     // Honest label: a seat accepted at the alternative level is never reported as provider-level independence.
     ...(launchable && alternativeAccepted ? { reviewIndependence: { level: "alternative", basis: "same provider, different model", reasonCode: alternativeDecision.reasonCode, seatLabel: true } } : {}),
     teamSelection: selection ? { team: selection.team ?? null, scope: selection.scope ?? null, ...(selection.unreadable ? { unreadable: true } : {}) } : null,

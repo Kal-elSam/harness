@@ -169,7 +169,7 @@ async function preset(t, { agents = NATIVE_KIT, withIndices = true, wrappers = [
     readClaudeModels: () => ({ status: 'documented', models: MODELS.claude.map((id) => ({ id })) }) });
   return buildDefaultPreset({ service, homeDir: home, now: () => NOW, env: {}, userHome: home, independentSnapshots: withIndices ? tbench : [], officialSnapshots: [] });
 }
-const seatsOf = (result) => [...result.recommended, ...result.provisional];
+const seatsOf = (result) => [...result.recommended, ...result.conditional, ...result.provisional];
 // What the fixture kit pins: team-builder sonnet, team-test-runner haiku, both Codex wrappers gpt-6.1-sol.
 const expectedLaunchable = (seat) => {
   const agent = NATIVE_AGENT_FOR_SEAT[seat.role]?.[seat.provider];
@@ -194,6 +194,7 @@ test('every seat, recommended or provisional, carries a launch verdict and autho
   assert.equal(summary.seats, seats.length);
   assert.equal(summary.launchable, seats.filter((seat) => seat.launch.launchable).length);
   assert.deepEqual(summary.recommended, { seats: result.recommended.length, launchable: result.recommended.filter((seat) => seat.launch.launchable).length });
+  assert.deepEqual(summary.conditional, { seats: result.conditional.length, launchable: result.conditional.filter((seat) => seat.launch.launchable).length });
   assert.deepEqual(summary.provisional, { seats: result.provisional.length, launchable: result.provisional.filter((seat) => seat.launch.launchable).length });
   assert.equal(summary.notLaunchable.length, summary.seats - summary.launchable);
   for (const entry of summary.notLaunchable) { assert.ok(entry.reasonCode); assert.ok(entry.reason); }

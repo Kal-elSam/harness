@@ -3684,11 +3684,38 @@ export function explainUnseatedRoles(models, eligibility = {}, registry = null, 
 
 export function buildAiTeam(models, eligibility = {}, registry = null, roleCapabilities = DEFAULT_ROLE_CAPABILITIES, options = {}) {
   return withCapScope(models, () => withRoleCatalog(options.roleCatalog, () => {
-    const team = buildAiTeamImpl(models, eligibility, registry, roleCapabilities, options);
-    if (options[COST_ONLY_EXPLANATION]) return team;
-    const reference = buildAiTeamImpl(models, eligibility, registry, roleCapabilities, { ...options, [COST_ONLY_EXPLANATION]: true });
-    return withStandardDiagnosis(withGenerationReasons(withStableSelectionReasons(team, reference, models)), team.standardDiagnosis, team.composition, team.generationExclusions, team.unseatedCauses);
+    const form = formOptions => {
+      const team = buildAiTeamImpl(models, eligibility, registry, roleCapabilities, formOptions);
+      if (formOptions[COST_ONLY_EXPLANATION]) return team;
+      const reference = buildAiTeamImpl(models, eligibility, registry, roleCapabilities, { ...formOptions, [COST_ONLY_EXPLANATION]: true });
+      return withStandardDiagnosis(withGenerationReasons(withStableSelectionReasons(team, reference, models)), team.standardDiagnosis, team.composition, team.generationExclusions, team.unseatedCauses);
+    };
+    return typeof options.candidateEligibility === "function" && !options[COST_ONLY_EXPLANATION] ? seatAmongEligible(form, options) : form(options);
   }));
+}
+
+/**
+ * Eligibility before seats. `options.candidateEligibility(role, model)` is a rank (0 best) of one candidate's evidence tier. The seat of a role is taken
+ * among the candidates of its best present rank, so a higher-ranked candidate whose evidence is worse never takes it while a better one exists; every
+ * constraint of the shared selector (model cap, reviewer independence, coverage, access gates) is still applied to that smaller set. The preference is
+ * soft: a role keeps it only when the whole team still seats every role the unrestricted team seats at the same independence level, otherwise that
+ * role is selected as before. Roles are tried in order, each on top of the roles already kept. With no mixed rank the result is the unrestricted team.
+ */
+function seatAmongEligible(form, options) {
+  const mixed = new Set();
+  const seats = team => new Map(team.filter(entry => entry.primary?.available === true).map(entry => [entry.role, entry.independence?.level ?? null]));
+  const keeps = (base, candidate) => { const held = seats(candidate); return [...seats(base)].every(([role, level]) => held.has(role) && held.get(role) === level); };
+  const restricted = form({ ...options, eligibilityRestrict: "all", eligibilityMixed: mixed });
+  if (!mixed.size) return restricted;
+  const base = form({ ...options, eligibilityRestrict: null });
+  if (keeps(base, restricted)) return restricted;
+  let chosen = base;
+  const kept = new Set();
+  for (const role of mixed) {
+    const attempt = form({ ...options, eligibilityRestrict: new Set([...kept, role]) });
+    if (keeps(base, attempt)) { kept.add(role); chosen = attempt; }
+  }
+  return chosen;
 }
 function buildAiTeamImpl(models, eligibility, registry, roleCapabilities, options) {
   const { ownedEvidenceStore = null, accountKey = "default", allowSyntheticOwnedEvidence = false, providerCapacity = null, projectDemand = null, roleTelemetry = null } = options;
@@ -3734,6 +3761,20 @@ function buildAiTeamImpl(models, eligibility, registry, roleCapabilities, option
     ranking.priceExcluded = ranking.ranked.filter(entry => !allowed(entry));
     ranking.ranked = ranking.ranked.filter(allowed);
     if (ranking.reviewerRanked) ranking.reviewerRanked = ranking.reviewerRanked.filter(allowed);
+  }
+
+  // Eligibility before seats: keep, per role, the candidates of the best evidence rank present (see seatAmongEligible).
+  if (typeof options.candidateEligibility === "function") {
+    for (const ranking of roleRankings.filter(row => !row.ownedPath)) {
+      const bestOf = list => Math.min(...list.map(entry => options.candidateEligibility(ranking.role, entry.model)));
+      const narrow = list => { const best = bestOf(list); return list.filter(entry => options.candidateEligibility(ranking.role, entry.model) === best); };
+      const broad = ranking.reviewerRanked ?? ranking.ranked;
+      if (!broad.length || narrow(broad).length === broad.length) continue;
+      options.eligibilityMixed?.add(ranking.role);
+      if (options.eligibilityRestrict !== "all" && !options.eligibilityRestrict?.has(ranking.role)) continue;
+      ranking.ranked = ranking.ranked.length ? narrow(ranking.ranked) : ranking.ranked;
+      if (ranking.reviewerRanked) ranking.reviewerRanked = narrow(ranking.reviewerRanked);
+    }
   }
 
   if (generationPolicy) generationPolicy.ownedPathRoles = new Set(roleRankings.filter(ranking => ranking.ownedPath).map(ranking => ranking.role));
@@ -4576,6 +4617,20 @@ function buildEfficientTeamImpl(models, eligibility, registry, options) {
     ranking.priceExcluded = ranking.ranked.filter(entry => !allowed(entry));
     ranking.ranked = ranking.ranked.filter(allowed);
     if (ranking.reviewerRanked) ranking.reviewerRanked = ranking.reviewerRanked.filter(allowed);
+  }
+
+  // Eligibility before seats: keep, per role, the candidates of the best evidence rank present (see seatAmongEligible).
+  if (typeof options.candidateEligibility === "function") {
+    for (const ranking of roleRankings.filter(row => !row.ownedPath)) {
+      const bestOf = list => Math.min(...list.map(entry => options.candidateEligibility(ranking.role, entry.model)));
+      const narrow = list => { const best = bestOf(list); return list.filter(entry => options.candidateEligibility(ranking.role, entry.model) === best); };
+      const broad = ranking.reviewerRanked ?? ranking.ranked;
+      if (!broad.length || narrow(broad).length === broad.length) continue;
+      options.eligibilityMixed?.add(ranking.role);
+      if (options.eligibilityRestrict !== "all" && !options.eligibilityRestrict?.has(ranking.role)) continue;
+      ranking.ranked = ranking.ranked.length ? narrow(ranking.ranked) : ranking.ranked;
+      if (ranking.reviewerRanked) ranking.reviewerRanked = narrow(ranking.reviewerRanked);
+    }
   }
 
   if (generationPolicy) generationPolicy.ownedPathRoles = new Set(roleRankings.filter(ranking => ranking.ownedPath).map(ranking => ranking.role));

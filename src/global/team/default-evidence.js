@@ -21,7 +21,8 @@
 // is the source's own independence flag, `vendorReported`/`provenance` mark vendor numbers, `metric` + `benchmarkVersion`
 // identify the benchmark. The registry keeps no accreditation field (addEvidence drops unknown keys), so own evidence read from
 // the registry is never accredited here; the classifier honours an `accreditation` object on a row when a caller supplies one.
-import { BENCHMARK_IDENTITIES, COMPOSITE_FALLBACKS, aliasAcceptsVersion } from '../intelligence/capability-scoring.js';
+import { BENCHMARK_IDENTITIES, COMPOSITE_FALLBACKS, aliasAcceptsVersion, computeCapabilityGapValue } from '../intelligence/capability-scoring.js';
+import { roleDemandFloor } from '../intelligence/role-demand.js';
 import { evidenceProvenance } from '../intelligence/benchmark-provenance.js';
 import { createCapabilityRegistry } from '../intelligence/model-capability-registry.js';
 import { ingestArtificialAnalysisEvidence, ingestOpenRouterBenchmarksEvidence } from '../intelligence/model-capability-registry-sources.js';
@@ -130,7 +131,8 @@ export function collectRoleEvidence(rows, capabilities) {
   }
   const coverage = new Map([...slots].filter(([capability, slot]) => required.includes(capability) && slotQualifies(slot)));
   const openRouterOnlyShort = required.filter((capability) => slots.has(capability) && !slotQualifies(slots.get(capability)));
-  return { coverage, sources: [...sources.values()], independentGroups, openRouterOnlyShort };
+  const countedRows = described.filter(entry => entry.counts && entry.relevant && covered(entry.capability)).map(entry => entry.row);
+  return { coverage, sources: [...sources.values()], independentGroups, openRouterOnlyShort, countedRows };
 }
 
 function capabilityConfidence(slot) {
@@ -184,7 +186,23 @@ export function classifyRoleEvidence({ capabilities, rows }) {
  */
 export function createEvidencePolicy({ registry }) {
   const rowsOf = (model) => registry?.getEvidence(`${model.adapterId}:${model.modelId}`) ?? [];
-  return ({ capabilities, adapterId, modelId }) => classifyRoleEvidence({ capabilities, rows: rowsOf({ adapterId, modelId }) });
+  return ({ role, capabilities, adapterId, modelId }) => {
+    const model = { adapterId, modelId };
+    const rows = rowsOf(model);
+    const verdict = classifyRoleEvidence({ capabilities, rows });
+    const required = capabilitySets(capabilities).required;
+    const countedRows = new Set(collectRoleEvidence(rows, capabilities).countedRows);
+    const filtered = { ...registry, getEvidence: (id, metric) => registry.getEvidence(id, metric).filter(row =>
+      countedRows.has(row)) };
+    const states = required.map(capability => {
+      const value = computeCapabilityGapValue(filtered, [model], capability).get(`${adapterId}::${modelId}`);
+      return [capability, value == null ? 'unknown' : value >= roleDemandFloor(role) ? 'favorable' : 'adverse'];
+    });
+    const result = Object.fromEntries(states.map(([capability, state]) => [capability, { ...verdict.capabilities[capability], state }]));
+    const values = states.map(([, state]) => state);
+    const conditional = verdict.tier !== 'recommended' && role !== 'Security Reviewer' && values.includes('favorable') && values.includes('unknown') && !values.includes('adverse');
+    return { ...verdict, capabilities: result, ...(conditional ? { tier: 'conditional' } : {}) };
+  };
 }
 
 /** One cache-only read of the OpenRouter benchmark snapshot: never a request, a lock or a write (readOpenRouterBenchmarks, cacheOnly). */

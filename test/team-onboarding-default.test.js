@@ -259,3 +259,11 @@ test('the CLI keeps no_team with its exact text in an empty scratch home (readab
   assert.equal(value.defaultTeam.ok, true);
   assert.equal(value.defaultTeam.recommendedSeats + value.defaultTeam.provisionalSeats, 0);
 });
+test('conditional seats count for default team availability and launchability', async t => {
+  const { home, cwd } = await world(t);
+  const { result } = await run(home, cwd, { preset: presetOf({ conditional: [seat('Builder', true)] }) });
+  assert.equal(result.state, 'default_team');
+  assert.equal(result.defaultTeam.conditionalSeats, 1);
+  assert.equal(result.defaultTeam.launchableSeats, 1);
+  assert.equal(result.defaultTeam.authorized, false);
+});

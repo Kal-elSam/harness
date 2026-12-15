@@ -13,7 +13,7 @@ import { ROLE_REGISTRY } from '../src/global/intelligence/role-registry.js';
 
 const NINE = ['Technical Lead', 'Explorer', 'Builder', 'Documenter', 'Quality Lead', 'Test Repro Runner', 'Reviewer', 'Security Reviewer', 'Deliverer'];
 const NOT_SEATS = ['Frontier Authority', 'Execution Coordinator', 'Delivery Coordinator'];
-const TIERS = new Set(['recommended', 'provisional', 'unavailable']);
+const TIERS = new Set(['recommended', 'conditional', 'provisional', 'unavailable']);
 
 // Two providers, three models each: enough capacity for nine roles under the two-roles-per-model cap, with clear evidence gaps.
 const WORLD = {
@@ -47,11 +47,11 @@ test('kairo team default --json returns exactly the nine roles, each seated or u
     }
   }
   // The physical tier of each seat is the section the existing evidence rules put it in: nothing is promoted by the nine-role view.
-  // L8: the seat tier itself is the qualification of its seated configuration, so it is recommended only when both levels qualify.
+  // S4: physical tier and configuration confidence are independent.
   for (const seat of out.seats) {
-    const listed = ['recommended', 'provisional', 'unavailable'].filter((section) => out[section].some((entry) => entry.role === seat.role));
+    const listed = ['recommended', 'conditional', 'provisional', 'unavailable'].filter((section) => out[section].some((entry) => entry.role === seat.role));
     assert.deepEqual(listed, [seat.available ? seat.physicalTier : 'unavailable'], `${seat.role} is in exactly its own section`);
-    if (seat.available) assert.equal(seat.tier, seat.physicalTier === 'recommended' && seat.configuration.tier === 'qualified' ? 'recommended' : 'provisional', seat.role);
+    if (seat.available) assert.equal(seat.tier, seat.physicalTier, seat.role);
   }
   assert.deepEqual(out.launchability.map((row) => row.role).sort(), [...NINE].sort());
 });

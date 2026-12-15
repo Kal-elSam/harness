@@ -201,11 +201,11 @@ const REGISTER_REASONS = new Set([LAUNCH_REASON.NOT_INSTALLED, LAUNCH_REASON.NO_
 const MODEL_REASONS = new Set([LAUNCH_REASON.UNPINNED, LAUNCH_REASON.MISMATCH]);
 
 /** How many seats are launchable, kept apart for recommended and provisional seats, and which are not and why. Advice is text only: nothing here runs. */
-function summarizeLaunch(recommended, provisional) {
-  const seats = [...recommended, ...provisional];
+function summarizeLaunch(recommended, conditional, provisional) {
+  const seats = [...recommended, ...conditional, ...provisional];
   const count = (list) => ({ seats: list.length, launchable: list.filter((seat) => seat.launch.launchable).length });
   const notLaunchable = seats.filter((seat) => !seat.launch.launchable).map((seat) => ({
-    role: seat.role, provider: seat.provider, modelId: seat.modelId, tier: recommended.includes(seat) ? 'recommended' : 'provisional',
+    role: seat.role, provider: seat.provider, modelId: seat.modelId, tier: recommended.includes(seat) ? 'recommended' : conditional.includes(seat) ? 'conditional' : 'provisional',
     reasonCode: seat.launch.reasonCode, reason: seat.launch.reason }));
   const advice = [];
   if (notLaunchable.some((entry) => REGISTER_REASONS.has(entry.reasonCode))) {
@@ -214,7 +214,7 @@ function summarizeLaunch(recommended, provisional) {
   if (notLaunchable.some((entry) => MODEL_REASONS.has(entry.reasonCode))) {
     advice.push('An installed agent that pins another model, or none, is reported and never repaired: this command changes neither the seat model nor any agent file.');
   }
-  return { seats: seats.length, launchable: seats.filter((seat) => seat.launch.launchable).length, recommended: count(recommended), provisional: count(provisional), notLaunchable, advice };
+  return { seats: seats.length, launchable: seats.filter((seat) => seat.launch.launchable).length, recommended: count(recommended), conditional: count(conditional), provisional: count(provisional), notLaunchable, advice };
 }
 
 /**
@@ -222,13 +222,13 @@ function summarizeLaunch(recommended, provisional) {
  * provisional, never promoted here), or `available: false` with the unavailable reason. Each row names the native agent of its seated
  * provider, or `no_native_agent` (`no_seat` when the role has no seat), and the static coverage of both providers (nativeAgentCoverage).
  */
-function officialSeats(roles, recommended, provisional, unavailable, { candidates = [], roleView = () => ({}), configurationOf = () => null, alternativesOf = () => ({ alternatives: [], blockedSubstitutions: [] }),
+function officialSeats(roles, recommended, conditional, provisional, unavailable, { candidates = [], roleView = () => ({}), configurationOf = () => null, alternativesOf = () => ({ alternatives: [], blockedSubstitutions: [] }),
   provenanceOf = () => [] } = {}) {
   const coverage = new Map(nativeAgentCoverage({ roles }).map((row) => [row.role, row.providers]));
   return roles.map((role) => {
     const providers = coverage.get(role);
     const view = roleView(role);
-    const held = recommended.find((seat) => seat.role === role) ?? provisional.find((seat) => seat.role === role) ?? null;
+    const held = recommended.find((seat) => seat.role === role) ?? conditional.find((seat) => seat.role === role) ?? provisional.find((seat) => seat.role === role) ?? null;
     if (!held) {
       const gap = unavailable.find((row) => row.role === role);
       return { role, available: false, tier: 'unavailable', provider: null, modelId: null, reasonCode: gap?.reason ?? 'no_candidate',
@@ -242,15 +242,12 @@ function officialSeats(roles, recommended, provisional, unavailable, { candidate
     // L8, two levels. Physical: the shared selector's orientative ranking of the physical model with every attached signal (its tier is the
     // section the existing evidence rules put the seat in). Configuration: the seated adapter::model::effort, with the effort the route would
     // use; the seat qualifies only on that configuration's own evidence, never on a signal measured at another effort.
-    const physicalTier = recommended.includes(held) ? 'recommended' : 'provisional';
+    const physicalTier = recommended.includes(held) ? 'recommended' : conditional.includes(held) ? 'conditional' : 'provisional';
     const configuration = configurationOf(role, held.provider, held.modelId)
       ?? { configurationKey: configurationKey({ adapterId: held.provider, modelId: held.modelId }), effort: null, effortSource: null, effortReason: null, evidence: null, tier: 'provisional' };
-    const tier = physicalTier === 'recommended' && configuration.tier === 'qualified' ? 'recommended' : 'provisional';
-    const provisionalReason = tier === 'recommended' ? null : physicalTier === 'provisional'
-      ? { level: 'physical', code: held.withheldCode ?? held.source ?? 'provisional', reason: held.reason ?? null }
-      : { level: 'configuration', code: 'configuration_evidence_insufficient',
-        reason: `the physical model ranks for ${role}, but configuration ${configuration.configurationKey} has no qualifying evidence of its own for `
-          + `${configuration.evidence?.missingCapabilities?.join(', ') || 'the required capabilities'}; signals measured at another effort, or with the effort unspecified, are never transferred` };
+    const tier = physicalTier;
+    const provisionalReason = tier === 'provisional'
+      ? { level: 'physical', code: held.withheldCode ?? held.source ?? 'provisional', reason: held.reason ?? null } : null;
     // T12: alternatives compatible with the whole composition, each with its own two levels; rejected substitutions with their cause.
     const { alternatives, blockedSubstitutions } = alternativesOf(role, held);
     return { role, available: true, tier, physicalTier, provider: held.provider, modelId: held.modelId, rankPosition: held.rankPosition ?? null,
@@ -258,7 +255,7 @@ function officialSeats(roles, recommended, provisional, unavailable, { candidate
       physicalRanking: { tier: physicalTier, basis: 'shared selector ranking of the physical model with every attached signal (orientative)', evidenceTier: held.evidence?.tier ?? null,
         confidence: held.confidence ?? held.evidence?.confidence ?? null },
       // Slice 11: the configurations whose signals the physical ranking used stay listed; the seat's own configuration is `configuration`.
-      physicalKey: `${held.provider}::${held.modelId}`, configurationKey: configuration.configurationKey, configuration, provisionalReason, measuredConfigurations: measured,
+      physicalKey: `${held.provider}::${held.modelId}`, configurationKey: configuration.configurationKey, configuration, configurationConfidence: configuration.tier, provisionalReason, measuredConfigurations: measured,
       dimensions: candidate?.dimensions ?? null, labels: candidate?.labels ?? [], ...view,
       contextMinimum: view.contextMinimum ? { ...view.contextMinimum, gate: contextWindowGate({ minimum: view.contextMinimum.minimum, contextWindow: candidate?.contextWindow?.value ?? null }) } : null,
       evidence: held.evidence ?? null, provenance: provenanceOf(role, held.provider, held.modelId, view.roleEvidence?.required ?? []),
@@ -681,21 +678,19 @@ function seatAlternatives({ role, held, evidencePolicy, capabilities, configurat
     const model = models.find((entry) => entry.adapterId === row.adapterId && entry.modelId === row.modelId);
     if (model?.evidenceStatus === 'unscored') return { tier: 'provisional', code: 'capability_unscored' };
     const verdict = evidencePolicy({ role, capabilities, adapterId: row.adapterId, modelId: row.modelId });
-    return verdict.tier === 'recommended' ? { tier: 'recommended', code: null, evidence: verdict } : { tier: 'provisional', code: INSUFFICIENT_EVIDENCE, evidence: verdict };
+    return ['recommended', 'conditional'].includes(verdict.tier) ? { tier: verdict.tier, code: null, evidence: verdict } : { tier: 'provisional', code: INSUFFICIENT_EVIDENCE, evidence: verdict };
   };
   const alternatives = substitutions.admitted.map((row) => {
     const physical = physicalLevel(row);
     const configuration = configurationOf(role, row.adapterId, row.modelId);
-    const tier = physical.tier === 'recommended' && configuration.tier === 'qualified' ? 'recommended' : 'provisional';
-    const provisionalReason = tier === 'recommended' ? null : physical.tier === 'provisional'
-      ? { level: 'physical', code: physical.code, reason: PROVISIONAL_REASON[physical.code] ?? physical.code }
-      : { level: 'configuration', code: 'configuration_evidence_insufficient',
-        reason: `configuration ${configuration.configurationKey} has no qualifying evidence of its own for ${configuration.evidence?.missingCapabilities?.join(', ') || 'the required capabilities'}` };
+    const tier = physical.tier;
+    const provisionalReason = tier === 'provisional'
+      ? { level: 'physical', code: physical.code, reason: PROVISIONAL_REASON[physical.code] ?? physical.code } : null;
     const source = row.standard ? `position ${row.rank} of the standard team list for ${role}` : `rank ${row.rank} in the shared selector ranking of ${role}`;
     return { provider: row.adapterId, modelId: row.modelId, physicalKey: `${row.adapterId}::${row.modelId}`, rankPosition: row.rank, ranking: substitutions.ranking,
-      physicalTier: physical.tier, configurationKey: configuration.configurationKey, configuration, tier, provisionalReason,
+      physicalTier: physical.tier, configurationKey: configuration.configurationKey, configuration, configurationConfidence: configuration.tier, tier, provisionalReason,
       reason: `${source}; substituting it for ${held.provider}/${held.modelId} keeps the whole composition valid (at most 2 roles per physical model, `
-        + `Builder provider unity, reviewer independence; floor, evidence, class and quota gates passed); ${tier === 'recommended' ? 'qualifies at both levels' : `provisional at the ${provisionalReason.level} level`}`,
+        + `Builder provider unity, reviewer independence; floor, evidence, class and quota gates passed); ${tier === 'provisional' ? `provisional at the ${provisionalReason.level} level` : `${tier} physical evidence; configuration ${configuration.tier}`}`,
       ...(row.softProviderTarget ? { softProviderTarget: row.softProviderTarget } : {}), evidence: physical.evidence ?? null, routable: false, authorized: false };
   });
   const blockedSubstitutions = substitutions.blocked.map((row) => ({ provider: row.adapterId, modelId: row.modelId, physicalKey: `${row.adapterId}::${row.modelId}`,
@@ -833,14 +828,16 @@ export function composeDefaultPreset({ preflight, aaModels = [], capability = nu
     return { role: seat.role, provider: seat.provider, modelId: seat.modelId, displayName: displayName(seat.provider, seat.modelId), source: 'evidence', routable, reason: seat.reason ?? null,
       confidence: seat.evidence?.confidence ?? null, evidence: seat.evidence ?? null, rankPosition: seat.rankPosition ?? null };
   });
+  const conditional = recommended.filter(seat => seat.evidence?.tier === 'conditional');
+  for (const seat of conditional) recommended.splice(recommended.indexOf(seat), 1);
   const provisional = built.withheld.map((held) => ({
     role: held.role, provider: held.provider, modelId: held.modelId, displayName: displayName(held.provider, held.modelId),
     source: PROVISIONAL_SOURCE[held.reason] ?? 'unmeasured_capability', reason: PROVISIONAL_REASON[held.reason] ?? held.reason, withheldCode: held.reason,
     ...(held.standard ? { standardListVersion: held.standard.version } : {}), ...(held.evidence ? { evidence: held.evidence } : {}), routable: false, rankPosition: held.rankPosition ?? null }));
   // Launch path per seat, recommended and provisional alike. It never promotes a seat and never authorizes one: operational authorization is a separate step.
   const launchOf = (seat) => resolveSeatLaunch({ seat, strictAgent: roleAgentName(seat.role), installedAgents, userAgents, roleCatalog });
-  for (const seat of [...recommended, ...provisional]) Object.assign(seat, { launch: launchOf(seat), authorized: false });
-  const seated = new Set([...recommended, ...provisional].map((seat) => seat.role));
+  for (const seat of [...recommended, ...conditional, ...provisional]) Object.assign(seat, { launch: launchOf(seat), authorized: false });
+  const seated = new Set([...recommended, ...conditional, ...provisional].map((seat) => seat.role));
   const generationCauses = (role) => built.excluded.filter((entry) => entry.gate === GENERATION_GATE && entry.roles.includes(role))
     .map((entry) => ({ code: entry.reason, provider: entry.provider, modelId: entry.modelId }));
   // Unit A (S15): the shared selector's own cause for each unseated role, from the same inputs as the bootstrap's call (one more run of the
@@ -865,12 +862,12 @@ export function composeDefaultPreset({ preflight, aaModels = [], capability = nu
   // The launch state of each role comes from the responsibility registry (L2 U3): `state` is launchable, registered, unregistered or not-a-responsibility.
   const knownAgents = new Set([...userAgents, ...installedAgents.keys()]);
   const launchability = built.roles.map((role) => {
-    const seat = [...recommended, ...provisional].find((entry) => entry.role === role);
+    const seat = [...recommended, ...conditional, ...provisional].find((entry) => entry.role === role);
     const { state, agent, launchable, launchAgent, transport, reason } = responsibilityLaunchState({ role, catalog: roleCatalog, known: knownAgents, provider: seat?.provider });
     const launch = seat ? seat.launch : { agent, source: null, launchable: false, modelPinned: false, pinnedModel: null, reasonCode: LAUNCH_REASON.NO_SEAT, reason: `${LAUNCH_REASON.NO_SEAT}: the role has no eligible candidate` };
     return { role, agent, launchable, launchAgent, ...(transport ? { transport } : {}), state, reason, launch };
   });
-  const launchSummary = summarizeLaunch(recommended, provisional);
+  const launchSummary = summarizeLaunch(recommended, conditional, provisional);
   const arena = associateLmarenaRows(lmarenaRows ?? [], catalogs).matched;
   // C7: one dating rule for every source (the same snapshots the registry ingested; undefined means the shipped defaults there too).
   const dating = sourceDating({ capability, openRouter, lmarenaFetchedAt, ...(officialSnapshots ? { officialSnapshots } : {}), ...(independentSnapshots ? { independentSnapshots } : {}) });
@@ -899,7 +896,7 @@ export function composeDefaultPreset({ preflight, aaModels = [], capability = nu
   // source naming the configurations it measured; the seat's own configuration evidence stays in `configuration`).
   const provenanceOf = (role, provider, modelId, required) => sourceProvenance({ adapterId: provider, modelId, rows: registry.getEvidence(`${provider}:${modelId}`) ?? [],
     lmarena: arena.filter((entry) => entry.adapterId === provider && entry.modelId === modelId), dating, required });
-  const seats = officialSeats(built.roles, recommended, provisional, unavailable, { candidates, roleView, configurationOf, alternativesOf, provenanceOf });
+  const seats = officialSeats(built.roles, recommended, conditional, provisional, unavailable, { candidates, roleView, configurationOf, alternativesOf, provenanceOf });
   // The independence of every seated review seat against the seated Builders, labelled honestly (`alternative` is never provider-level independence).
   const physicalKeyOf = physicalIdentityKeyOf(args.models);
   withRoleCatalog(roleCatalog, () => {
@@ -926,7 +923,7 @@ export function composeDefaultPreset({ preflight, aaModels = [], capability = nu
     // reported not provided, never imputed) and LMArena's own signal, shown with no numeric weight (D2).
     cwd, capabilityEvidence: { ...(capability ?? {}), ...evidenceSummary, artificialAnalysis: (({ coverage, notProvided, attribution }) => ({ attribution, coverage, notProvided }))(artificialAnalysisProvenance(aaModels)),
       lmarena: { weight: null, matchedRows: arena.length }, aliasEquivalence: aliasEquivalence ?? null },
-    seats, reviewIndependence, suggestedMasterOrchestrator, candidates, recommended, provisional, unavailable, excluded: built.excluded, access, quota, launchability, launchSummary,
+    seats, reviewIndependence, suggestedMasterOrchestrator, candidates, recommended, conditional, provisional, unavailable, excluded: built.excluded, access, quota, launchability, launchSummary,
     authorization: { granted: false, source: 'none', governedLaunchPermitted: false, reason: AUTHORIZATION_REASON },
     errors: preflight.errors
   };
@@ -1082,7 +1079,7 @@ export function formatDefaultPreset(result) {
   ];
   if (Array.isArray(result.seats)) {
     lines.push(`seats (the ${result.seats.length} official roles; a responsibility catalog, not agents that run at once): `
-      + `${result.seats.filter((seat) => seat.tier === 'recommended').length} recommended, ${result.seats.filter((seat) => seat.tier === 'provisional').length} provisional, `
+      + `${result.seats.filter((seat) => seat.tier === 'recommended').length} recommended, ${result.seats.filter((seat) => seat.tier === 'conditional').length} conditional, ${result.seats.filter((seat) => seat.tier === 'provisional').length} provisional, `
       + `${result.seats.filter((seat) => !seat.available).length} unavailable`);
     for (const seat of result.seats) {
       const native = seat.nativeAgent?.agent ? `native agent ${seat.nativeAgent.agent}` : seat.nativeAgent?.reasonCode ?? 'no_native_agent';
@@ -1093,7 +1090,7 @@ export function formatDefaultPreset(result) {
         const configuration = seat.configuration ?? {};
         const effortText = configuration.effort ? `effort ${configuration.effort}, ${configuration.effortSource === 'model' ? 'model list' : 'provider fallback list'}` : 'effort unspecified';
         const missing = configuration.evidence?.missingCapabilities ?? [];
-        lines.push(`    physical ranking ${seat.physicalTier}; configuration ${seat.configurationKey} (${effortText}): evidence ${configuration.evidence?.status ?? 'unknown'}`
+        lines.push(`    physical ranking ${seat.physicalTier}; configuration ${seat.configurationKey} (${effortText}): confidence ${seat.configurationConfidence}; evidence ${configuration.evidence?.status ?? 'unknown'}`
           + `${missing.length ? ` (missing ${missing.join(', ')})` : ''}${seat.provisionalReason ? `; provisional: ${seat.provisionalReason.code} (${seat.provisionalReason.level} level)` : ''}`);
         lines.push(`    signals ranked from ${seat.measuredConfigurations?.join(', ') || 'none'}; eligible ${seat.dimensions?.eligible?.status ?? 'unknown'}${labels.length ? `; ${labels.join('; ')}` : ''}`);
         if (Array.isArray(seat.alternatives)) {
@@ -1138,7 +1135,7 @@ export function formatDefaultPreset(result) {
   }
   const summary = result.launchSummary;
   if (summary) {
-    lines.push('', `Launchable seats: ${summary.launchable} of ${summary.seats} (recommended ${summary.recommended.launchable}/${summary.recommended.seats}, provisional ${summary.provisional.launchable}/${summary.provisional.seats}); launchability never changes a tier and grants no authorization.`);
+    lines.push('', `Launchable seats: ${summary.launchable} of ${summary.seats} (recommended ${summary.recommended.launchable}/${summary.recommended.seats}, conditional ${summary.conditional.launchable}/${summary.conditional.seats}, provisional ${summary.provisional.launchable}/${summary.provisional.seats}); launchability never changes a tier and grants no authorization.`);
     for (const entry of summary.notLaunchable) lines.push(`  not launchable: ${entry.role} (${entry.tier}) ${entry.provider}/${entry.modelId}: ${entry.reason}`);
     for (const advice of summary.advice) lines.push(`  ${advice}`);
   }

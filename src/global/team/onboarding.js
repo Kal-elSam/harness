@@ -78,9 +78,12 @@ async function summarizeDefaultTeam(options, deps, git) {
     if (!seats) return { ok: false, error: 'the default team read returned no seat lists' };
     if (preset.authorization?.granted !== false) return { ok: false, error: 'the default team read did not report authorization as not granted' };
     const [recommended, provisional] = seats;
+    if (preset.conditional != null && !Array.isArray(preset.conditional)) return { ok: false, error: 'the default team read returned an invalid conditional seat list' };
+    const conditional = preset.conditional ?? [];
     return { ok: true, recommendedSeats: recommended.length, provisionalSeats: provisional.length,
-      launchableSeats: [...recommended, ...provisional].filter((seat) => seat?.launch?.launchable === true).length,
-      provisionalOnly: recommended.length === 0 && provisional.length > 0, authorized: false, git };
+      ...(conditional.length ? { conditionalSeats: conditional.length } : {}),
+      launchableSeats: [...recommended, ...conditional, ...provisional].filter((seat) => seat?.launch?.launchable === true).length,
+      provisionalOnly: recommended.length === 0 && conditional.length === 0 && provisional.length > 0, authorized: false, git };
   } catch (error) { return { ok: false, error: failureText(error) }; }
 }
 
@@ -97,7 +100,7 @@ export async function runTeamOnboardingCli(options, deps = {}) {
   // A real strategy status always wins. Only without one is the official default team looked up, once; it is never stored or approved.
   const defaultTeam = ['not_git', 'no_team'].includes(baseState) ? await summarizeDefaultTeam(options, deps, Boolean(cwd)) : null;
   // Only a team with at least one recommended or provisional seat is presented as available; a readable preset with no seat keeps the original state.
-  const state = defaultTeam?.ok && defaultTeam.recommendedSeats + defaultTeam.provisionalSeats >= 1 ? 'default_team' : baseState;
+  const state = defaultTeam?.ok && defaultTeam.recommendedSeats + (defaultTeam.conditionalSeats ?? 0) + defaultTeam.provisionalSeats >= 1 ? 'default_team' : baseState;
   // The key of the text shown: the two default team variants are distinct states in the record.
   const askKey = state === 'default_team' ? (cwd ? 'default_team' : 'default_team_no_git') : state;
   let ask = asks[askKey] ?? null;

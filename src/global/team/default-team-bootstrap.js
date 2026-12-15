@@ -127,6 +127,8 @@ export function structuralWithheldReason(entry) {
     : entry?.decisionEvidence?.decisionType === "fallback" ? "below_role_floor" : null;
 }
 
+const EVIDENCE_RANK = Object.freeze({ recommended: 0, conditional: 1 });
+
 /**
  * Seats the minimal roles with the shared selector (same ranking, aptitude floor and hard two-roles-per-model cap as any team).
  * `routable(model)` is the router's own access predicate (automatic, eligible provider, verified entitlement). It answers `true`, or the
@@ -168,6 +170,8 @@ export function buildDefaultTeamBootstrap({ models = [], eligibility = {}, regis
         ...(Array.isArray(generationInventory) ? { generationInventory } : {}), ...(alternatives === true ? { alternatives: true } : {}),
         // D2 (2026-12-07): the default preset reuses the selector's existing demand, Outcome Learning (role telemetry) and owned
         // aptitude inputs; each is forwarded only when given, so every other caller forms the same team as before.
+        // M1b S3: the evidence verdict orders the candidates before the seats are assigned (recommended, then conditional, then the rest).
+        ...(evidencePolicy ? { candidateEligibility: (role, model) => EVIDENCE_RANK[evidencePolicy({ role, capabilities: capabilities[role], adapterId: model.adapterId, modelId: model.modelId, candidates })?.tier] ?? 2 } : {}),
         ...(projectDemand ? { projectDemand } : {}), ...(roleTelemetry ? { roleTelemetry } : {}), ...(ownedEvidenceStore ? { ownedEvidenceStore } : {}) })
       : [];
     // Slice 10: a superseded candidate the selector excluded stays visible next to the billing and access exclusions, gate `generation` failed.
@@ -183,8 +187,12 @@ export function buildDefaultTeamBootstrap({ models = [], eligibility = {}, regis
       role: entry.role, capabilities: capabilities[entry.role], adapterId: entry.primary.adapterId, modelId: entry.primary.modelId, candidates })]) : []);
     // A seat the selector could only fill without demonstrated aptitude is withheld, decided by structured state only (never by reason text):
     // a standard-list marker, an unscored capability, or a `fallback` decision (the selector's own record of a missed role floor).
-    const withheldReason = entry => structuralWithheldReason(entry)
-      ?? (verdicts.get(entry.role) && verdicts.get(entry.role).tier !== "recommended" ? "insufficient_evidence" : null);
+    const withheldReason = entry => {
+      const structural = structuralWithheldReason(entry);
+      const tier = verdicts.get(entry.role)?.tier;
+      if (structural && !(structural === "below_role_floor" && tier === "conditional")) return structural;
+      return tier && !["recommended", "conditional"].includes(tier) ? "insufficient_evidence" : null;
+    };
     // T12 carry-over: the selector's per-role rank position and substitution check ride on the seat only when asked for.
     const ranking = entry => alternatives === true && entry.substitutions ? { rankPosition: entry.substitutions.seatRank, substitutions: entry.substitutions } : {};
     const withheld = seated.filter(entry => withheldReason(entry))

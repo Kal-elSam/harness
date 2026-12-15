@@ -223,7 +223,7 @@ test('C4: team default --json returns exactly the nine roles, each seated or una
     const out = w.run(['team', 'default', '--json']).json;
     assert.deepEqual(out.seats.map((seat) => seat.role).sort(), [...OFFICIAL_ROLES].sort());
     for (const seat of out.seats) {
-      if (seat.available) assert.ok(seat.modelId && seat.configurationKey && ['recommended', 'provisional'].includes(seat.tier), JSON.stringify(seat));
+      if (seat.available) assert.ok(seat.modelId && seat.configurationKey && ['recommended', 'conditional', 'provisional'].includes(seat.tier), JSON.stringify(seat));
       else assert.ok(seat.reasonCode || seat.reason, `${seat.role}: unavailable with a reason`);
       // A seated role names its native agent or no_native_agent; an unavailable role has no seat to launch and says so (no_seat).
       const allowed = seat.available ? ['no_native_agent'] : ['no_native_agent', 'no_seat'];
