@@ -73,20 +73,20 @@ test('E1: a model-less governed role launch whose parent row is not yet written 
   const w = worldFor(t);
   const seen = [];
   const verdict = await check(w, { transcriptPath: transcriptWithoutParent(w), readRoute: async (input, deps) => { seen.push(input); return routed('claude', 'claude-sonnet-5-5')(input, deps); } });
-  assert.deepEqual(verdict, { allowed: true });
+  assert.deepEqual(verdict, { allowed: true, seatBilled: { provider: 'claude', model: 'claude-sonnet-5-5' } });
   assert.equal(seen.length, 1, 'one route read');
   assert.equal(seen[0].agent, 'kairo-explorer');
 });
 
 test('E1: a model-less governed role launch on a Codex seat is admitted: no Claude parent model runs it', async t => {
   const w = worldFor(t);
-  assert.deepEqual(await check(w, { transcriptPath: transcriptWithoutParent(w), readRoute: routed('codex', 'gpt-6.1-terra') }), { allowed: true });
+  assert.deepEqual(await check(w, { transcriptPath: transcriptWithoutParent(w), readRoute: routed('codex', 'gpt-6.1-terra') }), { allowed: true, seatBilled: { provider: 'codex', model: 'gpt-6.1-terra' } });
 });
 
 for (const [name, spec] of [['no parent flags at all', { parent: false }], ['a transcript that does not exist', { transcriptPath: '/nonexistent/x.jsonl' }]]) {
   test(`E1: the seat decides whatever the parent failure is (${name})`, async t => {
     const w = worldFor(t);
-    assert.deepEqual(await check(w, { readRoute: routed('claude', 'claude-sonnet-5-5'), ...spec }), { allowed: true });
+    assert.deepEqual(await check(w, { readRoute: routed('claude', 'claude-sonnet-5-5'), ...spec }), { allowed: true, seatBilled: { provider: 'claude', model: 'claude-sonnet-5-5' } });
   });
 }
 
@@ -247,7 +247,7 @@ test('E1 end to end: kairo-explorer with no model and no parent row is admitted 
   const verdict = await runTeamCheckAgentCli({ agent: 'kairo-explorer', cwd: w.root, json: true, sessionId: SESSION, transcriptPath: transcript, toolUseId: TOOL_USE },
     { log: line => output.push(line), userHome: w.home, homeDir: w.home, env: { HOME: w.home, HARNESS_HOME: w.home, PATH: process.env.PATH ?? '' }, managedSettingsPath: null,
       resolveRoot: async () => w.root, routeDeps: { officialTeamState: officialState, env: { HOME: w.home } } });
-  assert.deepEqual(verdict, { allowed: true }, JSON.stringify(verdict));
+  assert.deepEqual(verdict, { allowed: true, seatBilled: { provider: 'codex', model: 'gpt-6.1-terra' } }, JSON.stringify(verdict));
 });
 
 test('E1: an unlinked official-team answer decides through its approved seat; an unapproved team or an unavailable seat decides nothing', async t => {
@@ -255,7 +255,7 @@ test('E1: an unlinked official-team answer decides through its approved seat; an
     officialTeam: { approval: { state: approval }, seat: { role: 'Explorer', available, provider: 'codex', modelId: 'gpt-6.1-terra' } } });
   const w = worldFor(t);
   const transcriptPath = transcriptWithoutParent(w);
-  assert.deepEqual(await check(w, { transcriptPath, readRoute: blocked('valid') }), { allowed: true });
+  assert.deepEqual(await check(w, { transcriptPath, readRoute: blocked('valid') }), { allowed: true, seatBilled: { provider: 'codex', model: 'gpt-6.1-terra' } });
   for (const readRoute of [blocked('stale'), blocked('valid', false)]) {
     const verdict = await check(w, { transcriptPath, readRoute });
     assert.equal(verdict.billing?.reason, 'parent_message_absent');
@@ -271,8 +271,8 @@ test('E1 --task-id: the linked task id reaches the route read; no task id reache
   const output = [];
   const run = taskId => runTeamCheckAgentCli({ agent: 'kairo-explorer', cwd: w.project, json: true, sessionId: SESSION, transcriptPath, toolUseId: TOOL_USE, ...(taskId ? { taskId } : {}) },
     { log: line => output.push(line), userHome: w.home, env: w.env, managedSettingsPath: null, resolveRoot: async () => w.project, readTeamRoute: readRoute });
-  assert.deepEqual(await run('task-1'), { allowed: true });
-  assert.deepEqual(await run(undefined), { allowed: true });
+  assert.deepEqual(await run('task-1'), { allowed: true, seatBilled: { provider: 'claude', model: 'claude-sonnet-5-5' } });
+  assert.deepEqual(await run(undefined), { allowed: true, seatBilled: { provider: 'claude', model: 'claude-sonnet-5-5' } });
   assert.equal(seen[0].taskId, 'task-1');
   assert.equal('taskId' in seen[1], false);
 });
@@ -291,7 +291,7 @@ test('E1 --task-id end to end: a linked official-team launch is billed on the re
   const verdict = await runTeamCheckAgentCli({ agent: 'kairo-explorer', cwd: w.root, json: true, sessionId: SESSION, transcriptPath: transcript, toolUseId: TOOL_USE, taskId: 'task-1' },
     { log: line => output.push(line), userHome: w.home, homeDir: w.home, env: { HOME: w.home, HARNESS_HOME: w.home, PATH: process.env.PATH ?? '' }, managedSettingsPath: null,
       resolveRoot: async () => w.root, readTeamRoute: spy, routeDeps: { officialTeamState: officialState, env: { HOME: w.home } } });
-  assert.deepEqual(verdict, { allowed: true }, JSON.stringify(verdict));
+  assert.deepEqual(verdict, { allowed: true, seatBilled: { provider: 'codex', model: 'gpt-6.1-terra' } }, JSON.stringify(verdict));
   assert.equal(linked, 'ROUTED', 'the linked task makes the official route ROUTED');
 });
 

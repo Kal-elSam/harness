@@ -645,7 +645,7 @@ type Unavailable = { cause: 'timeout' | 'missing' | 'incompatible' | 'nonzero' |
  * The launch's execution id lets the core answer `authorityRequired` (Stage 02 Unit 6): the project's launch authority is active and this
  * native launch carries a grant, taken at the launch boundary (kairo team grant-agent) and settled when it stops (kairo team settle-agent).
  */
-async function agentLaunchVerdict($: EngineInterface, agent: string | undefined, cwd: string | undefined, model: string | undefined, parent: ParentCall = {}, executionId?: string, taskId?: string): Promise<{ denial?: string, billing?: string, diagnostic?: Record<string, unknown>, unavailable?: Unavailable, authorityRequired?: boolean }> {
+async function agentLaunchVerdict($: EngineInterface, agent: string | undefined, cwd: string | undefined, model: string | undefined, parent: ParentCall = {}, executionId?: string, taskId?: string): Promise<{ denial?: string, billing?: string, diagnostic?: Record<string, unknown>, unavailable?: Unavailable, authorityRequired?: boolean, seatBilled?: { provider: string, model: string } }> {
   const parentArgs = parent.sessionId && parent.transcriptPath && parent.toolUseId
     ? ['--session-id', parent.sessionId, '--transcript-path', parent.transcriptPath, '--tool-use-id', parent.toolUseId] : []
   let ran: { exitCode?: number | null, stdout: string, stderr?: string, timedOut?: boolean }
@@ -674,7 +674,8 @@ async function agentLaunchVerdict($: EngineInterface, agent: string | undefined,
   const diagnostic = billing && found && typeof found === 'object' && !Array.isArray(found)
     ? Object.fromEntries(PARENT_DIAGNOSTIC_KEYS.filter(key => key in found).map(key => [key, found[key]])) : undefined
   const authorityRequired = verdict.allowed === true && verdict.authority?.state === 'required' && typeof executionId === 'string' && verdict.authority.executionId === executionId
-  return { denial: verdict.allowed === false && typeof verdict.reason === 'string' && verdict.reason ? verdict.reason : undefined, billing, ...(diagnostic && Object.keys(diagnostic).length ? { diagnostic } : {}), ...(authorityRequired ? { authorityRequired } : {}) }
+  return { denial: verdict.allowed === false && typeof verdict.reason === 'string' && verdict.reason ? verdict.reason : undefined, billing, ...(diagnostic && Object.keys(diagnostic).length ? { diagnostic } : {}), ...(authorityRequired ? { authorityRequired } : {}),
+    ...(verdict.allowed === true && typeof verdict.seatBilled?.provider === 'string' && verdict.seatBilled.provider && typeof verdict.seatBilled?.model === 'string' && verdict.seatBilled.model ? { seatBilled: { provider: verdict.seatBilled.provider, model: verdict.seatBilled.model } } : {}) }
 }
 
 /** The deny text of an availability block: its cause and the fix, worded apart from a billing block ("Kairo billing denied ..."). */
@@ -2001,6 +2002,18 @@ export const register: Register = (on, options = {}) => {
             routingDecision: { kind: 'denied', code: handoverMissing ? 'handover_unavailable' : 'HANDOVER_UNVERIFIED', reason: text }, effectiveLaunch: { evidence: 'unknown' }, quotaSnapshot: pacing }))
           return text
         }
+      }
+    }
+    // M2 S4 (B1): the core admitted this model-less launch on the seat's model, not on the parent's. The launch about to be dispatched must be exactly that provider and model; a directive or
+    // route read that differs, or no route at all (the launch would run unchanged on an unknown parent model), is denied here and nothing is dispatched.
+    if (verdict.seatBilled) {
+      const billed = verdict.seatBilled
+      const same = route !== undefined && route.provider === billed.provider && typeof route.targetModel === 'string' && route.targetModel.toLowerCase() === billed.model.toLowerCase()
+      if (!same) {
+        const text = `Kairo denied this launch (SEAT_BILLING_MISMATCH): billing approved ${billed.provider}/${billed.model} for ${e.subagent_type ?? 'this agent'}, but the launch would run ${route ? `${route.provider}/${route.targetModel}` : 'unchanged on the inherited model'}. Nothing was launched and no model was substituted.`
+        trace(() => ({ source: 'hook', role: route?.role ?? rawRoute?.role, agent: e.subagent_type, taskId, admissionContract: 1, selectedProvider: route?.provider, selectedModel: route?.targetModel,
+          routingDecision: { kind: 'denied', code: 'SEAT_BILLING_MISMATCH', reason: text }, effectiveLaunch: { evidence: 'unknown' }, quotaSnapshot: pacing }))
+        return { deny: text }
       }
     }
     { const refused = await enforceLaunch(route, input); if (refused !== undefined) return { deny: refused } }

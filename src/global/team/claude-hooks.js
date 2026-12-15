@@ -189,7 +189,8 @@ const flag = value => (typeof value === 'string' && value.trim() ? value.trim() 
  * M2 S4 (E1): the billing of a model-less launch of a governed role whose parent model cannot be identified, judged on the model the SEAT decides. The role's own route names provider
  * and model (the hook then launches that model, or the bridge of another provider, so the parent conversation model never runs the subagent). A Claude seat is billed on its
  * route model exactly like an explicit model; a seat on another provider runs no Claude model. Returns undefined when no usable route decides the launch (no route, a read
- * that fails or is slow, a route without a model): billing then keeps its deny, so an unknown model never runs; null when billing admits the seat; else the billing refusal of its model.
+ * that fails or is slow, a route without a model): billing then keeps its deny, so an unknown model never runs. Otherwise `{ seat, billing }`: the provider and model billed, and null when
+ * billing admits them, else the billing refusal of that model. The verdict carries the seat (`seatBilled`) so the hook can bind the dispatched launch to it.
  */
 async function seatModelBilling(options, root, deps) {
   let route;
@@ -203,8 +204,7 @@ async function seatModelBilling(options, root, deps) {
   } catch { return undefined; }
   const seat = seatOfRoute(route);
   if (!seat) return undefined;
-  if (seat.provider !== 'claude') return null;
-  return agentBillingVerdict({ ...options, model: seat.model }, root, deps);
+  return { seat, billing: seat.provider !== 'claude' ? null : agentBillingVerdict({ ...options, model: seat.model }, root, deps) };
 }
 
 /**
@@ -338,12 +338,13 @@ export async function runTeamCheckAgentCli(options, deps = {}) {
   // L2 S15: the advice only names an agent that some valid path would admit (a static hand-built agent needs the governed transport of its provider).
   const named = evaluateAgentLaunch(options.agent, catalog, userAgents, { reachable: agent => agentReachable(agent, { projectRoot: root, userHome }) });
   let billing = agentBillingVerdict(options, root, deps);
+  let seatBilled = null;
   // M2 S4 (E1): the parent of a model-less launch is not identifiable yet, but the seat of a governed role decides the model that runs, so the route's model is what is billed.
   if (billing && PARENT_UNIDENTIFIED_REASONS.has(billing.billing?.reason) && named.allowed && !flag(options.model)) {
     const role = agentNameToRole(catalog).byAgent.get(typeof options.agent === 'string' ? options.agent.trim() : '');
     if (role) {
-      const seat = await seatModelBilling(options, root, deps);
-      if (seat !== undefined) billing = seat;
+      const decided = await seatModelBilling(options, root, deps);
+      if (decided) { billing = decided.billing; seatBilled = decided.seat; }
     }
   }
   let verdict = !named.allowed ? { ...named, ...(billing ? { billing: { ...billing.billing, message: billing.reason } } : {}) }
@@ -377,6 +378,8 @@ export async function runTeamCheckAgentCli(options, deps = {}) {
       }
     }
   }
+  // B1: a launch admitted on the seat's model (not on the parent's) is admitted for THAT model only: the hook compares the launch it finally dispatches with it and denies any other.
+  if (seatBilled && verdict.allowed) verdict = { ...verdict, seatBilled };
   log(options.json ? JSON.stringify(verdict) : verdict.allowed ? 'allowed' : verdict.reason);
   return verdict;
 }

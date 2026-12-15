@@ -2858,6 +2858,46 @@ baseTest('S15 (L52): a directive redirect of a static agent is launched through 
   expect(w.traces.filter(r => r.source === 'outcome').every(r => r.executionId === rows[0].executionId)).toBe(true)
 })
 
+// M2 S4 (B1): a model-less launch billed on the seat (check-agent answers seatBilled) is dispatched only on the model billing approved. The directive the hook applies is a separate read: when its
+// target is not the billed seat (or the launch would run unchanged, inheriting an unknown parent model) the launch is denied and nothing is dispatched.
+const seatBilledWorld = (on: On, seatBilled: Record<string, unknown> | undefined, build = (stamps: Record<string, unknown>) => s15Directive(stamps, { ...S15_REDIRECT, note: S15_NOTE }, 'kairo-codex')) => {
+  const w = directiveWorld(on, build, { checkAnswer: { allowed: true, ...(seatBilled ? { seatBilled } : {}) } })
+  s15DefinitionFiles(on)
+  return w
+}
+baseTest('M2 S4 B1: the directive target is the billed seat: the launch is dispatched', async ($, on) => {
+  const w = seatBilledWorld(on, { provider: 'codex', model: 'gpt-6-luna' })
+  await start($)
+  const result = await $.tool.call({ ...agent(S15_PAYLOAD), subagent_type: 'team-reviewer-codex' })
+  expect(result.deny).toBeUndefined()
+  expect(w.calls).toHaveLength(1)
+})
+for (const [name, seat] of [['another model', { provider: 'codex', model: 'gpt-6.1-terra' }], ['another provider', { provider: 'claude', model: 'claude-sonnet-5-5' }]] as const) {
+  baseTest(`M2 S4 B1: billing approved a seat on ${name} but the applied directive target differs: denied, nothing dispatched`, async ($, on) => {
+    const w = seatBilledWorld(on, seat)
+    await start($)
+    const result = await $.tool.call({ ...agent(S15_PAYLOAD), subagent_type: 'team-reviewer-codex' })
+    expect(result.deny).toContain('SEAT_BILLING_MISMATCH')
+    expect(result.deny).toContain('Nothing was launched')
+    expect(w.calls).toEqual([])
+    expect(handovers).toEqual([])
+  })
+}
+baseTest('M2 S4 B1: billing approved a seat and the launch would run unchanged (a keep): denied, the unknown parent model never runs', async ($, on) => {
+  const w = seatBilledWorld(on, { provider: 'claude', model: 'claude-sonnet-5-5' }, stamps => { const { target, ...keep } = s15Directive(stamps, { ...S15_REDIRECT, note: S15_NOTE }, 'kairo-codex'); return { ...keep, row: 'P15', action: 'keep', reasonCode: 'CONTINUITY_KEEP', routing: { ledger: 'continuity', trace: 'continuity' }, traceClass: 'continuity' } })
+  await start($)
+  const result = await $.tool.call({ ...agent(S15_PAYLOAD), subagent_type: 'team-reviewer-codex' })
+  expect(result.deny).toContain('SEAT_BILLING_MISMATCH')
+  expect(w.calls).toEqual([])
+})
+baseTest('M2 S4 B1 previous behavior: no seatBilled in the verdict leaves every launch exactly as before', async ($, on) => {
+  const w = seatBilledWorld(on, undefined)
+  await start($)
+  const result = await $.tool.call({ ...agent(S15_PAYLOAD), subagent_type: 'team-reviewer-codex' })
+  expect(result.deny).toBeUndefined()
+  expect(w.calls).toHaveLength(1)
+})
+
 baseTest('S15 (L52): a directive whose target carries a refused redirect is denied with the reason; nothing is launched and the static agent never runs', async ($, on) => {
   const reason = 'team-reviewer-codex runs codex/gpt-6.2-sol at effort high, not the authorized gpt-6-luna; no equivalent transport can run the authorized codex/gpt-6-luna at effort high: kairo-codex is not installed as the managed Kairo transport for codex (no readable definition)'
   const w = directiveWorld(on, stamps => s15Directive(stamps, { state: 'refused', code: 'AGENT_DISPATCH_REDIRECT_REFUSED', from: 'team-reviewer-codex', provider: 'codex', model: 'gpt-6-luna', effort: 'high', reason }, 'team-reviewer-codex'))
@@ -4515,14 +4555,14 @@ const directiveBody = (row: string, stamps: Record<string, unknown>, extra: Reco
 const p10Marked = (stamps: Record<string, unknown>) => directiveBody('P10', stamps, { reasonCode: 'WAIT_FOR_INDEPENDENT_REVIEW', identity: { state: 'linked', taskId: 'task-1', admissionBound: true },
   qualification: { state: 'ok', reason: MARKER, qualified: ['claude'], s5Excluded: ['claude'], eligible: [], candidates: [{ provider: 'claude', model: 'sonnet', agent: null, effort: null }] } })
 // A world whose negotiated read answers with a directive built from the facts the hook declared, and whose status says the contract is effective.
-function directiveWorld(on: On, build: (stamps: Record<string, unknown>) => unknown, { expiresInMs = 299_000, advanceOnCheck = 0 }: { expiresInMs?: number, advanceOnCheck?: number } = {}) {
+function directiveWorld(on: On, build: (stamps: Record<string, unknown>) => unknown, { expiresInMs = 299_000, advanceOnCheck = 0, checkAnswer = { allowed: true } }: { expiresInMs?: number, advanceOnCheck?: number, checkAnswer?: unknown } = {}) {
   const calls: Array<Record<string, unknown>> = [], toasts: string[] = [], traces: any[] = [], argvs: string[][] = []
   const clock = mock.clock(on, { now: T0 })
   on('process.run', async (_, e) => {
     const argv = e.argv as string[]
     argvs.push(argv)
     if (argv[2] === 'record-trace') { traces.push(JSON.parse(argv[4])); return { value: { exitCode: 0, stdout: '', stderr: '', timedOut: false } } }
-    if (argv[2] === 'check-agent') { if (advanceOnCheck) await clock.advance(advanceOnCheck); return { value: { exitCode: 0, stdout: '{"allowed":true}', stderr: '', timedOut: false } } }
+    if (argv[2] === 'check-agent') { if (advanceOnCheck) await clock.advance(advanceOnCheck); return { value: { exitCode: 0, stdout: JSON.stringify(checkAnswer), stderr: '', timedOut: false } } }
     if (argv[2] === 'admission') return { value: { exitCode: 0, stdout: JSON.stringify({ schema: 'kairo.admission-state/v1', action: 'status', state: 'active', reason: 'enabled', effective: true, protocolVersion: V1_ID, projectKey: PROJECT_KEY,
       activation: { protocolVersions: [V1_ID], consumers: ['hook'] }, path: '/tmp/contract.json' }), stderr: '', timedOut: false } }
     if (argv[2] === 'route' && argv.includes('--launch-protocol')) {
