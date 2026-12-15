@@ -127,18 +127,32 @@ export function splitByAuthorizedProvider(models, { teamProviders = null, role =
 }
 
 /**
+ * S4 (approval policy stability): the evidence tiers a role admits as its own evidence. `recommended` always qualifies. `conditional` (partial
+ * verified evidence: favorable where measured, none adverse) qualifies only for the responsibilities whose risk allows it; the Security Reviewer
+ * and the Deliverer require `recommended`. A Builder admits `conditional` only when the candidate is not frontier: the selector's role class
+ * restriction (isModelCompatibleWithRole) already keeps a frontier model off a Builder seat, and every caller that seats a model applies it first.
+ * Billing, identity, independence, permissions and the model cap are separate gates this function never reads.
+ */
+export const CONDITIONAL_ADMITTING_ROLES = Object.freeze(['Explorer', 'Technical Lead', 'Quality Lead', 'Reviewer', 'Test Repro Runner', 'Documenter', 'Builder']);
+export function roleAdmitsTier(role, tier) {
+  if (tier === 'recommended') return true;
+  return tier === 'conditional' && CONDITIONAL_ADMITTING_ROLES.includes(role);
+}
+
+/**
  * Whether one candidate is inside the approved policy.
- * @param {{approvedProviders?: Set<string>|string[]|null, teamProviders?: Set<string>|string[]|null, provider?: string|null, ownEvidence?: boolean}} input
+ * @param {{approvedProviders?: Set<string>|string[]|null, teamProviders?: Set<string>|string[]|null, provider?: string|null, ownEvidence?: boolean, role?: string|null, tier?: string|null}} input
  *   approvedProviders: the providers the approval authorizes (null: the approval records none, so the approval dimension is not limited).
  *   teamProviders: the authorized providers (providerAuthority); a provider outside them is never inside the policy. Absent: the existing policy.
  *   ownEvidence: the candidate qualifies for the role with evidence of its own, established by the caller's scorer.
+ *   role, tier: the evidence tier of the candidate for the role; a tier the role admits (roleAdmitsTier) is own evidence as well (S4).
  * @returns {{inside: boolean, gap: string|null}}
  */
-export function policyStanding({ approvedProviders = null, teamProviders = null, provider = null, ownEvidence = false } = {}) {
+export function policyStanding({ approvedProviders = null, teamProviders = null, provider = null, ownEvidence = false, role = null, tier = null } = {}) {
   if (!provider) return { inside: false, gap: POLICY_GAP.NO_CANDIDATE };
   const standing = providerAuthority({ provider, teamProviders, approvedProviders });
   if (!standing.inside) return { inside: false, gap: POLICY_GAP.NEW_PROVIDER };
-  if (ownEvidence !== true) return { inside: false, gap: POLICY_GAP.EVIDENCE_INSUFFICIENT };
+  if (ownEvidence !== true && !roleAdmitsTier(role, tier)) return { inside: false, gap: POLICY_GAP.EVIDENCE_INSUFFICIENT };
   return { inside: true, gap: null };
 }
 
@@ -230,7 +244,8 @@ export function seatStanding({ role = null, candidate = null, teamProviders = nu
   const ref = refOf(candidate);
   const provider = providerAuthority({ provider: ref.provider, teamProviders, approvedProviders });
   const qualification = qualificationOf(verdict);
-  const standing = policyStanding({ approvedProviders, teamProviders, provider: ref.provider, ownEvidence: qualification.state === QUALIFICATION.QUALIFIED });
+  const standing = policyStanding({ approvedProviders, teamProviders, provider: ref.provider, ownEvidence: qualification.state === QUALIFICATION.QUALIFIED,
+    role, tier: typeof verdict?.tier === 'string' ? verdict.tier : null });
   const availability = accessUnknown ? { state: 'unknown', code: accessReason ?? 'access_unknown', detail: accessDetail ?? null }
     : accessReason ? { state: 'unavailable', code: accessReason, detail: accessDetail ?? null } : { state: 'available', code: null, detail: null };
   const capState = capStanding({ candidate, role, seats: cap?.seats ?? [], limit: cap?.limit ?? null });

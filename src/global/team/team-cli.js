@@ -511,12 +511,15 @@ async function runDefaultPresetCli(options, deps) {
     // `deps.defaultPresetEvidence` (tests only) replaces the shipped official and independent snapshots with fixtures.
     // D2: --level high|medium|low (default medium, identical to no --level); the approval scope is always the default (medium) team.
     if (options.presetLevel != null && options.defaultAction === 'approve') throw new Error('kairo team default approve takes no --level: it approves the default (medium) team.');
-    const result = await buildDefaultPreset({ service, homeDir, cwd: options.cwd, env, userHome: deps.userHome, activeHost,
-      ...(options.presetLevel != null ? { level: options.presetLevel } : {}), ...(deps.defaultPresetEvidence ?? {}) });
     const approvals = await import('./official-team-approval.js');
+    const stored = await approvals.readOfficialTeamApproval(homeDir);
+    // Policy before seats: the status reads the composition filtered by the stored approval; the `approve` preview stays unfiltered (it shows the whole candidate set).
+    const result = await buildDefaultPreset({ service, homeDir, cwd: options.cwd, env, userHome: deps.userHome, activeHost,
+      ...(options.presetLevel != null ? { level: options.presetLevel } : {}), ...(deps.defaultPresetEvidence ?? {}),
+      ...(options.defaultAction !== 'approve' && stored.state === 'present' ? { approvalRecord: stored.record } : {}) });
     if (options.defaultAction === 'approve') return await runDefaultApproveCli({ options, deps, homeDir, preset: result, approvals, log });
     // G4 (T14): the approval state against this composition (read-only): none, valid or stale with the events, or invalid.
-    result.approval = approvals.evaluateOfficialApproval(await approvals.readOfficialTeamApproval(homeDir), result);
+    result.approval = approvals.evaluateOfficialApproval(stored, result);
     log(options.json ? JSON.stringify(result) : [formatDefaultPreset(result), approvals.approvalLine(result.approval)].join('\n'));
     if (!result.ok) process.exitCode = 1;
     return result;

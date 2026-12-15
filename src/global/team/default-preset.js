@@ -62,6 +62,7 @@ import { LAUNCH_REASON, NATIVE_AGENT_FOR_SEAT, mapSeatsToNativeAgents, nativeAge
 export { NATIVE_AGENT_FOR_SEAT, mapSeatsToNativeAgents };
 import { PREFLIGHT_PROVIDERS, VALIDITY } from './preflight.js';
 import { accessExclusionReason } from './project-router.js';
+import { officialApprovalAdmission } from './official-team-approval.js';
 import { BLOCKED_ENTITLEMENTS } from './project-strategy.js';
 
 export const DEFAULT_PRESET_SCHEMA = 'kairo.default-team-preset/v1';
@@ -746,7 +747,7 @@ function levelEffort(level, { role, tier, provider, supportedEfforts, quotaRemai
 export function composeDefaultPreset({ preflight, aaModels = [], capability = null, openRouter = null, officialSnapshots, independentSnapshots,
   userAgents = new Set(), installedAgents = new Map(), cwd = null, standardTeam = shippedStandardTeam(), publishedLifecycle = null, publishedModels = null, lmarenaRows = [],
   lmarenaFetchedAt = null, activeHost = null, level = DEFAULT_PRESET_LEVEL, telemetryRecords = [], roleTelemetry = null, ownedEvidenceStore = null,
-  routingCapacity = null, roleCatalog = loadProjectRoleCatalog({ projectRoot: null }) }) {
+  routingCapacity = null, roleCatalog = loadProjectRoleCatalog({ projectRoot: null }), approvalRecord = null }) {
   if (!PRESET_LEVELS.includes(level)) throw new Error(`Unknown preset level ${level}: use high, medium or low.`);
   const nowMs = Date.parse(preflight.observedAt);
   const providers = preflight.providers.filter((provider) => PREFLIGHT_PROVIDERS.includes(provider.providerId));
@@ -810,9 +811,12 @@ export function composeDefaultPreset({ preflight, aaModels = [], capability = nu
   const generationInventory = withPublishedLifecycle(buildGenerationInventory(scoredAllRaw, completeCatalog), publishedLifecycle);
   const levelDemand = presetLevelDemand(level, withRoleCatalog(roleCatalog, () => Object.keys(currentRegistry())));
   const effectiveTelemetry = roleTelemetry ?? presetRoleTelemetry(telemetryRecords, args.models);
+  // Policy before seats: with a stored approval, only the candidates its policy admits for a role are seated for it (see officialApprovalAdmission);
+  // the preview of a new approval (no record) is unfiltered.
+  const candidateAdmission = approvalRecord ? officialApprovalAdmission(approvalRecord, { teamProviders: args.teamProviders }) : null;
   const built = buildDefaultTeamBootstrap({ models: args.models, eligibility: args.eligibility, registry: args.registry, providerCapacity: args.providerCapacity,
     teamProviders: args.teamProviders, roleCatalog: args.roleCatalog, standardTeam, evidencePolicy, routable: routableModel, generationInventory, alternatives: true,
-    projectDemand: levelDemand, roleTelemetry: effectiveTelemetry, ownedEvidenceStore });
+    projectDemand: levelDemand, roleTelemetry: effectiveTelemetry, ownedEvidenceStore, ...(candidateAdmission ? { candidateAdmission } : {}) });
   // T12: the selector's substitution check per seated role (recommended or withheld), kept apart from the section rows.
   const substitutionsOf = new Map([...built.team, ...built.withheld].filter((seat) => seat.substitutions).map((seat) => [seat.role, seat.substitutions]));
   const roleCapabilities = bootstrapRoleCapabilities(roleCatalog);
@@ -847,7 +851,8 @@ export function composeDefaultPreset({ preflight, aaModels = [], capability = nu
     const capabilities = Object.fromEntries(built.roles.map((role) => [role, currentRegistry()[role].capabilities]));
     return reaching.length ? explainUnseatedRoles(reaching, args.eligibility, args.registry, capabilities, { roleCatalog: { registry: currentRegistry() }, providerCapacity: args.providerCapacity,
       standardTeam, ...(args.teamProviders ? { teamProviders: args.teamProviders } : {}), ...(Array.isArray(generationInventory) ? { generationInventory } : {}),
-      ...(levelDemand ? { projectDemand: levelDemand } : {}), ...(effectiveTelemetry ? { roleTelemetry: effectiveTelemetry } : {}), ...(ownedEvidenceStore ? { ownedEvidenceStore } : {}) }) : {};
+      ...(levelDemand ? { projectDemand: levelDemand } : {}), ...(effectiveTelemetry ? { roleTelemetry: effectiveTelemetry } : {}), ...(ownedEvidenceStore ? { ownedEvidenceStore } : {}),
+      ...(candidateAdmission ? { candidateAdmission: (role, model) => candidateAdmission(role, model, evidencePolicy({ role, capabilities: capabilities[role], adapterId: model.adapterId, modelId: model.modelId })?.tier ?? null) } : {}) }) : {};
   });
   const billingCauses = built.excluded.filter((entry) => entry.reason === 'billing_blocked').map((entry) => ({ code: 'billing_blocked', provider: entry.provider, modelId: entry.modelId }));
   const accessExcluded = built.excluded.filter((entry) => entry.reason !== 'billing_blocked' && entry.gate !== GENERATION_GATE)
@@ -924,6 +929,8 @@ export function composeDefaultPreset({ preflight, aaModels = [], capability = nu
     cwd, capabilityEvidence: { ...(capability ?? {}), ...evidenceSummary, artificialAnalysis: (({ coverage, notProvided, attribution }) => ({ attribution, coverage, notProvided }))(artificialAnalysisProvenance(aaModels)),
       lmarena: { weight: null, matchedRows: arena.length }, aliasEquivalence: aliasEquivalence ?? null },
     seats, reviewIndependence, suggestedMasterOrchestrator, candidates, recommended, conditional, provisional, unavailable, excluded: built.excluded, access, quota, launchability, launchSummary,
+    // Candidates the stored approval's policy does not admit for a role: unapplied proposals (never seated); present only when an approval filtered the composition.
+    ...(built.proposals ? { proposals: built.proposals } : {}),
     authorization: { granted: false, source: 'none', governedLaunchPermitted: false, reason: AUTHORIZATION_REASON },
     errors: preflight.errors
   };
@@ -995,7 +1002,7 @@ export async function readPresetOwnedEvidence({ homeDir } = {}) {
 export async function buildDefaultPreset({ service, homeDir, cwd, env = process.env, userHome, readModelIntelligence = readCapabilitySnapshot,
   readOpenRouter = readOpenRouterCacheOnly, readLmarena = readLmarenaCacheOnly, officialSnapshots, independentSnapshots, activeHost = null,
   level = DEFAULT_PRESET_LEVEL, readRoleTelemetry = readPresetRoleTelemetry, readOwnedEvidence = readPresetOwnedEvidence, readUsageSamples = undefined,
-  resolveRoot = findLocalProjectRoot, readRoutingCache = readRoutingInputCache } = {}) {
+  resolveRoot = findLocalProjectRoot, readRoutingCache = readRoutingInputCache, approvalRecord = null } = {}) {
   const preflight = await service.preflight({});
   // The routing quota reader (one usage-sample read per provider, trusted observations only), at the preflight's own time.
   const quotaNow = Date.parse(preflight.observedAt);
@@ -1021,7 +1028,7 @@ export async function buildDefaultPreset({ service, homeDir, cwd, env = process.
   const ownedEvidenceStore = await readOwnedEvidence({ homeDir });
   return composeDefaultPreset({
     preflight, aaModels: models, userAgents, installedAgents, cwd: await describeCwd(cwd), openRouter, officialSnapshots, independentSnapshots, publishedLifecycle,
-    publishedModels, lmarenaRows, lmarenaFetchedAt, activeHost, level, telemetryRecords, ownedEvidenceStore, routingCapacity,
+    publishedModels, lmarenaRows, lmarenaFetchedAt, activeHost, level, telemetryRecords, ownedEvidenceStore, routingCapacity, approvalRecord,
     capability: { source: 'model-intelligence snapshot (cache only)', fetchedAt: snapshot?.fetchedAt ?? null, models: models.length,
       openRouter: { source: 'openrouter benchmarks snapshot (cache only)', status: openRouter?.status ?? 'unknown', fetchedAt: openRouter?.fetchedAt ?? null, rows: openRouter?.rows?.length ?? 0 } }
   });

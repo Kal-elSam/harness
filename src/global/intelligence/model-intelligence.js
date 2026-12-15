@@ -3717,6 +3717,13 @@ function seatAmongEligible(form, options) {
   }
   return chosen;
 }
+/**
+ * Policy before seats. `options.candidateAdmission(role, model)` is a HARD per-role gate (unlike the soft `candidateEligibility` preference): a
+ * candidate it does not admit for a role is never ranked, seated or offered as an alternative for that role. Absent, every candidate is admitted.
+ */
+function admittedForRole(options, role, model) {
+  return typeof options.candidateAdmission !== "function" || options.candidateAdmission(role, model) === true;
+}
 function buildAiTeamImpl(models, eligibility, registry, roleCapabilities, options) {
   const { ownedEvidenceStore = null, accountKey = "default", allowSyntheticOwnedEvidence = false, providerCapacity = null, projectDemand = null, roleTelemetry = null } = options;
   const volumes = roleTelemetry?.volumes ?? null;
@@ -3739,7 +3746,8 @@ function buildAiTeamImpl(models, eligibility, registry, roleCapabilities, option
   const roleRankings = roleDefinitions.map(({ role, compute, better }) => {
     const excluded = generationExcludedFor(generationPolicy, role);
     // Slice 11: a role that declares a context minimum never takes a model below it (or with an unknown window).
-    const compatible = model => isModelCompatibleWithRole(model, role, compatibilityCatalog) && !excluded.has(modelKey(model)) && meetsRoleContextMinimum(model, role);
+    const compatible = model => isModelCompatibleWithRole(model, role, compatibilityCatalog) && !excluded.has(modelKey(model)) && meetsRoleContextMinimum(model, role)
+      && admittedForRole(options, role, model);
     const owned = collectOwnedEvidenceCompetitors({
       models: models.filter(compatible), eligibility, store: ownedEvidenceStore, role, accountKey,
       allowSynthetic: allowSyntheticOwnedEvidence
@@ -4598,7 +4606,8 @@ function buildEfficientTeamImpl(models, eligibility, registry, options) {
   const roleRankings = roleDefinitions.map(({ role, compute, better }) => {
     const excluded = generationExcludedFor(generationPolicy, role);
     // Slice 11: a role that declares a context minimum never takes a model below it (or with an unknown window).
-    const compatible = model => isModelCompatibleWithRole(model, role, compatibilityCatalog) && !excluded.has(modelKey(model)) && meetsRoleContextMinimum(model, role);
+    const compatible = model => isModelCompatibleWithRole(model, role, compatibilityCatalog) && !excluded.has(modelKey(model)) && meetsRoleContextMinimum(model, role)
+      && admittedForRole(options, role, model);
     const owned = collectOwnedEvidenceCompetitors({
       models: models.filter(compatible), eligibility, store: ownedEvidenceStore, role, accountKey,
       allowSynthetic: allowSyntheticOwnedEvidence

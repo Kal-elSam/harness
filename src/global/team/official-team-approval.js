@@ -328,6 +328,36 @@ function declaredLimitEvents(approvedDeclared, preset, alternatives) {
 }
 
 /**
+ * Policy before seats: the per-role admission of a stored approval, the hard gate the composition applies BEFORE it seats anything
+ * (buildDefaultTeamBootstrap `candidateAdmission`). A candidate is admitted for a role when the approval lists it among that role's authorized
+ * alternatives, or when it is inside the approved policy (policyStanding: an authorized and approved provider, with an evidence tier the role admits).
+ * A catalog addition therefore never reaches a seat unless the approved policy covers it for that role. `gapOf` names why a refused candidate is outside it.
+ * @param {{scope?: object}|null} record the stored approval record (`readOfficialTeamApproval(...).record`); none admits everything
+ * @param {{teamProviders?: string[]|null}} options
+ * @returns {((role: string, model: {adapterId: string, modelId: string}, tier?: string|null) => boolean) & {gapOf: Function}}
+ */
+export function officialApprovalAdmission(record, { teamProviders = null } = {}) {
+  const scope = record?.scope ?? {};
+  const admit = (role, model, tier = null) => admissionOf(scope, { role, provider: model?.adapterId, modelId: model?.modelId, tier, teamProviders }).admitted;
+  // Incumbent stickiness reads these: whether the approval itself lists the model among the role's authorized alternatives.
+  admit.listed = (role, model) => admissionOf(scope, { role, provider: model?.adapterId, modelId: model?.modelId, teamProviders }).listed;
+  admit.gapOf = (role, model, tier = null) => admissionOf(scope, { role, provider: model?.adapterId, modelId: model?.modelId, tier, teamProviders }).gap ?? 'evidence_insufficient';
+  return admit;
+}
+
+/**
+ * The ONE admission answer of an approval for one candidate in one role, read by the composition gate (officialApprovalAdmission) and by the seat check of
+ * evaluateOfficialApproval, so a seat the gate leaves can never raise model_outside_authorized_set: it is admitted when the approval lists it among the
+ * role's authorized alternatives, or when it is inside the approved policy (policyStanding: an authorized and approved provider, with the evidence tier
+ * the role admits; `tier` is the evidence verdict of the candidate for the role, 'provisional' for a withheld seat).
+ */
+function admissionOf(scope, { role, provider, modelId, tier = null, teamProviders = null }) {
+  const listed = (scope.alternatives?.[role] ?? []).includes(physicalKeyOf(provider, modelId));
+  const standing = policyStanding({ approvedProviders: scope.providers ?? [], teamProviders, provider, role, tier });
+  return { listed, admitted: listed || standing.inside, gap: standing.gap };
+}
+
+/**
  * The approval state against the composition read now (D-OD1). The seated configurations are checked against the approved scope and the
  * declared limits of every authorized model against the approved ones: quota, efforts within the authorized list, a pre-authorized
  * alternative and benchmark updates never make it stale by themselves; a changed declared effort list or context window does.
@@ -372,8 +402,11 @@ export function evaluateOfficialApproval(stored, preset) {
       // reapproval (rule 2), with the gap named.
       const effort = seat.configuration?.effort ?? null;
       const levels = effortsFor(preset, seat.provider, seat.modelId);
-      const standing = policyStanding({ approvedProviders: approved.providers ?? [], teamProviders, provider: seat.provider, ownEvidence: seat.tier === 'recommended' });
-      const gap = standing.inside && effort && !levels.includes(effort) ? 'effort_outside_declared_levels' : standing.gap;
+      // S4: a tier the role admits (recommended; conditional for the responsibilities whose risk allows it) is the model's own evidence for it.
+      // The same admission answer the composition gate used (admissionOf), at the seat's own tier: a withheld seat is provisional whatever its verdict was.
+      const admission = admissionOf(approved, { role: seat.role, provider: seat.provider, modelId: seat.modelId, teamProviders,
+        tier: seat.tier === 'provisional' ? 'provisional' : seat.evidence?.tier ?? seat.tier });
+      const gap = admission.admitted && effort && !levels.includes(effort) ? 'effort_outside_declared_levels' : admission.gap;
       if (!gap) {
         policySubstitutions.push({ role: seat.role, physicalKey, rule: SUBSTITUTION_RULE.INSIDE_POLICY,
           detail: `${physicalKey} is not in the alternatives listed for ${seat.role} at approval, but it is inside the approved policy (an approved provider, its own qualifying evidence for the role, an effort within its own levels)` });
@@ -397,6 +430,8 @@ export function evaluateOfficialApproval(stored, preset) {
     compositionFingerprint, compositionFingerprintAtApproval: record.compositionFingerprint ?? null,
     compositionChanged: compositionFingerprint !== record.compositionFingerprint, staleEvents: events, grants: { ...APPROVAL_GRANTS },
     ...(policySubstitutions.length ? { policySubstitutions } : {}),
+    // A candidate the approved policy does not cover was never seated: it is an unapplied proposal (needs reapproval), not a stale event.
+    ...(preset?.proposals?.length ? { proposals: preset.proposals } : {}),
     policy: record.policy ?? approvalPolicyOf(approved), policySource: record.policy ? 'recorded' : 'derived_from_scope',
     compositionHistory: compositionHistoryOf(record)
   };
@@ -430,7 +465,9 @@ export async function readOfficialTeamState({ homeDir, env = process.env, now, a
     const { buildDefaultPreset } = await import('./default-preset.js');
     const options = deps.officialTeam ?? {};
     const service = options.getService ? await options.getService() : await accountService(homeDir, options.env ?? env, now);
-    const preset = await buildDefaultPreset({ service, homeDir, env: options.env ?? env, userHome: options.userHome, activeHost, ...(options.evidence ?? {}) });
+    // Policy before seats: a stored approval filters the candidates before the composition seats them (a catalog addition never invalidates it).
+    const preset = await buildDefaultPreset({ service, homeDir, env: options.env ?? env, userHome: options.userHome, activeHost, ...(options.evidence ?? {}),
+      ...(stored.state === 'present' ? { approvalRecord: stored.record } : {}) });
     return { preset, approval: evaluateOfficialApproval(stored, preset) };
   } catch (error) {
     const approval = stored.state === APPROVAL_STATE.NONE ? { state: APPROVAL_STATE.NONE }

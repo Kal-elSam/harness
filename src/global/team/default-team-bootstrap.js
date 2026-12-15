@@ -149,11 +149,44 @@ const EVIDENCE_RANK = Object.freeze({ recommended: 0, conditional: 1 });
  * for a standard seat) and `substitutions` (`seatRank`, `ranking`, `admitted` and `blocked` candidates with their rank and blocking cause).
  * @returns {{ strategy: object|null, team: object[], excluded: object[], withheld: object[], unlisted: object[], blocked: {code: string, remedy: string}|null, roles: string[] }}
  */
-export function buildDefaultTeamBootstrap({ models = [], eligibility = {}, registry = null, providerCapacity = null, teamProviders, roleCatalog = null, routable = () => true, standardTeam = null, evidencePolicy = null, generationInventory = null, alternatives = false,
-  projectDemand = null, roleTelemetry = null, ownedEvidenceStore = null } = {}) {
+export function buildDefaultTeamBootstrap(options = {}) {
+  const gate = options.candidateAdmission;
+  if (typeof gate !== "function" || typeof gate.listed !== "function" || options.stickyRoles) return formDefaultTeamBootstrap(options);
+  // Incumbents stay (S1): a role whose approved alternatives still seat it (compatible, access, billing, generation, cap and independence as the selector
+  // decides) admits ONLY those alternatives; a model outside them is admitted for a role (inside-policy recomposition) only when none of its approved
+  // alternatives can seat it. The first run admits only the listed alternatives to find the roles they still seat; the second applies the rule.
+  // The composition that keeps the most approved incumbents wins: the strict run seats only listed alternatives, so it is the floor the second run must not fall below.
+  const keptOf = result => result.team.filter(seat => gate.listed(seat.role, { adapterId: seat.provider, modelId: seat.modelId })).length;
+  const strict = formDefaultTeamBootstrap({ ...options, stickyRoles: "all" });
+  const full = formDefaultTeamBootstrap({ ...options, stickyRoles: new Set(strict.team.map(seat => seat.role)) });
+  return keptOf(full) >= keptOf(strict) ? full : strict;
+}
+function formDefaultTeamBootstrap({ models = [], eligibility = {}, registry = null, providerCapacity = null, teamProviders, roleCatalog = null, routable = () => true, standardTeam = null, evidencePolicy = null, generationInventory = null, alternatives = false,
+  projectDemand = null, roleTelemetry = null, ownedEvidenceStore = null, candidateAdmission = null, stickyRoles = null } = {}) {
   return withRoleCatalog(roleCatalog, () => {
     const roles = bootstrapRoles();
     const excluded = [];
+    // Policy before seats: `candidateAdmission(role, model, tier)` is a hard per-role gate (tier: the evidence verdict of the candidate for the role, or
+    // null without an evidencePolicy). A candidate it refuses is never seated for that role; it is reported once in `proposals` (unapplied, needs
+    // reapproval), with the policy gap `candidateAdmission.gapOf(role, model, tier)` names (default evidence_insufficient).
+    const refusals = new Map();
+    const answers = new Map();
+    const admission = typeof candidateAdmission === "function" ? (role, model) => {
+      const key = `${model.adapterId}::${model.modelId}`;
+      const memo = `${role}\u0000${key}`;
+      if (answers.has(memo)) return answers.get(memo);
+      const tier = evidencePolicy ? evidencePolicy({ role, capabilities: currentRegistry()[role]?.capabilities, adapterId: model.adapterId, modelId: model.modelId })?.tier ?? null : null;
+      const incumbentOnly = stickyRoles === "all" || stickyRoles?.has(role) === true;
+      const listed = candidateAdmission.listed?.(role, model) === true;
+      const retained = incumbentOnly && !listed;
+      const admitted = !retained && candidateAdmission(role, model, tier) === true;
+      answers.set(memo, admitted);
+      if (admitted) return true;
+      const row = refusals.get(key) ?? { provider: model.adapterId, modelId: model.modelId, physicalKey: key, roles: [], gaps: {} };
+      if (!row.roles.includes(role)) { row.roles.push(role); row.gaps[role] = retained && candidateAdmission(role, model, tier) === true ? "approved_alternative_eligible" : candidateAdmission.gapOf?.(role, model, tier) ?? "evidence_insufficient"; }
+      refusals.set(key, row);
+      return false;
+    } : null;
     const candidates = models.filter(model => {
       // Billing (slice 1): a model billing does not admit (credit family, unrecognized line) is reported, never seated.
       const billing = catalogRowBillingGate(model);
@@ -172,6 +205,7 @@ export function buildDefaultTeamBootstrap({ models = [], eligibility = {}, regis
         // aptitude inputs; each is forwarded only when given, so every other caller forms the same team as before.
         // M1b S3: the evidence verdict orders the candidates before the seats are assigned (recommended, then conditional, then the rest).
         ...(evidencePolicy ? { candidateEligibility: (role, model) => EVIDENCE_RANK[evidencePolicy({ role, capabilities: capabilities[role], adapterId: model.adapterId, modelId: model.modelId, candidates })?.tier] ?? 2 } : {}),
+        ...(admission ? { candidateAdmission: admission } : {}),
         ...(projectDemand ? { projectDemand } : {}), ...(roleTelemetry ? { roleTelemetry } : {}), ...(ownedEvidenceStore ? { ownedEvidenceStore } : {}) })
       : [];
     // Slice 10: a superseded candidate the selector excluded stays visible next to the billing and access exclusions, gate `generation` failed.
@@ -195,12 +229,26 @@ export function buildDefaultTeamBootstrap({ models = [], eligibility = {}, regis
     };
     // T12 carry-over: the selector's per-role rank position and substitution check ride on the seat only when asked for.
     const ranking = entry => alternatives === true && entry.substitutions ? { rankPosition: entry.substitutions.seatRank, substitutions: entry.substitutions } : {};
-    const withheld = seated.filter(entry => withheldReason(entry))
+    const withheldAll = seated.filter(entry => withheldReason(entry))
       .map(entry => ({ role: entry.role, provider: entry.primary.adapterId, modelId: entry.primary.modelId, reason: withheldReason(entry),
         ...(entry.standard ? { standard: entry.standard } : {}), ...(verdicts.has(entry.role) ? { evidence: verdicts.get(entry.role) } : {}), ...ranking(entry) }));
-    const team = seated.filter(entry => !withheld.some(held => held.role === entry.role))
+    const teamAll = seated.filter(entry => !withheldAll.some(held => held.role === entry.role))
       .map(entry => ({ role: entry.role, provider: entry.primary.adapterId, modelId: entry.primary.modelId, model: entry.primary, executable: true, reason: entry.reason ?? null,
         ...(verdicts.has(entry.role) ? { evidence: verdicts.get(entry.role) } : {}), ...ranking(entry) }));
+    // One admission answer for every seat, whichever selector path produced it (the standard list and the coverage fallbacks do not pass the per-candidate
+    // gate): a seat the approval does not list, that the approved policy does not admit at its own evidence tier, or that is only a withheld (provisional)
+    // seat, is never seated. The official approval evaluator reads the same listing and the same tier, so no seat left here can make an approval stale.
+    const seatModel = entry => ({ adapterId: entry.provider, modelId: entry.modelId });
+    const seatListed = entry => candidateAdmission?.listed?.(entry.role, seatModel(entry)) === true;
+    const refuseSeat = (entry, gap) => {
+      const key = `${entry.provider}::${entry.modelId}`;
+      const row = refusals.get(key) ?? { provider: entry.provider, modelId: entry.modelId, physicalKey: key, roles: [], gaps: {} };
+      if (!row.roles.includes(entry.role)) { row.roles.push(entry.role); row.gaps[entry.role] = gap; }
+      refusals.set(key, row);
+    };
+    const withheld = admission ? withheldAll.filter(entry => seatListed(entry) || (refuseSeat(entry, `withheld_${entry.reason}`), false)) : withheldAll;
+    const team = admission ? teamAll.filter(entry => seatListed(entry) || candidateAdmission(entry.role, seatModel(entry), entry.evidence?.tier ?? null) === true
+      || (refuseSeat(entry, candidateAdmission.gapOf?.(entry.role, seatModel(entry), entry.evidence?.tier ?? null) ?? "evidence_insufficient"), false)) : teamAll;
     const builder = team.find(seat => currentRegistry()[seat.role]?.builder === true);
     const builderBelowFloor = withheld.some(held => currentRegistry()[held.role]?.builder === true);
     const blocked = builder ? null : { code: BOOTSTRAP_NO_BUILDER, remedy: builderBelowFloor ? BOOTSTRAP_BELOW_FLOOR_REMEDY : BOOTSTRAP_NO_BUILDER_REMEDY };
@@ -214,7 +262,10 @@ export function buildDefaultTeamBootstrap({ models = [], eligibility = {}, regis
     // happens upstream of the candidate list and is not reported here (documented limitation).
     const unlisted = [...new Set(teamProviders ?? [])].filter(provider => !models.some(model => model.adapterId === provider))
       .map(provider => ({ provider, reason: "no candidate models are listed for this provider: model access is not verified (neither granted nor exhausted)" }));
-    return { strategy, team, excluded, withheld, unlisted, blocked, roles };
+    // The unapplied proposals: a candidate the admission refused for a role is shown, never seated (the project router's recommended-alternative-not-applied shape).
+    const proposals = [...refusals.values()].map(row => ({ provider: row.provider, modelId: row.modelId, physicalKey: row.physicalKey, roles: [...row.roles].sort(),
+      policyGap: row.gaps[row.roles[0]], policyGaps: row.gaps, substitutionRule: "reapproval_proposal", reapprovalRequired: true, applied: false, assignmentSource: "recommendation" }));
+    return { strategy, team, excluded, withheld, unlisted, blocked, roles, ...(admission ? { proposals } : {}) };
   });
 }
 
