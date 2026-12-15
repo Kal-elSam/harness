@@ -144,3 +144,44 @@ test('S2: a Claude model parameter outside the pool is still refused for a Revie
   const d = decide(factsOf(), evidenceOf({ seat: CODEX_SEAT, officialTeam: false }));
   assert.deepEqual(shape(d), ['P6', 'deny', 'MODEL_UNREPRESENTABLE'], JSON.stringify(d));
 });
+
+// ---------- verifier blockers B1 and B2: a seat-governed launch is never kept as asked, and only a Claude launch is seat-governed ----------
+
+const BUILDER_SEAT = { provider: 'claude', modelId: 'claude-sonnet-5-5', agent: 'kairo-builder', targetModel: 'claude-sonnet-5-5', effort: 'medium', unverifiedSeat: false, seatLabel: false };
+const builderFacts = (extra = {}) => factsOf({ agent: 'kairo-builder', ...extra });
+const builderEvidence = ({ seat = BUILDER_SEAT, exhaustion = { state: 'ok', markers: {} }, restrictions = [], officialTeam = true } = {}) => ({
+  ...evidenceOf({ seat, excluded: [], officialTeam }), exhaustion, restrictions,
+  roleFacts: { role: 'Builder', independentReview: false, reviewerRole: null, implicitRisks: [], containment: null, containmentUnknown: false },
+  qualification: { ...evidenceOf({ seat, officialTeam }).qualification, role: 'Builder', reviewRole: false } });
+const exhaustedCodex = [{ provider: 'codex', source: 'marker', verified: true, expiresAt: '2099-01-01T00:00:00.000Z' }];
+
+test('B1: an unreadable exhaustion read never keeps a mismatched model on a seat-governed launch (redirect to the route pair or P17, never P13)', () => {
+  const d = decide(builderFacts({ model: 'opus' }), builderEvidence({ exhaustion: { state: 'unreadable', markers: {} } }));
+  assert.notEqual(d.action, 'keep', JSON.stringify(d));
+  assert.deepEqual(shape(d), ['P17', 'deny', 'NO_AUTHORIZED_ROUTE']);
+  assert.equal(d.target, undefined);
+  bothValidate(d);
+});
+
+test('B1: with no eligible target (the seat provider is confirmed exhausted) a mismatched model is denied with P17, never kept (P15)', () => {
+  const d = decide(builderFacts({ model: 'haiku' }), builderEvidence({ seat: CODEX_SEAT, restrictions: exhaustedCodex }));
+  assert.notEqual(d.action, 'keep', JSON.stringify(d));
+  assert.deepEqual(shape(d), ['P17', 'deny', 'NO_AUTHORIZED_ROUTE']);
+  bothValidate(d);
+});
+
+test('B1: a readable exhaustion read still redirects a mismatched model to the seat pair, and a matching model keeps its previous row', () => {
+  const redirected = decide(builderFacts({ model: 'opus' }), builderEvidence());
+  assert.deepEqual(shape(redirected), ['P14', 'redirect', 'ROUTED_OPERATIONAL']);
+  assert.deepEqual([redirected.target.provider, redirected.target.model], ['claude', 'claude-sonnet-5-5']);
+  const matching = decide(builderFacts({ model: 'sonnet' }), builderEvidence({ exhaustion: { state: 'unreadable', markers: {} } }));
+  assert.deepEqual(shape(matching), ['P13', 'keep', 'EXHAUSTION_UNKNOWN'], 'a representable model is not seat-governed: previous behavior');
+});
+
+for (const model of ['claude-outside', 'fable', 'opus']) {
+  test(`B2: a launch whose original provider is not Claude is never seat-governed by a Claude-looking model (${model}): P17 as before`, () => {
+    const d = decide(builderFacts({ model, originalProvider: 'codex' }), builderEvidence());
+    assert.deepEqual(shape(d), ['P17', 'deny', 'NO_AUTHORIZED_ROUTE'], JSON.stringify(d));
+    assert.equal(d.target, undefined);
+  });
+}
