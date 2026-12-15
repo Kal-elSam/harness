@@ -90,43 +90,54 @@ test('summary: Models lists what Kairo considered and what it left out, grouped 
   assert.match(text, /^Models$/m);
   assert.match(text, /Considered {3}Claude: Opus 5\.5, Sonnet 5\.5, Haiku 5\.5$/m);
   assert.match(text, /Codex: {2}gpt-6\.3-astra, gpt-6\.2-sol, gpt-6\.1-terra, gpt-6-luna$/m);
-  assert.doesNotMatch(text.split('Left out')[0], /claude-opus-4-8|gpt-5\.9-old|fable/);
-  assert.match(text, /Left out {5}older generation \(3\): .*claude-opus-4-8.*claude-sonnet-4-6.*gpt-5\.9-old/);
-  assert.match(text, /no access \(2\): .*claude-fable-5-1.*claude-fable-5\b/);
+  assert.doesNotMatch(text.split('Not available')[0], /claude-opus-4-8|gpt-5\.9-old|fable/);
+  assert.match(text, /^Not available\n {13}no access \(2\): .*claude-fable-5-1.*claude-fable-5\b/m);
+  assert.doesNotMatch(text, /older generation|claude-opus-4-8|claude-sonnet-4-6|gpt-5\.9-old|Left out/, 'older-generation models are not shown at all');
   assert.match(text, /^Approve: {2}kairo team default approve$/m);
   assert.match(text, /^Details: {2}kairo team default --details$/m);
   assert.doesNotMatch(text, /team edit/);
 });
 
-test('summary: wraps the left-out list and shows no evidence, thresholds, TTLs, ranks or signals', () => {
-  const many = Array.from({ length: 30 }, (_, i) => generationExcluded('claude', `claude-old-model-${i}`));
-  const text = formatDefaultTeamSummary(fixture({ excluded: many }), { approval: validApproval });
+test('summary: wraps the not-available list and shows no evidence, thresholds, TTLs, ranks or signals', () => {
+  const world = fixture();
+  world.access[0].models.push(...Array.from({ length: 30 }, (_, i) => model(`claude-gone-model-${i}`, false)));
+  const text = formatDefaultTeamSummary(world, { approval: validApproval });
   assert.ok(text.split('\n').every((line) => line.length <= 100), 'every line fits a terminal');
-  assert.match(text, /older generation \(30\)/);
-  assert.ok(text.includes('claude-old-model-29'), 'every name is listed');
+  assert.match(text, /no access \(32\)/);
+  assert.ok(text.includes('claude-gone-model-29'), 'every name is listed');
   assert.doesNotMatch(text, /\b(evidence|threshold|TTL|rank|signals?|confidence|fingerprint)\b/i);
 });
 
-test('summary: a billing-blocked model is left out with its own plain line', () => {
+test('summary: a billing-blocked model is not available, with its own plain line', () => {
   const text = formatDefaultTeamSummary(fixture({ excluded: [{ provider: 'codex', modelId: 'gpt-6.2-sol', reason: 'billing_blocked', billingState: 'metered' }] }), { approval: validApproval });
   assert.match(text, /blocked by billing \(1\): gpt-6\.2-sol/);
-  assert.doesNotMatch(text.split('Left out')[0], /gpt-6\.2-sol/, 'not considered either');
+  assert.doesNotMatch(text.split('Not available')[0], /gpt-6\.2-sol/, 'not considered either');
 });
 
-test('summary: a dated snapshot id of a superseded lineage is never Considered; it is left out as older generation', () => {
+test('summary: a dated snapshot id of a superseded lineage is never shown at all', () => {
   const world = fixture();
   world.access[0].models.push(model('claude-haiku-4-5'), model('claude-haiku-4-5-20251001'));
   world.excluded.push(generationExcluded('claude', 'claude-haiku-4-5'));
   const text = formatDefaultTeamSummary(world, { approval: validApproval });
-  const considered = text.split('Left out')[0];
-  assert.doesNotMatch(considered, /haiku-4-5/);
-  assert.match(text, /older generation \(5\): .*claude-haiku-4-5\b.*claude-haiku-4-5-20251001/s);
+  assert.doesNotMatch(text, /haiku-4-5/);
   // A dated alias of a current model is the same model: neither listed twice nor left out.
   const dated = fixture();
   dated.access[0].models.push(model('claude-haiku-5-5-20260101'));
   const current = formatDefaultTeamSummary(dated, { approval: validApproval });
   assert.match(current, /Considered {3}Claude: Opus 5\.5, Sonnet 5\.5, Haiku 5\.5$/m);
   assert.doesNotMatch(current, /20260101/);
+});
+
+test('summary: a generation exclusion is never Considered or shown, with an empty or missing roles array', () => {
+  for (const roles of [[], undefined]) {
+    const world = fixture();
+    world.access[0].models.push(model('claude-haiku-4-5'), model('claude-haiku-4-5-20251001'));
+    world.excluded = [...world.excluded.map((entry) => ({ ...entry, roles })), { ...generationExcluded('claude', 'claude-haiku-4-5'), roles }];
+    if (roles === undefined) world.excluded.forEach((entry) => delete entry.roles);
+    const text = formatDefaultTeamSummary(world, { approval: validApproval });
+    assert.doesNotMatch(text, /claude-opus-4-8|claude-sonnet-4-6|gpt-5\.9-old|haiku-4-5|older generation/i, `roles ${JSON.stringify(roles)}`);
+    assert.match(text, /Considered {3}Claude: Opus 5\.5, Sonnet 5\.5, Haiku 5\.5$/m);
+  }
 });
 
 test('summary: an unseated role blocked by the approval names that cause, not the generation gate', () => {

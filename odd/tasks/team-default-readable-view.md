@@ -8,6 +8,7 @@ S1. Owner: "esot no sirve, se presenta de una manera horrible sin sentido ni nad
 S2. `kairo team default --details` prints the current full output unchanged (formatDefaultPreset plus approval line).
 S3. `--json` output unchanged. `--level` works with both views. `kairo team default approve` unchanged.
 S4. Help text in src/cli.js and the team-cli.js docs updated for `--details`.
+S5. Owner: "el acceso es una cosa, pero kairo deberia de no tomarlas ni en consideracion, solo toma versiones actuales". The summary view shows older-generation models nowhere: no "older generation (N): ..." line; a generation-gate exclusion (with or without a `roles` array) and any dated alias of a superseded lineage never appear under "Considered". "Considered" lists only current-generation models per provider. The access lines (for example "access expired (2): ...") stay under a heading "Not available". `--details`, `--json`, selection and the generation gate unchanged.
 
 ## Tasks
 
@@ -20,3 +21,6 @@ L1 (2026-12-15) owner request, verbatim: "esot no sirve, se presenta de una mane
 L2 (2026-12-15) defects from the live run of `kairo team default`, plus the approved surface extension (three official-team tests read the default human text and now pass `details: true`, or format the preset with the full formatter):
 - D1: `Considered` listed the dated id `claude-haiku-4-5-20251001`. The gate excludes only the undated `claude-haiku-4-5`; the dated snapshot is a catalog alias deduplicated before selection (model-candidate-catalog.js dedupeDatedAliases). The summary now treats a dated id as its undated model: older-generation when that model is, skipped when the undated model is itself listed.
 - D2: `Security Reviewer: no eligible model: only older-generation models are left` named the wrong cause. Real cause: the stored approval refuses the candidates for the role (default-team-bootstrap.js:174-190 records each refusal in `proposals` with its policy gap; the selector's own cause for the role is empty, so the fallback in default-preset.js:108 picks the gate with the most models, here generation, 12). The summary now reads `proposals` first: `your approval blocks <models> (not enough evidence)`.
+
+L3 (2026-12-15) owner request, verbatim: "el acceso es una cosa, pero kairo deberia de no tomarlas ni en consideracion, solo toma versiones actuales"
+- S5 added above. Closes review findings R2-004 / R3-generation-roles-filter (generation-gate filter required a non-empty `roles` array).

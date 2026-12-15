@@ -1151,16 +1151,18 @@ function summaryStatus(approval) {
   return 'Status: approval out of date: the stored approval cannot be trusted';
 }
 
-/** The models Kairo considered (access and generation gate passed) and the ones it left out, grouped by plain reason. */
+/**
+ * The models Kairo considered (access and generation gate passed) and the ones that are not available, grouped by plain reason.
+ * Older-generation models (a generation-gate exclusion, with or without roles, and their dated aliases) are not shown at all.
+ */
 function summaryModels(result) {
   const excluded = result.excluded ?? [];
   const keyOf = (provider, modelId) => `${provider}::${modelId}`;
-  const older = excluded.filter((entry) => entry.gate === GENERATION_GATE && entry.roles?.length);
+  const older = excluded.filter((entry) => entry.gate === GENERATION_GATE);
   const billing = excluded.filter((entry) => entry.reason === 'billing_blocked');
   const taken = new Set([...older, ...billing].map((entry) => keyOf(entry.provider, entry.modelId)));
   const considered = [];
   const noAccess = [], expired = [], unconfirmed = [];
-  const olderNames = older.map((entry) => entry.modelId);
   const DATED = /-\d{8}$/;
   for (const provider of result.access ?? []) {
     const names = [];
@@ -1170,7 +1172,7 @@ function summaryModels(result) {
       // A dated snapshot id is an alias of its undated model: it follows the lineage's generation verdict, and is never listed twice.
       if (DATED.test(model.modelId)) {
         const base = model.modelId.replace(DATED, '');
-        if (older.some((entry) => keyOf(entry.provider, entry.modelId) === keyOf(provider.providerId, base))) { olderNames.push(model.modelId); continue; }
+        if (older.some((entry) => keyOf(entry.provider, entry.modelId) === keyOf(provider.providerId, base))) continue;
         if (listed.has(base)) continue;
       }
       if (model.available) names.push(modelLabel(model.modelId));
@@ -1179,13 +1181,14 @@ function summaryModels(result) {
     if (names.length) considered.push({ provider: providerLabel(provider.providerId), names });
   }
   const unique = (list) => [...new Set(list)];
-  const classes = [['older generation', olderNames], ['blocked by billing', billing.map((entry) => entry.modelId)], ['no access', noAccess],
+  const classes = [['blocked by billing', billing.map((entry) => entry.modelId)], ['no access', noAccess],
     ['access expired', expired], ['access not confirmed', unconfirmed]].map(([label, names]) => [label, unique(names)]).filter(([, names]) => names.length);
   const lines = ['Models'];
   const width = Math.max(0, ...considered.map((row) => row.provider.length)) + 2;
   considered.forEach((row, index) => lines.push(...wrapText(`${index === 0 ? 'Considered   ' : SUMMARY_INDENT}${`${row.provider}:`.padEnd(width)}`, `${SUMMARY_INDENT}${' '.repeat(width)}`, row.names.join(', '))));
   if (!considered.length) lines.push('Considered   none');
-  classes.forEach(([label, names], index) => lines.push(...wrapText(index === 0 ? 'Left out     ' : SUMMARY_INDENT, SUMMARY_INDENT, `${label} (${names.length}): ${names.join(', ')}`)));
+  if (classes.length) lines.push('Not available');
+  classes.forEach(([label, names]) => lines.push(...wrapText(SUMMARY_INDENT, SUMMARY_INDENT, `${label} (${names.length}): ${names.join(', ')}`)));
   return lines;
 }
 
