@@ -10,6 +10,11 @@ S3. `--json` output unchanged. `--level` works with both views. `kairo team defa
 S4. Help text in src/cli.js and the team-cli.js docs updated for `--details`.
 S5. Owner: "el acceso es una cosa, pero kairo deberia de no tomarlas ni en consideracion, solo toma versiones actuales". The summary view shows older-generation models nowhere: no "older generation (N): ..." line; a generation-gate exclusion (with or without a `roles` array) and any dated alias of a superseded lineage never appear under "Considered". "Considered" lists only current-generation models per provider. The access lines (for example "access expired (2): ...") stay under a heading "Not available". `--details`, `--json`, selection and the generation gate unchanged.
 
+S6. Owner: "claude-fable-5-1, claude-fable-5 som versioens viejas tambien ya esta fable 5.2" and "ahora, estan ocultas, pero kairo realmetne no las toamra encuenta?".
+- S6a. `claude-fable-5-2` (Claude Fable 5.2) is in the documented Claude catalog (src/global/observability/claude-models.js); its access stays whatever the entitlement store says (unverified for a new id), never marked allowed.
+- S6b. The summary view never lists a model that has a newer model of the same lineage in the catalog, under Considered or Not available, whatever its access (helper `hasNewerLineageEntry` in generation-competitiveness.js, catalog only, no access proof; used only by the summary). The generation gate's selection is unchanged.
+- S6c. The official approval does not go stale by cataloging the new id (approval-policy-stability tests).
+
 ## Tasks
 
 - T1 (S1-S4) inline/delegated writer: status in progress; RED test/team-default-summary.test.js, then implement formatDefaultTeamSummary + `--details` flag.
@@ -24,3 +29,6 @@ L2 (2026-12-15) defects from the live run of `kairo team default`, plus the appr
 
 L3 (2026-12-15) owner request, verbatim: "el acceso es una cosa, pero kairo deberia de no tomarlas ni en consideracion, solo toma versiones actuales"
 - S5 added above. Closes review findings R2-004 / R3-generation-roles-filter (generation-gate filter required a non-empty `roles` array).
+
+L4 (2026-12-15) owner request, verbatim: "claude-fable-5-1, claude-fable-5 som versioens viejas tambien ya esta fable 5.2" and "ahora, estan ocultas, pero kairo realmetne no las toamra encuenta?"
+- S6 added above. Cause: DOCUMENTED_MODELS lacked claude-fable-5-2, so no newer Fable existed in the catalog and the two old ids showed under "Not available". Side effect pinned in tests: claude-fable-5 is now also hidden when claude-fable-5-1 is cataloged.

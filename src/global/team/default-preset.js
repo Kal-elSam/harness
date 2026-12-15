@@ -21,7 +21,7 @@
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { buildCompleteCandidateCatalog, buildGenerationInventory, buildScoredCandidatePools, configurationKey, modelConfigurations } from '../intelligence/model-candidate-catalog.js';
+import { buildCompleteCandidateCatalog, buildGenerationInventory, buildScoredCandidatePools, configurationKey, modelConfigurations, resolveLineage } from '../intelligence/model-candidate-catalog.js';
 import { candidateDimensions, contextWindowGate } from '../intelligence/eligibility-view.js';
 import { catalogRowBillingGate } from '../intelligence/billing-policy.js';
 import { classifyEffortVariant } from '../intelligence/benchmark-effort-variant.js';
@@ -39,7 +39,7 @@ import { associateLmarenaRows, evidenceSourceRecord, LMARENA_SOURCE_ID, measures
 import { INDEPENDENT_BENCHMARK_SNAPSHOTS } from '../intelligence/independent-benchmark-snapshots.js';
 import { OFFICIAL_BENCHMARK_SNAPSHOTS } from '../intelligence/official-benchmark-snapshots.js';
 import { readLmarenaLeaderboard } from '../intelligence/lmarena-models.js';
-import { GENERATION_GATE, publishedLifecycleIndex, withPublishedLifecycle } from '../intelligence/generation-competitiveness.js';
+import { GENERATION_GATE, hasNewerLineageEntry, publishedLifecycleIndex, withPublishedLifecycle } from '../intelligence/generation-competitiveness.js';
 import { readAnthropicDocs } from '../catalog/adapters/anthropic-docs.js';
 import { readStoredCodexCatalog } from '../catalog/model-details.js';
 import { aliasEquivalenceOf, buildAiTeam, explainUnseatedRoles, physicalIdentityKeyOf, scoreAvailableModels } from '../intelligence/model-intelligence.js';
@@ -1153,7 +1153,8 @@ function summaryStatus(approval) {
 
 /**
  * The models Kairo considered (access and generation gate passed) and the ones that are not available, grouped by plain reason.
- * Older-generation models (a generation-gate exclusion, with or without roles, and their dated aliases) are not shown at all.
+ * Older-generation models (a generation-gate exclusion, with or without roles, and their dated aliases) are not shown at all, and neither is
+ * a model with a newer model of its lineage in the catalog, whatever its access (that newer model's access may simply be unverified).
  */
 function summaryModels(result) {
   const excluded = result.excluded ?? [];
@@ -1167,8 +1168,10 @@ function summaryModels(result) {
   for (const provider of result.access ?? []) {
     const names = [];
     const listed = new Set(provider.models.map((model) => model.modelId));
-    for (const model of provider.models) {
+    const lineageRows = provider.models.map((model) => ({ adapterId: provider.providerId, ...(resolveLineage(model.modelId) ?? {}) }));
+    for (const [index, model] of provider.models.entries()) {
       if (taken.has(keyOf(provider.providerId, model.modelId))) continue;
+      if (hasNewerLineageEntry(lineageRows[index], lineageRows)) continue;
       // A dated snapshot id is an alias of its undated model: it follows the lineage's generation verdict, and is never listed twice.
       if (DATED.test(model.modelId)) {
         const base = model.modelId.replace(DATED, '');

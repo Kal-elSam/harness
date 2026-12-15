@@ -411,6 +411,17 @@ export function supersessionOf(row, inventory = [], { successorAccessible = null
   return null;
 }
 
+/**
+ * Whether the inventory holds a strictly newer generation of the row's lineage on the same adapter. Unlike supersessionOf this asks about the
+ * catalog only: no entitlement or access proof is read, so a newer model whose access is unverified still counts. It is a display question
+ * (an older model with a newer sibling is not worth listing); selection never calls it.
+ */
+export function hasNewerLineageEntry(row, inventory = []) {
+  if (!row?.lineageKey || !comparable(row.generation)) return false;
+  return (inventory ?? []).some(other => other.adapterId === row.adapterId && other.lineageKey === row.lineageKey
+    && comparable(other.generation) && other.generation > row.generation);
+}
+
 /** Every superseded row of the inventory, keyed by `adapterId::modelId` (`successorAccessible`: see supersessionOf). */
 export function supersededRows(inventory, { successorAccessible = null } = {}) {
   const out = new Map();

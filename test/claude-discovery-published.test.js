@@ -31,7 +31,10 @@ test("published ids join the documented source with their capabilities and evide
   assert.equal(calls, 0);
   assert.deepEqual(sources.published, { status: "cached", fetchedAt: "2026-11-26T12:00:00.000Z", entries: 6, reason: null });
 
-  const fable = sources.documented.filter((entry) => entry.id === "claude-fable-5-2");
+  // claude-fable-5-2 is both in the static list and published: the source carries one entry per origin (the snapshot merges them by id, as
+  // for every other id both sources list); the published one carries the capabilities and the anthropic-docs evidence.
+  const fable = sources.documented.filter((entry) => entry.id === "claude-fable-5-2" && entry.evidenceRefs[0].source === "anthropic-docs");
+  assert.equal(sources.documented.filter((entry) => entry.id === "claude-fable-5-2").length, 2);
   assert.equal(fable.length, 1);
   assert.equal(fable[0].existence, "documented");
   assert.equal(fable[0].displayName, "Claude Fable 5.2");

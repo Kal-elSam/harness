@@ -91,7 +91,8 @@ test('summary: Models lists what Kairo considered and what it left out, grouped 
   assert.match(text, /Considered {3}Claude: Opus 5\.5, Sonnet 5\.5, Haiku 5\.5$/m);
   assert.match(text, /Codex: {2}gpt-6\.3-astra, gpt-6\.2-sol, gpt-6\.1-terra, gpt-6-luna$/m);
   assert.doesNotMatch(text.split('Not available')[0], /claude-opus-4-8|gpt-5\.9-old|fable/);
-  assert.match(text, /^Not available\n {13}no access \(2\): .*claude-fable-5-1.*claude-fable-5\b/m);
+  // claude-fable-5 has the newer claude-fable-5-1 in the catalog, so only the newest Fable is listed.
+  assert.match(text, /^Not available\n {13}no access \(1\): claude-fable-5-1$/m);
   assert.doesNotMatch(text, /older generation|claude-opus-4-8|claude-sonnet-4-6|gpt-5\.9-old|Left out/, 'older-generation models are not shown at all');
   assert.match(text, /^Approve: {2}kairo team default approve$/m);
   assert.match(text, /^Details: {2}kairo team default --details$/m);
@@ -103,7 +104,7 @@ test('summary: wraps the not-available list and shows no evidence, thresholds, T
   world.access[0].models.push(...Array.from({ length: 30 }, (_, i) => model(`claude-gone-model-${i}`, false)));
   const text = formatDefaultTeamSummary(world, { approval: validApproval });
   assert.ok(text.split('\n').every((line) => line.length <= 100), 'every line fits a terminal');
-  assert.match(text, /no access \(32\)/);
+  assert.match(text, /no access \(31\)/);
   assert.ok(text.includes('claude-gone-model-29'), 'every name is listed');
   assert.doesNotMatch(text, /\b(evidence|threshold|TTL|rank|signals?|confidence|fingerprint)\b/i);
 });
@@ -138,6 +139,23 @@ test('summary: a generation exclusion is never Considered or shown, with an empt
     assert.doesNotMatch(text, /claude-opus-4-8|claude-sonnet-4-6|gpt-5\.9-old|haiku-4-5|older generation/i, `roles ${JSON.stringify(roles)}`);
     assert.match(text, /Considered {3}Claude: Opus 5\.5, Sonnet 5\.5, Haiku 5\.5$/m);
   }
+});
+
+test('summary: a model with a newer model of its lineage in the catalog is never listed, whatever its access', () => {
+  // claude-fable-5-2 is cataloged with unverified access: it is still the newer Fable, so the older ones are shown nowhere.
+  const world = fixture();
+  world.access[0].models.push(model('claude-fable-5-2', false, 'unknown'));
+  const text = formatDefaultTeamSummary(world, { approval: validApproval });
+  assert.doesNotMatch(text, /claude-fable-5-1|claude-fable-5\b(?!-)/);
+  assert.match(text, /access not confirmed \(1\): claude-fable-5-2/);
+  assert.doesNotMatch(text, /no access \(|access expired \(/);
+  // An expired older model with a newer lineage entry is hidden too.
+  const mixed = fixture();
+  mixed.access[0].models.push(model('claude-fable-5-2', false, 'unknown'));
+  mixed.access[0].models.find((row) => row.modelId === 'claude-fable-5').validity = 'expired';
+  const out = formatDefaultTeamSummary(mixed, { approval: validApproval });
+  assert.doesNotMatch(out, /claude-fable-5-1|claude-fable-5\b(?!-)/);
+  assert.match(out, /Considered {3}Claude: Opus 5\.5, Sonnet 5\.5, Haiku 5\.5/);
 });
 
 test('summary: an unseated role blocked by the approval names that cause, not the generation gate', () => {

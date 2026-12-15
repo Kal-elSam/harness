@@ -19,6 +19,14 @@ test("documents CLI-verified Opus/Sonnet 5.5 IDs alongside prior generations", (
   assert.ok(ids.includes("claude-fable-5-1"));
 });
 
+test("documents Claude Fable 5.2 (claude-fable-5-2) exactly once, ahead of the older Fables", () => {
+  const models = readClaudeModels().models;
+  const ids = models.map((model) => model.id);
+  assert.equal(ids.filter((id) => id === "claude-fable-5-2").length, 1);
+  assert.equal(models.find((model) => model.id === "claude-fable-5-2").displayName, "Claude Fable 5.2");
+  assert.ok(ids.indexOf("claude-fable-5-2") < ids.indexOf("claude-fable-5-1"));
+});
+
 test("documents Claude Haiku 5.5 exactly once", () => {
   const ids = readClaudeModels().models.map((model) => model.id);
   assert.equal(ids.filter((id) => id === "claude-haiku-5-5").length, 1);

@@ -24,7 +24,7 @@ import { runTeamCatalogCli } from '../src/global/catalog/catalog-cli.js';
 import { runTeamProvidersCli } from '../src/global/team/providers-cli.js';
 import { parseArgs } from '../src/cli.js';
 
-const HINT = 'claude-fable-5-2';
+const HINT = 'claude-fable-5-9';
 const NOW = Date.parse('2026-11-18T12:00:00.000Z');
 const iso = (ms) => new Date(ms).toISOString();
 const HOUR = 3_600_000;
@@ -220,7 +220,7 @@ test('team route --refresh adds one notice line and an additive JSON field only 
   withHint(state);
   const noted = await run();
   assert.equal(noted.lines.length, 2, noted.lines.join('\n'));
-  assert.match(noted.lines[0], /^Model catalog changed \(claude\): 1 new \(claude-fable-5-2\)/);
+  assert.match(noted.lines[0], /^Model catalog changed \(claude\): 1 new \(claude-fable-5-9\)/);
   assert.match(noted.lines[0], /approved teams? unchanged/i);
   assert.match(noted.lines[0], /kairo team catalog/);
   assert.equal(noted.lines.at(-1), 'Routing inputs refreshed.');
@@ -318,7 +318,7 @@ test('team catalog text separates launchable models from candidates and names th
   assert.match(text, /Listed, not launchable/);
   assert.match(text, /claude-sonnet-5-5.*access=unverified/);
   assert.match(text, /Candidates \(hints: discovered, not routable\)/);
-  assert.match(text, /claude-fable-5-2.*probePolicy=owner_consent/);
+  assert.match(text, /claude-fable-5-9.*probePolicy=owner_consent/);
   assert.match(text, /Last change/);
   assert.match(text, /Pending re-evaluation: yes/);
 });
