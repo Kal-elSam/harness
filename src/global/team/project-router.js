@@ -92,8 +92,10 @@ export function officialTeamRoute({ role, selection, approval = null, seat = nul
   const standingReason = standing && !standing.eligibility.eligible ? standing.eligibility.reason : null;
   const staleEvents = Array.isArray(approval?.staleEvents) ? approval.staleEvents : [];
   const roleScoped = state === "stale" && staleEvents.length > 0 && staleEvents.every((event) =>
-    event && ["model_outside_authorized_set", "effort_outside_authorized_limits"].includes(event.event)
-      && typeof event.role === "string" && event.role.length > 0 && event.role !== role);
+    event && ((["model_outside_authorized_set", "effort_outside_authorized_limits"].includes(event.event)
+      && typeof event.role === "string" && event.role.length > 0 && event.role !== role)
+      || (event.event === "declared_limits_changed" && Array.isArray(event.roles) && event.roles.length > 0
+        && event.roles.every((item) => typeof item === "string" && item.length > 0) && !event.roles.includes(role))));
   const approvalAllowsRole = state === "valid" || roleScoped;
   const authorized = selection?.team === "default" && !selection?.unreadable && approvalAllowsRole && linked && admissionActive;
   // A review seat the selector labelled `alternative` (a different model of the Builder's provider, seated because no other provider is viable and sustainable) is judged by the

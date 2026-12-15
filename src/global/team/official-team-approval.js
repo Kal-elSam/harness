@@ -297,7 +297,7 @@ const windowOf = (value) => (value ?? 'undeclared');
  * nothing now, and a seat on it is already checked by the seat rules. A record approved before the `declared` dimension has nothing to
  * compare and raises none.
  */
-function declaredLimitEvents(approvedDeclared, preset) {
+function declaredLimitEvents(approvedDeclared, preset, alternatives) {
   if (!approvedDeclared || typeof approvedDeclared !== 'object') return [];
   const events = [];
   for (const physicalKey of Object.keys(approvedDeclared).sort()) {
@@ -316,7 +316,13 @@ function declaredLimitEvents(approvedDeclared, preset) {
       changes.contextWindow = { approved: approvedLimits.contextWindow ?? null, current: current.contextWindow };
       details.push(`declared context window ${windowOf(approvedLimits.contextWindow)} changed to ${windowOf(current.contextWindow)}`);
     }
-    if (details.length) events.push({ event: 'declared_limits_changed', physicalKey, changes, detail: `${physicalKey}: ${details.join('; ')}` });
+    if (details.length) {
+      const roles = new Set(Object.keys(alternatives ?? {}).filter((role) => Array.isArray(alternatives[role]) && alternatives[role].includes(physicalKey)));
+      for (const seat of preset?.seats ?? []) {
+        if (seat.available && physicalKeyOf(seat.provider, seat.modelId) === physicalKey) roles.add(seat.role);
+      }
+      events.push({ event: 'declared_limits_changed', physicalKey, roles: [...roles].sort(), changes, detail: `${physicalKey}: ${details.join('; ')}` });
+    }
   }
   return events;
 }
@@ -383,7 +389,7 @@ export function evaluateOfficialApproval(stored, preset) {
       events.push({ event: 'effort_outside_authorized_limits', role: seat.role, physicalKey, effort, detail: `${effort} is outside the authorized efforts ${levels.join(', ') || 'none'}` });
     }
   }
-  events.push(...declaredLimitEvents(approved.declared, preset));
+  events.push(...declaredLimitEvents(approved.declared, preset, approved.alternatives));
   events.sort((a, b) => STALE_EVENTS.indexOf(a.event) - STALE_EVENTS.indexOf(b.event));
   return {
     state: events.length ? APPROVAL_STATE.STALE : APPROVAL_STATE.VALID, version: record.version, approvedAt: record.approvedAt ?? null,
