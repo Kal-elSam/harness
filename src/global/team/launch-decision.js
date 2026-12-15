@@ -141,6 +141,12 @@ export function parseLaunchFacts(raw) {
 
 const MODEL_ALIASES = ['opus', 'sonnet', 'haiku'];
 /** True when the explicit model or alias maps to a candidate model of the scored pool. */
+/**
+ * S2 (M2 recovery): a model the Claude Agent tool itself can carry (an alias, or a Claude model id). The hook declares a model fact only for a launch whose agent is a
+ * Claude one, so such a model is the tool's parameter, never a choice among the seats of the official team: the seat decides the model (see pickRow).
+ */
+export const claudeAgentToolModel = model => typeof model === 'string' && (/^(?:opus|sonnet|haiku|fable)$/i.test(model) || /^claude-/i.test(model));
+
 export function modelRepresentable(model, poolModels) {
   if (!model) return true;
   const wanted = String(model).toLowerCase();
@@ -386,7 +392,11 @@ function pickRow(facts, evidence) {
   const exhausted = new Set(sets.confirmedExhausted);
   const originalExhausted = original ? exhausted.has(original) : exhausted.size > 0;
   const unreadable = evidence.exhaustion.state === 'unreadable';
-  const unrepresentable = facts.model !== null && evidence.qualification.state === 'ok' && !modelRepresentable(facts.model, evidence.qualification.poolModels);
+  // S2 (M2 recovery): a LINKED launch of an official seat that carries a Claude Agent-tool model outside the seat's pool is governed by the seat, not refused for it. A Codex seat is
+  // redirected to its bridge and a Claude seat to its own model (the redirect target is the route's pair, so the requested model never runs). Every other model (a non-Claude id), the
+  // project team, an unlinked launch and the independence rows P8 to P12 behave exactly as before.
+  const seatGoverned = facts.model !== null && evidence.qualification.state === 'ok' && evidence.qualification.officialTeam === true && cls.identity === 'linked' && claudeAgentToolModel(facts.model);
+  const unrepresentable = facts.model !== null && evidence.qualification.state === 'ok' && !seatGoverned && !modelRepresentable(facts.model, evidence.qualification.poolModels);
   const pick = (id, extra = {}) => ({ row: id, ...MATRIX[id], cls, sets, ...extra });
   const requiredSet = sets.qualified ? sets.qualified.filter(p => !sets.s5Excluded.includes(p) && !exhausted.has(p)) : null;
   // The exact provider/model pair of the original must be the scored candidate of its provider: another model of the same provider qualifying does not make this one eligible.
@@ -399,7 +409,7 @@ function pickRow(facts, evidence) {
   if (cls.admissionBound && cls.identity === 'task_unreadable') return pick('P5');
   if (cls.linkedReviewer && unrepresentable) return pick('P6');
   // L13 item 3: with the official team selected, a linked launch asking for a model outside its pool has no authorized route in that team,
-  // as team exec refuses it: P17, never a continuity keep. The project team, or no selection, keeps P7 exactly as before.
+  // as team exec refuses it: P17, never a continuity keep. The project team, or no selection, keeps P7 exactly as before. A Claude Agent-tool model is not such a request (seatGoverned above).
   if (!cls.linkedReviewer && unrepresentable && !originalExhausted) return cls.identity === 'linked' && evidence.qualification.officialTeam === true ? pick('P17', { outsideOfficialPool: true }) : pick('P7');
   if (cls.linkedReviewer && unreadable && requiredSet && requiredSet.length > 0) return pick('P8');
   if (cls.linkedReviewer && sets.scorerFailed) return pick('P9');
