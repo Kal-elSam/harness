@@ -237,7 +237,10 @@ function officialSeats(roles, recommended, conditional, provisional, unavailable
         nativeAgent: { agent: null, reasonCode: LAUNCH_REASON.NO_SEAT, reason: `${LAUNCH_REASON.NO_SEAT}: the role has no eligible candidate` },
         nativeAgentCoverage: providers, ...view, contextMinimum: view.contextMinimum ?? null, authorized: false };
     }
-    const native = providers?.[held.provider] ?? { nativeAgent: null, reasonCode: LAUNCH_REASON.NO_NATIVE_AGENT, reason: `${LAUNCH_REASON.NO_NATIVE_AGENT}: no existing native agent maps to ${role} on ${held.provider}` };
+    // M2 S1: the agent the route hands the launch hook is the agent of the seat's own launch verdict (a role-named agent, the kairo-claude transport or the
+    // kairo-codex bridge), so the route and the hook admit the same launch. A seat whose verdict is not launchable keeps the static mapping (or its reason).
+    const mapped = providers?.[held.provider] ?? { nativeAgent: null, reasonCode: LAUNCH_REASON.NO_NATIVE_AGENT, reason: `${LAUNCH_REASON.NO_NATIVE_AGENT}: no existing native agent maps to ${role} on ${held.provider}` };
+    const native = held.launch?.launchable === true && held.launch.agent ? { nativeAgent: held.launch.agent, reasonCode: null, reason: null } : mapped;
     const candidate = candidates.find((row) => row.provider === held.provider && row.modelId === held.modelId) ?? null;
     const measured = (candidate?.configurations ?? []).filter((row) => row.label === 'measured').map((row) => row.configurationKey);
     // L8, two levels. Physical: the shared selector's orientative ranking of the physical model with every attached signal (its tier is the

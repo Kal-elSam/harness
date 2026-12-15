@@ -106,6 +106,17 @@ const seatText = (seat) => `${seat.provider}/${seat.modelId}`;
  * `strictAgent` is the canonical agent name of the role (roleAgentName). Neither the seat nor the agent is ever changed.
  */
 export function resolveSeatLaunch({ seat, strictAgent, installedAgents = new Map(), userAgents = new Set(), roleCatalog }) {
+  // M2 S1: a seat on a provider with a governed bridge (Codex) launches through that bridge for every role the launch policy lets it serve, whether or not a
+  // role-named kairo-<role> agent is installed: that agent is a Claude agent definition and cannot run a Codex seat, and the route hands the hook the bridge.
+  // A delivering role never launches through a bridge (MA55); it keeps the verdict it had.
+  const bridge = GOVERNED_BRIDGE_FOR_PROVIDER[seat.provider] ?? null;
+  const seatPermission = roleCatalog?.registry?.[mappedRole(seat.role)]?.permission ?? roleCatalog?.registry?.[seat.role]?.permission ?? null;
+  if (bridge && seatPermission !== DELIVERY_PERMISSION) {
+    const known = new Set([...userAgents, ...installedAgents.keys()]);
+    if (known.has(bridge) && evaluateAgentLaunch(bridge, roleCatalog, known).allowed === true) {
+      return { agent: bridge, source: 'governed-bridge', launchable: true, modelPinned: false, pinnedModel: null, reasonCode: null, reason: null };
+    }
+  }
   const launch = resolveSeatLaunchOwn({ seat, strictAgent, installedAgents, userAgents, roleCatalog });
   if (launch.launchable || ![LAUNCH_REASON.NO_NATIVE_AGENT, LAUNCH_REASON.NOT_INSTALLED].includes(launch.reasonCode)) return launch;
   // L2 U4: no agent exists for this role on the seat's provider. A Claude seat then runs through the contained transport `kairo-claude`, which

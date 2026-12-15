@@ -172,9 +172,10 @@ async function preset(t, { agents = NATIVE_KIT, withIndices = true, wrappers = [
 const seatsOf = (result) => [...result.recommended, ...result.conditional, ...result.provisional];
 // What the fixture kit pins: team-builder sonnet, team-test-runner haiku, both Codex wrappers gpt-6.1-sol.
 const expectedLaunchable = (seat) => {
+  // M2 S1: every non-delivering Codex seat launches through the installed kairo-codex bridge (it holds no model, so the seat model never matters).
+  if (seat.provider === 'codex') return roleCatalog.registry[seat.role]?.permission !== 'authorized-delivery';
   const agent = NATIVE_AGENT_FOR_SEAT[seat.role]?.[seat.provider];
   if (!agent) return false;
-  if (seat.provider === 'codex') return seat.modelId === 'gpt-6.1-sol';
   return new RegExp(`^claude-${agent === 'team-builder' ? 'sonnet' : 'haiku'}-`).test(seat.modelId);
 };
 
