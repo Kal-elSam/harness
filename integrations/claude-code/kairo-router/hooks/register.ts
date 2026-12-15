@@ -422,7 +422,9 @@ async function readPacing($: EngineInterface, cwd?: string): Promise<Pacing | un
   } catch { return undefined }
 }
 
-type PlanRow = { cell?: { id: string, name: string } | null, seatKind?: 'lead' | 'worker', role: string, provider: string | null, modelId: string | null, displayName: string | null, decision: string, waitUntil?: string | null, why?: string, independence?: string, launchDenial?: string }
+type PlanRow = { cell?: { id: string, name: string } | null, seatKind?: 'lead' | 'worker', role: string, provider: string | null, modelId: string | null, displayName: string | null, decision: string, waitUntil?: string | null, why?: string, independence?: string, launchDenial?: string, seat?: PlanSeat }
+// The approved official seat the routes command carries beside a row (display only; the row's own model stays null while the route is blocked).
+type PlanSeat = { available?: boolean, provider?: string | null, model?: string | null, effort?: string | null, state?: string, waitsForTask?: boolean }
 type TeamPlan = { rows: PlanRow[], fingerprint: string, orchestrator?: { role: string, model: string, permission: string } }
 // What the routes command said: a plan, "none" (it answered status none with no rows: no team or plan configured), or
 // "unavailable" (it failed, timed out, printed malformed output, or answered something that fits neither case).
@@ -502,6 +504,8 @@ const roleName = (row: PlanRow): string => {
 // Pane rows for the plan state (OD-MVP-M17 final adjustment). The diagnostic command reads the team state and is for the pane only.
 export const PLAN_NOT_CONFIGURED = 'Plan not configured'
 export const NO_ELIGIBLE_ROUTES = 'No eligible routes'
+// Shown once, under the table, instead of the same long reason on every role that waits for a linked task (same sentence as kairo team routes).
+export const TASK_LINK_FOOTER = 'Roles run when a task is linked (Kairo-Task-Id).'
 const PLAN_DIAGNOSTIC = 'kairo team onboarding --json'
 export function planTable(plan: TeamPlan, reasonChars = MAX_REASON_CHARS): string {
   // One line per row, or null when the row has no usable role.
@@ -510,10 +514,16 @@ export function planTable(plan: TeamPlan, reasonChars = MAX_REASON_CHARS): strin
     if (!role) return null
     const name = usable(row.displayName) || usable(row.modelId)
     const provider = usable(row.provider)
-    const target = name && provider ? `${name} (${provider})` : name || provider || 'not assigned'
+    // A blocked official route carries no model, but its approved seat does: show that seat, never "not assigned".
+    const seat = seatOnly(row)
+    const seatModel = usable(seat?.model)
+    const seatTarget = !seat ? '' : seat.available === false ? 'no eligible model'
+      : seatModel ? `${seatModel} (${[usable(seat.provider), usable(seat.effort)].filter(Boolean).join(', ')})` : ''
+    const target = seatTarget || (name && provider ? `${name} (${provider})` : name || provider || 'not assigned')
     const decision = typeof row.decision === 'string' ? row.decision.trim() : ''
     const reason = () => oneLineReason(row.why, reasonChars) || 'No information'
     const state = row.launchDenial ? `unlaunchable: ${oneLineReason(row.launchDenial, reasonChars)}`
+      : seatTarget && oneLineReason(seat?.state, reasonChars) ? oneLineReason(seat?.state, reasonChars)
       : decision === 'ROUTED' ? (row.independence === 'builder-provider' || row.why?.includes('Not provider-independent:') ? 'routed (not independent)' : 'routed')
       : /^WAIT(_[A-Z_]+)?$/.test(decision)
         ? (row.waitUntil && Number.isFinite(Date.parse(row.waitUntil))
@@ -549,7 +559,20 @@ export function planTable(plan: TeamPlan, reasonChars = MAX_REASON_CHARS): strin
     for (const { line } of [...cell.rows.filter(i => i.row.seatKind === 'lead'), ...cell.rows.filter(i => i.row.seatKind !== 'lead')]) lines.push(`  ${line}`)
   }
   if (other.length) lines.push('Other', ...other.map(i => `  ${i.line}`))
+  if (drawn.some(({ row }) => seatOnly(row)?.waitsForTask === true)) lines.push(TASK_LINK_FOOTER)
   return lines.join('\n')
+}
+// The seat a row shows in place of a model: only a row that has no model and no provider of its own.
+function seatOnly(row: PlanRow): PlanSeat | undefined {
+  return !usable(row.displayName) && !usable(row.modelId) && !usable(row.provider) && row.seat && typeof row.seat === 'object' ? row.seat : undefined
+}
+// The pane's closing note when nothing can run. When the only cause is the missing linked task (a role with no eligible model is not a cause of its own),
+// the task footer under the table already says so and "No eligible routes" would repeat it.
+export function noEligibleRoutes(plan: TeamPlan): string[] {
+  if (plan.rows.some(row => row?.decision === 'ROUTED' && !row.launchDenial)) return []
+  const waits = plan.rows.some(row => row && seatOnly(row)?.waitsForTask === true)
+  const other = plan.rows.filter(row => row && seatOnly(row)?.waitsForTask !== true && seatOnly(row)?.available !== false)
+  return waits && !other.length ? [] : [NO_ELIGIBLE_ROUTES]
 }
 // Static sentences of the per-prompt router context, exported so the context budget can measure them.
 export const PLAN_TABLE_SENTENCE = 'Inline steps run as Orchestrator (session model); delegated steps must use these rows.'
@@ -1398,7 +1421,7 @@ export const register: Register = (on, options = {}) => {
     await setPane($, {
       quota: snapshot ? quotaLines(snapshot, plan) : [],
       quotaMeta: snapshot ? { at: typeof snapshot.quotaObservedAt === 'string' ? snapshot.quotaObservedAt : null, stale: snapshot.stale === true } : null,
-      plan: paneTable ? [...paneTable.split('\n'), ...(plan!.rows.some(row => row?.decision === 'ROUTED' && !row.launchDenial) ? [] : [NO_ELIGIBLE_ROUTES])]
+      plan: paneTable ? [...paneTable.split('\n'), ...noEligibleRoutes(plan!)]
         : read.state === 'none' ? [`${PLAN_NOT_CONFIGURED} (check: ${PLAN_DIAGNOSTIC})`] : [], verdicts,
     })
     if (plan && table) {

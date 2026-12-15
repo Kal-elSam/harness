@@ -2,13 +2,16 @@
 import { createHash } from 'node:crypto';
 import { resolveHomeDir } from '../paths.js';
 import { readTeamRoutes } from './routing-input-cache.js';
+import { seatDisplay } from './team-routes-view.js';
 
 const isoOrNull = value => Number.isFinite(value) ? new Date(value).toISOString() : null;
 
 export function routeRow(route) {
+  // Additive display fact: the approved official seat, present only for a route of the official team (never read by the fingerprint).
+  const seat = seatDisplay(route);
   return { role: route.role, provider: route.provider ?? null, modelId: route.model?.modelId ?? null,
     displayName: route.model?.displayName ?? null, decision: route.decision,
-    waitUntil: isoOrNull(route.admission?.waitUntil), why: route.why ?? route.message ?? '' };
+    waitUntil: isoOrNull(route.admission?.waitUntil), why: route.why ?? route.message ?? '', ...(seat ? { seat } : {}) };
 }
 
 /** Changes only when a role, provider, model, decision or waitUntil changes (never `why`). */

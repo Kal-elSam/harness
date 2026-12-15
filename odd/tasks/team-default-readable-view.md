@@ -15,9 +15,12 @@ S6. Owner: "claude-fable-5-1, claude-fable-5 som versioens viejas tambien ya est
 - S6b. The summary view never lists a model that has a newer model of the same lineage in the catalog, under Considered or Not available, whatever its access (helper `hasNewerLineageEntry` in generation-competitiveness.js, catalog only, no access proof; used only by the summary). The generation gate's selection is unchanged.
 - S6c. The official approval does not go stale by cataloging the new id (approval-policy-stability tests).
 
+S7. Owner: "tamnbien esto que se ve todo mal y dsornado sin etnederse absolutamente nada" (the Kairo pane and the per-prompt team tree: every role "not assigned" with the same long reason, then "No eligible routes"). The pane, the per-prompt table and `kairo team routes` show per role the approved seat's model, provider and effort (Opus 5.5 (Claude, high)) and a short state (`ready`, `blocked: <short reason>`, `no eligible model`); the same long reason appears once as the footer "Roles run when a task is linked (Kairo-Task-Id)."; "not assigned" never appears for a role with an approved seat; the footer replaces "No eligible routes" when the missing task is the only cause; "Running:" and "Verdicts:" lines stay. JSON rows and fingerprints unchanged except one additive `seat` field on official-team rows (display only, not in the fingerprint).
+
 ## Tasks
 
 - T1 (S1-S4) inline/delegated writer: status in progress; RED test/team-default-summary.test.js, then implement formatDefaultTeamSummary + `--details` flag.
+- T-pane (S7) inline: done. team-routes-view.js (seatDisplay, seatTarget, TASK_LINK_FOOTER, tree), team-plan.js (additive `seat`), register.ts (planTable, noEligibleRoutes). Tests: test/team-routes-readable.test.js (4), register.test.ts (3).
 
 ## Log
 
@@ -32,3 +35,6 @@ L3 (2026-12-15) owner request, verbatim: "el acceso es una cosa, pero kairo debe
 
 L4 (2026-12-15) owner request, verbatim: "claude-fable-5-1, claude-fable-5 som versioens viejas tambien ya esta fable 5.2" and "ahora, estan ocultas, pero kairo realmetne no las toamra encuenta?"
 - S6 added above. Cause: DOCUMENTED_MODELS lacked claude-fable-5-2, so no newer Fable existed in the catalog and the two old ids showed under "Not available". Side effect pinned in tests: claude-fable-5 is now also hidden when claude-fable-5-1 is cataloged.
+
+L5 (2026-12-15) owner request, verbatim: "tamnbien esto que se ve todo mal y dsornado sin etnederse absolutamente nada"
+- S7 added above. Cause: a blocked official route has provider/model null, so the pane printed "not assigned" plus the route's long `why` per role. The approved seat (routes carry `officialTeam.seat`) was never surfaced. Wording and names reuse formatDefaultTeamSummary (Opus 5.5, gpt-6.1-terra, Claude/Codex, effort). Model-label regex duplicated in team-routes-view.js because default-preset.js does not export modelLabel (outside this unit's surface).

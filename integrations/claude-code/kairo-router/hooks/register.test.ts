@@ -5231,3 +5231,46 @@ test('U2 (batch 2): the contained P12 transport is bound with handoverContained;
   await bashBy($, 'k-1', bridgeBash(digest))
   expect(w.guards.at(-1)).toMatchObject({ callerAgent: 'kairo-claude', handoverBound: true, handoverContained: true })
 })
+
+// Owner: "tamnbien esto que se ve todo mal y dsornado sin etnederse absolutamente nada". A blocked official route carries no model, but its approved seat
+// does: the pane and the context show model, provider, effort and a short state, the long reason once as a footer, never "not assigned".
+const seatRow = (role: string, seat: Record<string, unknown> | undefined, extra: Record<string, unknown> = {}) => ({
+  role, provider: null, modelId: null, displayName: null, decision: 'OFFICIAL_TEAM_BLOCKED', waitUntil: null,
+  why: 'The official default team is selected and approved, but routing requires a linked task and active admission in this project. Approval alone grants no execution.',
+  cell: { id: 'design', name: 'Design' }, seatKind: 'worker', ...(seat ? { seat } : {}), ...extra,
+})
+const readySeat = (model: string, provider: string, effort: string) => ({ available: true, provider, model, effort, state: 'ready', waitsForTask: true })
+const seatPlan = { fingerprint: 'seats', orchestrator: { role: 'Master Orchestrator', model: 'session model', permission: 'read-only' }, rows: [
+  seatRow('Technical Lead', readySeat('Opus 5.5', 'Claude', 'high')),
+  seatRow('Explorer', readySeat('gpt-6.1-terra', 'Codex', 'low')),
+  seatRow('Security Reviewer', { available: false, provider: null, model: null, effort: null, state: 'unavailable', waitsForTask: false }),
+] }
+test('pane and context show each approved seat with model, provider, effort and state, and the task footer once', async ($, on) => {
+  const w = t6World(on, () => ok(seatPlan))
+  await $.session.start({ cwd: '/tmp/project' })
+  await $.prompt.submit({ text: 'build' })
+  for (const text of [(w.prompts[0].context as string[]).join('\n'), await renderPane($)]) {
+    expect(text).toContain('Technical Lead | Opus 5.5 (Claude, high) | ready')
+    expect(text).toContain('Explorer | gpt-6.1-terra (Codex, low) | ready')
+    expect(text).toContain('Security Reviewer | no eligible model | unavailable')
+    expect(text).not.toContain('not assigned')
+    expect(text).not.toContain('Approval alone grants no execution')
+    expect(text.split('Roles run when a task is linked (Kairo-Task-Id).')).toHaveLength(2)
+  }
+  // The only cause is the missing task: the footer replaces "No eligible routes" in the pane.
+  expect(await renderPane($)).not.toContain('No eligible routes')
+})
+test('a blocked seat that is not the missing task shows a short blocked state and keeps No eligible routes', async ($, on) => {
+  const stale = { available: true, provider: 'Claude', model: 'Opus 5.5', effort: 'high', state: 'blocked: approval out of date', waitsForTask: false }
+  const w = t6World(on, () => ok({ ...seatPlan, rows: [seatRow('Technical Lead', stale)] }))
+  await $.session.start({ cwd: '/tmp/project' })
+  await $.prompt.submit({ text: 'build' })
+  const pane = await renderPane($)
+  expect(pane).toContain('Technical Lead | Opus 5.5 (Claude, high) | blocked: approval out of date')
+  expect(pane).toContain('No eligible routes')
+  expect(pane).not.toContain('Roles run when a task is linked')
+  expect((w.prompts[0].context as string[]).join('\n')).not.toContain('Roles run when a task is linked')
+})
+test('a row without a seat (older core, project team) renders exactly as before', () => {
+  expect(planTable({ fingerprint: 'x', rows: [seatRow('Builder', undefined)] } as never)).toContain('Builder | not assigned | ')
+})
