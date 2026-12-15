@@ -20,10 +20,11 @@ import { readFileSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import { resolveHomeDir } from "../paths.js";
 import {
-  classifyInstallation, deactivateManagedProject, inspectManagedRuntime, installManagedRuntime, ManagedRollbackRefusedError, ManagedRuntimeError,
+  classifyInstallation, deactivateManagedProject, inspectManagedRuntime, installManagedRuntime, ManagedRollbackRefusedError, ManagedRuntimeError, managedPaths,
   previewManagedInstall, reconcileInstructions, retryInstructions, rollbackManagedRuntime, verifyManagedDistribution
 } from "./managed-runtime.js";
 import { detectLegacyInstall, ownsLegacyAgent, ownsLegacyWrapper } from "./legacy-migration.js";
+import { inspectPathKairo, pathKairoWarning } from "./managed-launcher.js";
 
 export const RUNTIME_ACTIONS = Object.freeze(["status", "detect", "install", "migrate", "deactivate", "rollback"]);
 const HOST_OPTIONS = "[--rebind-user-wrappers] [--activate-codex-guard]";
@@ -79,10 +80,12 @@ const failureText = (error, noun) => [
 
 const absolute = (path, cwd) => (isAbsolute(path) ? path : resolve(cwd, path));
 
-function statusView(homeDir) {
+function statusView(homeDir, env = process.env) {
   const inspected = inspectManagedRuntime({ homeDir });
   const installation = classifyInstallation({ homeDir });
   const runtime = inspected.runtime ?? null;
+  const pathKairo = inspectPathKairo({ homeDir, env });
+  const warning = pathKairoWarning(pathKairo);
   return {
     schema: "kairo.runtime-status/v1", state: inspected.state, installation: installation.kind, statePath: inspected.statePath,
     ...(inspected.reason ? { reason: inspected.reason } : {}),
@@ -90,7 +93,9 @@ function statusView(homeDir) {
     ...(installation.legacyEvidence ? { legacyEvidence: installation.legacyEvidence } : {}),
     ...(runtime ? { runtime: { packageName: runtime.packageName, packageVersion: runtime.packageVersion, pluginVersion: runtime.pluginVersion,
       sourceCommit: runtime.sourceCommit, archiveSha256: runtime.archiveSha256, runtimeRoot: runtime.runtimeRoot, cliPath: runtime.cliPath,
-      nodePath: runtime.nodePath, projectDir: runtime.claude?.projectDir ?? null } } : {})
+      nodePath: runtime.nodePath, projectDir: runtime.claude?.projectDir ?? null } } : {}),
+    pathKairo,
+    ...(warning ? { warnings: [warning] } : {})
   };
 }
 
@@ -100,8 +105,20 @@ const packageVersionOf = () => { try { return JSON.parse(readFileSync(new URL(".
 function detectView(detected) {
   const traces = Boolean(detected.cli.onPath || detected.plugin.installed || detected.agents.remove.length || detected.agents.keep.length || detected.agents.foreign.length
     || detected.managed.installation === "legacy" || detected.legacyWrappers?.length);
-  return { ...detected, legacyInstall: detected.legacyUnmigrated && traces };
+  const warning = pathKairoWarning(detected.pathKairo);
+  return { ...detected, legacyInstall: detected.legacyUnmigrated && traces, ...(warning ? { warnings: [warning] } : {}) };
 }
+
+// The kairo that PATH resolves against the managed launcher, and the warning when it is not the launcher.
+const pathKairoLines = (pathKairo, warnings = []) => [
+  `Kairo on PATH: ${pathKairo.path ? `${pathKairo.path}${pathKairo.target && pathKairo.target !== pathKairo.path ? ` -> ${pathKairo.target}` : ""} (${pathKairo.managed ? "the managed launcher" : "NOT the managed launcher"})` : `none (the managed launcher is ${pathKairo.launcher})`}`,
+  ...warnings.map((warning) => `Warning: ${warning}`)
+];
+// A planned change as one preview line; the PATH kairo rebind names its launcher (`rewrite <PATH kairo> -> <launcher>`).
+const changeLine = (entry) => `  ${entry.change.padEnd(7)} ${entry.path}${entry.to ? ` -> ${entry.to}` : ""}`;
+const keptPathKairoLines = (kept = []) => kept.map(({ path, reason }) => `  kept    ${path} (${reason})`);
+const pathKairoResultLines = (result, homeDir) => (!result ? [] : result.action === "rewrite"
+  ? [`  rebound ${result.path} -> ${managedPaths(homeDir).launcherPath}`] : [`  kept    ${result.path} (${result.reason})`]);
 
 const wrapperProvenance = (entry) => (entry.provenance.kind === "file" ? "plain file" : `${entry.provenance.kind} ${entry.provenance.link} -> ${entry.provenance.target}`);
 const wrapperLine = (entry) => `  ${entry.name} (${entry.incompatibility.kind === "fixed-model" ? `${entry.incompatibility.provider} fixed model ${entry.incompatibility.model}` : `${entry.incompatibility.provider} fixed model rule: ${entry.incompatibility.models.join(", ")}`}; ${wrapperProvenance(entry)})${entry.reappeared ? " [reappeared after a skillshare sync; was retired by a migration]" : ""}${entry.retirable ? "" : ` [not retirable: ${entry.retirableReason}]`}`;
@@ -111,6 +128,7 @@ function detectText(view) {
   return [
     `Legacy install: ${view.legacyInstall ? "yes" : "no"}`,
     `Global CLI: ${view.cli.onPath ? `${view.cli.onPath}${view.cli.resolved && view.cli.resolved !== view.cli.onPath ? ` -> ${view.cli.resolved}` : ""}` : "none on PATH"}`,
+    ...pathKairoLines(view.pathKairo, view.warnings),
     `Legacy plugin ${view.plugin.id}: ${view.plugin.installed ? `installed ${view.plugin.installedVersion ?? "unknown version"}, loaded CLI ${view.plugin.loadedVersion ?? "unknown"}${view.plugin.mismatch ? " (version mismatch)" : ""}` : "not installed"}`,
     `Managed runtime: ${view.managed.state} (installation: ${view.managed.installation})`,
     ...agentLine("Legacy kit agents to remove", view.agents.remove),
@@ -129,6 +147,7 @@ function statusText(view) {
   }
   if (view.reason) lines.push(`  ${view.reason}`);
   lines.push(`  state file ${view.statePath}`);
+  lines.push(...pathKairoLines(view.pathKairo, view.warnings).map((line) => `  ${line}`));
   return lines.join("\n");
 }
 
@@ -148,10 +167,11 @@ export async function runRuntimeCli(options, deps = {}) {
     return createClaudeCliRunner();
   };
   const action = options.runtimeAction;
-  const hostOptions = { rebindUserWrappers: options.runtimeRebindUserWrappers, activateCodexGuard: options.runtimeActivateCodexGuard };
+  const env = deps.env ?? process.env;
+  const hostOptions = { rebindUserWrappers: options.runtimeRebindUserWrappers, activateCodexGuard: options.runtimeActivateCodexGuard, env };
 
   if (action === "status") {
-    const view = statusView(homeDir);
+    const view = statusView(homeDir, env);
     print(view, statusText(view));
     return view.state === "valid" || view.state === "absent" ? 0 : 1;
   }
@@ -170,13 +190,14 @@ export async function runRuntimeCli(options, deps = {}) {
       } catch (error) { err(error.message); return 1; }
       const current = statusView(homeDir);
       const preview = { schema: "kairo.runtime-install/v1", action: "preview", applied: false, archivePath, receiptPath, projectDir,
-        changes: plan.changes, nativeSteps: plan.nativeSteps,
+        changes: plan.changes, ...(plan.kept ? { kept: plan.kept } : {}), nativeSteps: plan.nativeSteps,
         distribution: { packageName: receipt.packageName, packageVersion: receipt.packageVersion, pluginVersion: receipt.plugin?.version ?? null,
           sourceCommit: receipt.sourceCommit, archiveSha256: receipt.archive.sha256 }, current: { state: current.state, installation: current.installation } };
       print(preview, [`Preview: install ${receipt.packageName} ${receipt.packageVersion} (plugin ${receipt.plugin?.version ?? "unknown"}, commit ${receipt.sourceCommit}) for ${projectDir}.`,
         `  The distribution matches its receipt. Current managed runtime: ${current.state}.`,
-        ...plan.changes.map(entry => `  ${entry.change.padEnd(7)} ${entry.path}`),
+        ...plan.changes.map(changeLine),
         ...plan.nativeSteps.map(step => `  claude  ${step}`),
+        ...keptPathKairoLines(plan.kept),
         "  Nothing was written. Run again with --yes to install (recovers interrupted transactions first, registers the router plugin for this project)."].join("\n"));
       return 0;
     }
@@ -186,6 +207,7 @@ export async function runRuntimeCli(options, deps = {}) {
       print(value, [`Managed runtime ${result.action}: ${result.runtimeRoot}`,
         ...(result.previousRuntimeRoot ? [`  previous runtime ${result.previousRuntimeRoot}`] : []),
         ...(result.recovered?.length ? [`  recovered ${result.recovered.length} interrupted transaction(s) first`] : []),
+        ...pathKairoResultLines(result.pathKairo, homeDir),
         ...(result.journal ? [`  journal ${result.journal}`] : [])].join("\n"));
       return 0;
     } catch (error) {
@@ -227,12 +249,13 @@ export async function runRuntimeCli(options, deps = {}) {
         const plan = await previewManagedInstall({ homeDir, receipt, receiptSha256, projectDir, ...hostOptions });
         const changes = [...plan.changes, ...detected.agents.remove.map(({ name, path, reason }) => ({ path, change: "remove", kind: "legacy-agent", name, reason })),
           ...wrappers.filter((entry) => asked.includes(entry.name)).map(({ name, path, reason }) => ({ path, change: "retire", kind: "legacy-wrapper", name, reason }))];
-        const value = { schema, action: "preview", applied: false, archivePath, receiptPath, projectDir, changes, nativeSteps: plan.nativeSteps, ...report, ...(candidates.length ? { candidates } : {}),
+        const value = { schema, action: "preview", applied: false, archivePath, receiptPath, projectDir, changes, ...(plan.kept ? { kept: plan.kept } : {}), nativeSteps: plan.nativeSteps, ...report, ...(candidates.length ? { candidates } : {}),
           distribution: { packageName: receipt.packageName, packageVersion: receipt.packageVersion, pluginVersion: receipt.plugin?.version ?? null, sourceCommit: receipt.sourceCommit },
           current: { state: detected.managed.state, installation: detected.managed.installation } };
         print(value, [`Preview: migrate to ${receipt.packageName} ${receipt.packageVersion} (plugin ${receipt.plugin?.version ?? "unknown"}) for ${projectDir}.`,
-          ...changes.map((entry) => `  ${entry.change.padEnd(7)} ${entry.path}`),
+          ...changes.map(changeLine),
           ...plan.nativeSteps.map((step) => `  claude  ${step}`),
+          ...keptPathKairoLines(plan.kept),
           ...report.preserved.map((entry) => `  kept    ${entry.path} (${entry.reason})`),
           ...candidateLines,
           "  Nothing was written. Run again with --yes to migrate in one journaled transaction (kairo runtime rollback --yes restores every change)."].join("\n"));
@@ -254,6 +277,7 @@ export async function runRuntimeCli(options, deps = {}) {
         ...value.preserved.map((entry) => `  kept    ${entry.path} (${entry.reason})`),
         ...candidateLines,
         ...(result.recovered?.length ? [`  recovered ${result.recovered.length} interrupted transaction(s) first`] : []),
+        ...pathKairoResultLines(result.pathKairo, homeDir),
         ...(result.journal ? [`  journal ${result.journal}`] : []),
         ...(migrated ? [`  ${nextStep}`] : [])].join("\n"));
       return 0;

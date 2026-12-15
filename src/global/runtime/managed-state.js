@@ -30,7 +30,10 @@ export function managedPaths(homeDir) {
     statePath: join(root, "runtime.json"),
     runtimesDir: join(root, "runtimes"),
     journalDir: join(root, "journal"),
-    lockPath: join(root, "install.lock")
+    lockPath: join(root, "install.lock"),
+    // The stable launcher (managed-launcher.js): `<harness home>/managed/bin/kairo` reads runtime.json at each call and runs the active runtime.
+    binDir: join(root, "bin"),
+    launcherPath: join(root, "bin", "kairo")
   };
 }
 

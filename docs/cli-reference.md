@@ -4553,11 +4553,58 @@ kairo runtime rollback [--yes] [--json]
 These commands are thin wrappers over `src/global/runtime/managed-runtime.js`
 (described below); every decision stays in that module.
 
+### Stable launcher and the `kairo` on PATH
+
+`kairo runtime install` and `kairo runtime migrate` also write the stable
+launcher `<harness home>/managed/bin/kairo` (usually `~/.harness/managed/bin/kairo`)
+and rebind the `kairo` on PATH to it, in the same journaled transaction. The
+launcher is a small POSIX shell script that holds only the absolute node path
+and the harness paths fixed when it was written (every install rewrites it when
+they change, quoted so any path works) and runs an embedded validator with that
+node. At every call the validator reads `runtime.json` with a real JSON parser,
+checks the schema, compatibility and the runtime identity, requires the real
+path of the runtime to be a direct child of the real `managed/runtimes`
+directory, and only then runs `<nodePath> <runtimeRoot>/bin/kairo.js "$@"` of
+the active runtime with inherited stdio and exit code, so the PATH `kairo` never
+has to be re-pointed after an install, update or rollback. It needs no hook, no
+Claude session and no other Kairo command, so `runtime status|install|rollback`
+always work through it. It is fail-closed: a missing, unreadable, truncated,
+corrupt or incompatible `runtime.json`, a runtime outside `managed/runtimes`, or
+a CLI, node or identity that is missing or does not match the state, stops with a
+message on stderr and exit 78 and runs nothing; it never falls back to another
+`kairo`.
+
+- The preview lists the file (`add <harness home>/managed/bin/kairo`) and the
+  rebind as `rewrite <PATH kairo> -> <harness home>/managed/bin/kairo`
+  (JSON `changes` entries of kind `launcher` and `path-kairo`, the latter with
+  `to`). `--yes` writes the launcher after the managed state and replaces the PATH
+  `kairo` with a symlink to it after every host step succeeded; a failed step
+  rolls both back.
+- The PATH `kairo` is the first executable `kairo` on `PATH`, the same lookup
+  `runtime detect` reports as `cli`. It is replaced only when it is not already
+  the launcher AND it is Kairo's own: a symlink into an
+  `@kal-elsam/kairo-runtime` install (or into a managed runtime directory), or a
+  file carrying the launcher marker, located inside the home with no symlinked
+  directory above it. Anything else (another install, a dev checkout link, a file
+  you wrote, a `kairo` outside the home) is kept and reported as
+  `kept <path> (reason)` (`kept` in the JSON preview, `pathKairo` with
+  `action: keep` in the result); it is never overwritten.
+- `runtime rollback` restores the original symlink text, or the original file
+  bytes and mode, and removes the launcher and its directory. A PATH `kairo` or
+  launcher you changed after the install is kept and reported, never overwritten,
+  and a journal that names anything else than a `kairo` inside the home with a
+  Kairo pre-image is refused before any write. A repeat of the install changes
+  nothing and writes no journal.
+- `runtime status` and `runtime detect` report `pathKairo` (`path`, `target`,
+  `managed`, `launcher`) and, when the PATH `kairo` exists but is not the managed
+  launcher, a `warnings` entry and a `Warning:` line in the text output.
+
 - `runtime status` is read-only: the managed state (`valid`, `absent`,
   `corrupt` or `incompatible`, with its reason), the installation kind
   (`managed`, `legacy`, `none` or `inconsistent`), the state file and, when
   valid, the bound package, plugin version, source commit, archive digest,
-  runtime root and project. JSON schema `kairo.runtime-status/v1`. It writes
+  runtime root and project, and `pathKairo` against the managed launcher (see
+  above). JSON schema `kairo.runtime-status/v1`. It writes
   nothing and runs nothing; exit 1 when the state is `corrupt` or
   `incompatible`.
 - `runtime install` installs or updates the managed runtime for one project

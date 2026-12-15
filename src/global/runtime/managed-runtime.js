@@ -10,7 +10,7 @@
 //   incompatible the state names another managed-runtime compatibility
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, readdirSync, statSync } from "node:fs";
-import { link as hardLink, lstat, mkdir, open, readFile, readdir, readlink, realpath, rename, rm, symlink } from "node:fs/promises";
+import { link as hardLink, lstat, mkdir, open, readFile, readdir, readlink, realpath, rename, rm, rmdir, symlink } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { extractArchive } from "../component-distribution.js";
 import { writeAtomicText } from "./write-atomic-json.js";
@@ -19,6 +19,7 @@ import { harnessHomePaths } from "../paths.js";
 import { canonicalizeProjectPath, projectKeyForPath } from "../next/project-key.js";
 
 import { MANAGED_COMPATIBILITY, MANAGED_IDENTITY_FILE, MANAGED_STATE_SCHEMA, ManagedRuntimeError, inspectManagedRuntime, managedPaths } from "./managed-state.js";
+import { LAUNCHER_MARKER_PATTERN, LAUNCHER_MODE, classifyPathKairo, globalCli, isKairoInstallPath, launcherText } from "./managed-launcher.js";
 export * from "./managed-state.js";
 
 const nonEmpty = (value) => typeof value === "string" && value.trim() !== "";
@@ -188,13 +189,24 @@ async function describePath(path) {
 }
 const sameState = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 // The state a journaled path must hold to be its pre-image: the link for a retired link, nothing for a file that did not exist, else the file.
-const preState = (file) => (file.link ? { kind: "symlink", target: file.link.target } : file.preImage === null ? { kind: "absent" } : { kind: "file", sha256: sha256(file.preImage) });
+// A PATH `kairo` that was a symlink (`file.symlink`, the link text exactly as readlink gave it) has that link as its pre-image.
+const preState = (file) => (file.link ? { kind: "symlink", target: file.link.target } : file.symlink !== undefined ? { kind: "symlink", target: file.symlink }
+  : file.preImage === null ? { kind: "absent" } : { kind: "file", sha256: sha256(file.preImage) });
 const stepOf = (journal, step) => journal.files.find((file) => file.step === step)?.path ?? null;
 
-function fileIntent(file, next) {
+// Replaces whatever is at `path` with a symlink to `target` in one rename: a temporary link is created next to it and renamed over it, so the
+// path is never missing and a reader sees the old entry or the new link. The temporary link is removed when the rename fails.
+async function replaceWithSymlink(path, target) {
+  const temporary = join(dirname(path), `.${basename(path)}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
+  await symlink(target, temporary);
+  try { await rename(temporary, path); } catch (error) { await rm(temporary, { force: true }); throw error; }
+}
+
+// `postImage` is passed when the post-image is not a file the transaction writes (the PATH `kairo` becomes a symlink to the launcher).
+function fileIntent(file, next, postImage) {
   return { ...file, intent: {
     preImage: preState(file),
-    ...(next === undefined ? {} : { postImage: next === null ? { kind: "absent" } : { kind: "file", sha256: sha256(next) } }),
+    ...(postImage !== undefined ? { postImage } : next === undefined ? {} : { postImage: next === null ? { kind: "absent" } : { kind: "file", sha256: sha256(next) } }),
     ...(file.step === "legacy" ? { quarantine: `${file.path}.kairo-quarantine-${randomBytes(6).toString("hex")}` } : {}),
     started: false
   } };
@@ -227,15 +239,19 @@ async function restoreOwned(owned, exclusive = new Set()) {
       if (file.link) {
         const late = await restoreLink(file);
         if (late) { kept.push({ ...late, ...(quarantine ? { quarantine } : {}) }); continue; }
-      } else if (file.preImage === null) await rm(file.path, { force: true });
-      else if (exclusive.has(file.path)) {
+      } else if (file.symlink !== undefined) await replaceWithSymlink(file.path, file.symlink);
+      else if (file.preImage === null) {
+        await rm(file.path, { force: true });
+        // The launcher's directory is Kairo's own; it goes with its only file when nothing else is in it (rmdir refuses a non-empty one).
+        if (file.step === "launcher") await rmdir(dirname(file.path)).catch(() => {});
+      } else if (exclusive.has(file.path)) {
         await mkdir(dirname(file.path), { recursive: true });
         try { await writeAtomicText(file.path, file.preImage, { createExclusive: true }); } catch (error) {
           if (error?.code !== "EEXIST") throw error;
           kept.push({ path: file.path, reason: "a file was created here while the rollback ran; kept as is", lateChange: true, ...(quarantine ? { quarantine } : {}) });
           continue;
         }
-      } else { await mkdir(dirname(file.path), { recursive: true }); await writeAtomicText(file.path, file.preImage); }
+      } else { await mkdir(dirname(file.path), { recursive: true }); await writeAtomicText(file.path, file.preImage, file.mode === undefined ? undefined : { mode: file.mode }); }
     }
     if (quarantine) {
       const held = await describePath(quarantine);
@@ -321,6 +337,23 @@ function isManagedRuntimePath(paths, path) {
   return Boolean(name && name !== "." && name !== ".." && path === join(paths.runtimesDir, name));
 }
 
+// What a rollback may restore at the PATH `kairo` (path-launcher): a file named kairo inside the home with no symlink above it, whose recorded
+// pre-image is a link into a Kairo runtime install or a Kairo launcher file, and whose post-image is exactly a link to this home's launcher.
+async function pathKairoJournalProblem(file, { homeDir, paths }) {
+  const path = file?.path;
+  if (typeof path !== "string" || !isAbsolute(path) || basename(path) !== "kairo" || path === paths.launcherPath) return `${path} is not a PATH kairo`;
+  const rel = relative(homeDir, path);
+  if (!rel || rel.startsWith("..") || isAbsolute(rel)) return `${path} is outside the managed set`;
+  const problem = await symlinkViolation(homeDir, dirname(path));
+  if (problem) return problem;
+  if (file.mode !== undefined && !(Number.isInteger(file.mode) && file.mode >= 0 && file.mode <= 0o777)) return `${path} has a malformed file mode`;
+  if (file.symlink !== undefined) {
+    if (typeof file.symlink !== "string" || file.symlink === "" || file.preImage !== null) return `${path} has a malformed link pre-image`;
+    if (!isKairoInstallPath(resolve(dirname(path), file.symlink), paths.runtimesDir)) return `${path} names a link that is not into a Kairo runtime install`;
+  } else if (typeof file.preImage !== "string" || !LAUNCHER_MARKER_PATTERN.test(file.preImage)) return `${path} does not hold a Kairo launcher`;
+  return null;
+}
+
 async function journalViolations(journal, { homeDir, paths, projectDir: caller = null }) {
   const violations = [];
   for (const dir of [paths.statePath, paths.journalDir]) { const problem = await symlinkViolation(homeDir, dir); if (problem) violations.push(problem); }
@@ -328,7 +361,25 @@ async function journalViolations(journal, { homeDir, paths, projectDir: caller =
   const { KIT_AGENTS } = await import("../hosts/claude-kit.js");
   const { LEGACY_KIT_ALIASES } = await import("./legacy-migration.js");
   const kitNames = new Set([...KIT_AGENTS.map((agent) => agent.name), ...LEGACY_KIT_ALIASES]);
-  const allowed = new Map([[paths.statePath, homeDir], [join(homeDir, ".codex", "hooks.json"), homeDir]]);
+  const allowed = new Map([[paths.statePath, homeDir], [paths.launcherPath, homeDir], [join(homeDir, ".codex", "hooks.json"), homeDir]]);
+  // The PATH `kairo` a rebind replaced: the only managed path outside the harness home's own files, so it is checked on its own terms below.
+  const pathEntries = (Array.isArray(journal.files) ? journal.files : []).filter((file) => file?.step === "pathkairo");
+  if (pathEntries.length > 1) violations.push("the journal names more than one PATH kairo rebind");
+  for (const file of pathEntries.slice(0, 1)) {
+    const problem = await pathKairoJournalProblem(file, { homeDir, paths });
+    if (problem) violations.push(problem); else allowed.set(file.path, homeDir);
+  }
+  // A path that carries a pathkairo or launcher rule appears under exactly one step: an extra entry for it (another step, another pre-image)
+  // would otherwise inherit the allowance of the validated one and restore attacker-chosen bytes over whatever matches its post-image.
+  const ruled = new Map([[paths.launcherPath, "launcher"], ...pathEntries.map((file) => [file?.path, "pathkairo"])]);
+  const seen = new Set();
+  for (const file of Array.isArray(journal.files) ? journal.files : []) {
+    const step = ruled.get(file?.path);
+    if (step === undefined) continue;
+    if (file.step !== step) violations.push(`${file.path} is named by a ${file.step} entry but is governed by the ${step} rules`);
+    if (seen.has(file.path)) violations.push(`${file.path} is named by more than one journal entry`);
+    seen.add(file.path);
+  }
   if (isManagedRuntimePath(paths, journal.runtimeRoot)) allowed.set(`${journal.runtimeRoot}.receipt.json`, homeDir);
   const unbound = await bindingViolation(journal, caller);
   if (unbound) violations.push(unbound);
@@ -383,7 +434,8 @@ async function journalViolations(journal, { homeDir, paths, projectDir: caller =
       if (!sameState(preImage, preState(file)) || typeof started !== "boolean" ||
           (file.step === "native" ? postImage !== undefined :
             file.step === "legacy" ? !sameState(postImage, { kind: "absent" }) :
-              postImage?.kind !== "file" || !/^[a-f0-9]{64}$/.test(postImage.sha256))) {
+              file.step === "pathkairo" ? !sameState(postImage, { kind: "symlink", target: paths.launcherPath }) :
+                postImage?.kind !== "file" || !/^[a-f0-9]{64}$/.test(postImage.sha256))) {
         violations.push(`${file.path} has a malformed file intent`);
       }
       const prefix = `${file.path}.kairo-quarantine-`;
@@ -399,6 +451,10 @@ async function journalViolations(journal, { homeDir, paths, projectDir: caller =
       continue;
     }
     if (file.link !== undefined) { violations.push(`${file.path} names a link outside a retirement`); continue; }
+    if (file.step === "pathkairo") { if (file.intent === undefined) violations.push(`${file.path} has no file intent`); continue; }
+    if (file.symlink !== undefined) { violations.push(`${file.path} names a link pre-image outside a PATH kairo rebind`); continue; }
+    if (file.step === "launcher" && file.path !== paths.launcherPath) { violations.push(`${file.path} is not the managed launcher`); continue; }
+    if (file.mode !== undefined && !(file.step === "launcher" && Number.isInteger(file.mode) && file.mode >= 0 && file.mode <= 0o777)) { violations.push(`${file.path} has a malformed file mode`); continue; }
     const problem = base ? await symlinkViolation(base, file.path) : null;
     if (problem) violations.push(problem);
   }
@@ -531,7 +587,7 @@ async function undoTransaction(journal, run, status, ctx, { recovering = false }
     const keepBinding = settingsKept && nativeStepsRemain && errors.length === 0;
     if (keepBinding && decision.owned.some(({ file }) => file.step === "state")) journal.retainedBinding = true;
     const toRestore = decision.owned.filter(({ file, now }) => {
-      if (!keepBinding || !["state", "codex", "wrappers", "runtime"].includes(file.step)) return true;
+      if (!keepBinding || !["state", "launcher", "pathkairo", "codex", "wrappers", "runtime"].includes(file.step)) return true;
       if (!sameState(now, preState(file))) decision.preserved.push({ path: file.path, reason: "kept with the Claude registration to preserve the edited project settings" });
       return false;
     });
@@ -598,12 +654,57 @@ function claudeState(state) {
 
 const runtimeIdentity = (paths, receipt) => { const id = `${receipt.packageVersion}-${receipt.archive.sha256.slice(0, 12)}`; return { id, runtimeRoot: join(paths.runtimesDir, id) }; };
 
+// Plans the launcher file and the rebind of the PATH `kairo` to it (path-launcher), read-only. The launcher is written when it is missing or
+// differs. The PATH `kairo` (the same lookup `runtime detect` reports) is replaced only when it is not already the launcher AND it is Kairo's
+// own: a symlink into an @kal-elsam/kairo-runtime install or a file with the launcher marker, inside the home with no symlink above it. Anything
+// else is `keep` with its reason (never overwritten); no `kairo` on PATH is nothing to rebind.
+async function planLauncherChanges({ homeDir, paths, env, nodePath }) {
+  const text = launcherText(homeDir, nodePath);
+  const problem = await symlinkViolation(homeDir, paths.launcherPath);
+  if (problem) throw new Error(`The managed launcher cannot be written: ${problem}.`);
+  const stat = await lstat(paths.launcherPath).catch((error) => { if (error?.code === "ENOENT") return null; throw error; });
+  if (stat && !stat.isFile()) throw new Error(`The managed launcher cannot be written: ${paths.launcherPath} is not a regular file.`);
+  const current = stat ? await readFile(paths.launcherPath, "utf8") : null;
+  const mode = stat ? stat.mode & 0o777 : undefined;
+  const launcher = { path: paths.launcherPath, text, current, ...(mode === undefined ? {} : { mode }),
+    change: current === null ? "add" : current !== text || mode !== LAUNCHER_MODE ? "rewrite" : "none" };
+
+  const found = globalCli(env);
+  let pathKairo = { action: "none", path: found.onPath };
+  if (found.onPath) {
+    const entry = classifyPathKairo({ homeDir, path: found.onPath });
+    if (!entry.managed) {
+      const keep = (reason) => ({ action: "keep", path: found.onPath, reason });
+      let located = found.onPath;
+      let reason = null;
+      if (!isAbsolute(located)) reason = "the PATH entry is not an absolute path; kept as is";
+      else {
+        let rel = relative(homeDir, located);
+        if (!rel || rel.startsWith("..") || isAbsolute(rel)) {
+          // The PATH may name the home through another route (a symlinked prefix): compare real locations, then work on the home-relative path.
+          const realHome = await realpath(homeDir).catch(() => homeDir);
+          const realDir = await realpath(dirname(located)).catch(() => null);
+          rel = realDir === null ? ".." : join(relative(realHome, realDir), "kairo");
+          if (!rel || rel.startsWith("..") || isAbsolute(rel)) reason = `outside the harness home ${homeDir}; kept as is`;
+          else located = join(homeDir, rel);
+        }
+        if (!reason) reason = await symlinkViolation(homeDir, dirname(located));
+      }
+      if (reason) pathKairo = keep(reason);
+      else if (!entry.replaceable) pathKairo = keep(entry.reason ?? "not a Kairo launcher or install; kept as is");
+      else pathKairo = { action: "rewrite", path: located, to: paths.launcherPath,
+        current: entry.kind === "symlink" ? { symlink: entry.link } : { text: entry.text, mode: entry.mode } };
+    }
+  }
+  return { launcher, pathKairo, changed: launcher.change !== "none" || pathKairo.action === "rewrite" };
+}
+
 /**
  * Plans every change of an install or update of `receipt` for `projectDir` without writing anything: the managed state, the Codex hook,
  * the owned wrappers and the native plugin steps. One planner for the install (which applies it) and for the migration preview (which
  * lists it), so the preview is exactly what the install does. The runtime need not be extracted: only its paths are used.
  */
-async function planManagedChanges({ homeDir, paths, receipt, receiptSha256, projectDir, nodePath, previous, rebindUserWrappers, activateCodexGuard }) {
+async function planManagedChanges({ homeDir, paths, receipt, receiptSha256, projectDir, nodePath, previous, rebindUserWrappers, activateCodexGuard, env }) {
   const { id, runtimeRoot } = runtimeIdentity(paths, receipt);
   const next = {
     schema: MANAGED_STATE_SCHEMA, compatibility: receipt.compatibility, packageName: receipt.packageName, packageVersion: receipt.packageVersion,
@@ -640,30 +741,35 @@ async function planManagedChanges({ homeDir, paths, receipt, receiptSha256, proj
   const steps = planNativePluginSteps({ homeDir, projectDir, runtimeRoot, previous: previousClaude });
   const settingsPath = join(projectDir, ".claude", "settings.local.json");
   const stateBefore = await readOrNull(paths.statePath);
-  const changed = stateBefore !== nextText || codexPlan?.changed || wrapperPlans.some((plan) => plan.changed) || steps.length > 0;
-  return { id, runtimeRoot, nextText, context, codexPlan, wrapperPlans, steps, settingsPath, stateBefore, changed };
+  const launcherPlan = await planLauncherChanges({ homeDir, paths, env, nodePath });
+  const changed = stateBefore !== nextText || codexPlan?.changed || wrapperPlans.some((plan) => plan.changed) || steps.length > 0 || launcherPlan.changed;
+  return { id, runtimeRoot, nextText, context, codexPlan, wrapperPlans, steps, settingsPath, stateBefore, launcherPlan, changed };
 }
 
 /**
  * Every file change an install of `receipt` would make, as `{ path, change: add|rewrite }`, plus the native plugin steps; writes nothing.
  * Refuses (throws ManagedRuntimeError) when the managed state is corrupt or incompatible, exactly like the install.
  */
-export async function previewManagedInstall({ homeDir, receipt, receiptSha256, projectDir, nodePath = process.execPath, rebindUserWrappers, activateCodexGuard }) {
+export async function previewManagedInstall({ homeDir, receipt, receiptSha256, projectDir, nodePath = process.execPath, rebindUserWrappers, activateCodexGuard, env = process.env }) {
   const paths = managedPaths(homeDir);
   const before = inspectManagedRuntime({ homeDir });
   if (before.state === "corrupt" || before.state === "incompatible") throw new ManagedRuntimeError(before.state, before.reason);
   const plan = await planManagedChanges({ homeDir, paths, receipt, receiptSha256, projectDir, nodePath, previous: before.state === "valid" ? before.runtime : null,
-    rebindUserWrappers, activateCodexGuard });
+    rebindUserWrappers, activateCodexGuard, env });
   const kind = (path) => (existsSync(path) ? "rewrite" : "add");
   const changes = [];
   if (!existsSync(plan.runtimeRoot)) changes.push({ path: plan.runtimeRoot, change: "add", kind: "runtime" });
   const receiptPath = join(paths.runtimesDir, `${plan.id}.receipt.json`);
   if (await readOrNull(receiptPath) !== `${JSON.stringify(receipt, null, 2)}\n`) changes.push({ path: receiptPath, change: kind(receiptPath), kind: "receipt" });
   if (plan.stateBefore !== plan.nextText) changes.push({ path: paths.statePath, change: kind(paths.statePath), kind: "state" });
+  const { launcher, pathKairo } = plan.launcherPlan;
+  if (launcher.change !== "none") changes.push({ path: launcher.path, change: launcher.change, kind: "launcher" });
   if (plan.codexPlan?.changed) changes.push({ path: plan.codexPlan.path, change: kind(plan.codexPlan.path), kind: "codex-hook" });
   for (const wrapper of plan.wrapperPlans.filter((entry) => entry.changed)) changes.push({ path: wrapper.path, change: "rewrite", kind: "wrapper" });
   if (plan.steps.length) changes.push({ path: plan.settingsPath, change: kind(plan.settingsPath), kind: "claude-settings" });
-  return { runtimeRoot: plan.runtimeRoot, changes, nativeSteps: plan.steps.map((step) => step.argv.join(" ")), changed: plan.changed };
+  if (pathKairo.action === "rewrite") changes.push({ path: pathKairo.path, change: "rewrite", kind: "path-kairo", to: pathKairo.to });
+  return { runtimeRoot: plan.runtimeRoot, changes, nativeSteps: plan.steps.map((step) => step.argv.join(" ")), changed: plan.changed,
+    ...(pathKairo.action === "keep" ? { kept: [{ path: pathKairo.path, reason: pathKairo.reason, kind: "path-kairo" }] } : {}) };
 }
 
 // Runs the native steps of a transaction: each is journaled (with its undo) before its call and marked after it (see undoNative).
@@ -714,7 +820,7 @@ async function isOwnOrphanRuntime({ before, runtimeRoot, receipt }) {
  * { beforeLegacyRemoval } runs right before the legacy removals and { afterLegacyCompare(path) } right after the last comparison of each path and before its removal (a test swaps a file there). Steps, in order: runtime, state, codex, wrappers,
  * native, then for a migration validate, legacy (the removals) and revalidate: the legacy agents are retired only after the migration validated.
  */
-export async function installManagedRuntime({ homeDir, archivePath, receiptPath, projectDir, native, nodePath = process.execPath, faultInjection = {}, migration = null, rebindUserWrappers, activateCodexGuard }) {
+export async function installManagedRuntime({ homeDir, archivePath, receiptPath, projectDir, native, nodePath = process.execPath, faultInjection = {}, migration = null, rebindUserWrappers, activateCodexGuard, env = process.env }) {
   if (!projectDir || !isAbsolute(projectDir)) throw new Error("installManagedRuntime needs an absolute projectDir.");
   if (typeof native !== "function") throw new Error("installManagedRuntime needs a native claude runner.");
   const paths = managedPaths(homeDir);
@@ -792,16 +898,24 @@ export async function installManagedRuntime({ homeDir, archivePath, receiptPath,
 
       const { applyCodexPacing } = await import("../hosts/codex-pacing-config.js");
       const { applyOwnedWrappers } = await import("../hosts/claude-managed-router.js");
-      const { nextText, context, codexPlan, wrapperPlans, steps, settingsPath, stateBefore, changed: planned } = await planManagedChanges({
-        homeDir, paths, receipt, receiptSha256, projectDir, nodePath, previous, rebindUserWrappers, activateCodexGuard });
+      const { nextText, context, codexPlan, wrapperPlans, steps, settingsPath, stateBefore, launcherPlan, changed: planned } = await planManagedChanges({
+        homeDir, paths, receipt, receiptSha256, projectDir, nodePath, previous, rebindUserWrappers, activateCodexGuard, env });
+      const { launcher, pathKairo } = launcherPlan;
       const changed = planned || removals.length > 0 || retirements.length > 0 || createdRuntime !== null || repairReceipt;
-      if (!changed) return { action: "unchanged", runtimeRoot, previousRuntimeRoot: previous?.runtimeRoot ?? null, recovered, journal: null };
+      const pathKairoResult = pathKairo.action !== "none" ? { path: pathKairo.path, action: pathKairo.action, ...(pathKairo.reason ? { reason: pathKairo.reason } : {}) } : null;
+      if (!changed) return { action: "unchanged", runtimeRoot, previousRuntimeRoot: previous?.runtimeRoot ?? null, recovered, journal: null, ...(pathKairoResult ? { pathKairo: pathKairoResult } : {}) };
 
       const files = [fileIntent({ path: paths.statePath, preImage: stateBefore, step: "state" }, nextText)];
       if (repairReceipt) files.push(fileIntent({ path: receiptFile, preImage: receiptBefore, step: "runtime" }, receiptText));
+      if (launcher.change !== "none") files.push(fileIntent({ path: launcher.path, preImage: launcher.current, ...(launcher.mode === undefined ? {} : { mode: launcher.mode }), step: "launcher" }, launcher.text));
       if (codexPlan?.changed) files.push(fileIntent({ path: codexPlan.path, preImage: existsSync(codexPlan.path) ? codexPlan.current : null, step: "codex" }, codexPlan.next));
       for (const plan of wrapperPlans.filter((entry) => entry.changed)) files.push(fileIntent({ path: plan.path, preImage: plan.current, step: "wrappers" }, plan.next));
       if (steps.length) files.push(fileIntent({ path: settingsPath, preImage: await readOrNull(settingsPath), step: "native" }));
+      if (pathKairo.action === "rewrite") {
+        const { current } = pathKairo;
+        files.push(fileIntent({ path: pathKairo.path, preImage: current.symlink === undefined ? current.text : null,
+          ...(current.symlink === undefined ? { mode: current.mode } : { symlink: current.symlink }), step: "pathkairo" }, undefined, { kind: "symlink", target: pathKairo.to }));
+      }
       for (const removal of removals) files.push(fileIntent({ path: removal.path, preImage: removal.preImage, step: "legacy" }, null));
       for (const { path, preImage, link } of retirements) files.push(fileIntent({ path, preImage, ...(link ? { link } : {}), step: "legacy" }, null));
       await mkdir(paths.journalDir, { recursive: true });
@@ -829,9 +943,26 @@ export async function installManagedRuntime({ homeDir, archivePath, receiptPath,
           const inspected = inspectManagedRuntime({ homeDir });
           if (inspected.state !== "valid" || inspected.runtime.runtimeRoot !== runtimeRoot) throw new Error("The install did not leave a valid managed runtime.");
         });
+        // The launcher goes in right after the state it reads; the PATH `kairo` is rebound to it only after every host step succeeded, so a
+        // failed install never leaves PATH pointing at a launcher whose runtime was rolled back (and a rollback undoes the link first).
+        await step("launcher", async () => {
+          if (launcher.change === "none") return;
+          await mkdir(paths.binDir, { recursive: true });
+          const problem = await symlinkViolation(homeDir, paths.launcherPath);
+          if (problem) throw new Error(problem);
+          await writeAtomicText(paths.launcherPath, launcher.text, { mode: LAUNCHER_MODE });
+        });
         await step("codex", async () => { if (codexPlan?.changed) await applyCodexPacing(context, codexPlan); });
         await step("wrappers", () => applyOwnedWrappers(wrapperPlans));
         await step("native", () => runNativeSteps({ journal, steps, native, projectDir, faultInjection }));
+        await step("pathkairo", async () => {
+          if (pathKairo.action !== "rewrite") return;
+          const entry = journal.files.find((file) => file.step === "pathkairo");
+          if (!sameState(await describePath(pathKairo.path), preState(entry))) throw new Error(`${pathKairo.path} changed after planning; retry.`);
+          if (!sameState(await describePath(paths.launcherPath), { kind: "file", sha256: sha256(launcher.text) })) throw new Error("The managed launcher is not in place; the PATH kairo was not rebound.");
+          await replaceWithSymlink(pathKairo.path, pathKairo.to);
+          if (!sameState(await describePath(pathKairo.path), { kind: "symlink", target: pathKairo.to })) throw new Error(`${pathKairo.path} was not rebound to the managed launcher.`);
+        });
         // A migration is committed only when the home now resolves to the managed runtime (L5: no PATH fallback after it). The legacy agents are
         // retired AFTER that validation, each one only while it still holds the bytes that were planned, and the home is validated again.
         if (migration) {
@@ -889,6 +1020,7 @@ export async function installManagedRuntime({ homeDir, archivePath, receiptPath,
       journal.status = "committed";
       await writeJournal(journal);
       return { action: journal.action, runtimeRoot, previousRuntimeRoot: journal.previousRuntimeRoot, recovered, journal: journal.path,
+        ...(pathKairoResult ? { pathKairo: pathKairoResult } : {}),
         ...(migration ? { removed: removals.map(({ name, path }) => ({ name, path })) } : {}), ...(retirements.length ? { retired: retirements.map(({ name, path }) => ({ name, path })) } : {}) };
     } finally { if (staging) await rm(staging, { recursive: true, force: true }); }
   });

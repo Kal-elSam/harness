@@ -6,8 +6,8 @@
 // (possibly at another version than the loaded CLI) and the user-scope Claude kit installed before U3 (L2): every kit role agent plus
 // kairo-architect and kairo-test-runner. Only a file that carries its own Kairo marker is ever removed; a same-named file without it is
 // the user's, is kept and is reported.
-import { accessSync, constants, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
-import { delimiter, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { lstatSync, readdirSync, readFileSync, readlinkSync, statSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { KIT_AGENTS } from "../hosts/claude-kit.js";
 import { LEGACY_PLUGIN_ID } from "../hosts/claude-managed-router.js";
 import { readActiveRoles } from "../hosts/active-roles.js";
@@ -15,6 +15,7 @@ import { isOurs } from "../hosts/plan.js";
 import { BASELINE_RESPONSIBILITIES } from "../intelligence/responsibility-registry.js";
 import { loadProjectRoleCatalog } from "../intelligence/role-catalog.js";
 import { classifyInstallation, managedPaths, symlinkViolation } from "./managed-runtime.js";
+import { globalCli, inspectPathKairo } from "./managed-launcher.js";
 
 export const LEGACY_DETECT_SCHEMA = "kairo.legacy-detect/v1";
 /** Names the kit shipped before the single name derivation (L10); they only resolve as aliases now and the kit no longer writes them. */
@@ -24,18 +25,7 @@ const readJson = path => { try { return JSON.parse(readFileSync(path, "utf8")); 
 const isFile = path => { try { return statSync(path).isFile(); } catch { return false; } };
 const readText = path => { try { return isFile(path) ? readFileSync(path, "utf8") : null; } catch { return null; } };
 
-/** The first executable `kairo` on `env.PATH`, with its resolved target and npm prefix, or nulls. */
-function globalCli(env) {
-  for (const dir of String(env?.PATH ?? "").split(delimiter).filter(Boolean)) {
-    const candidate = join(dir, "kairo");
-    try { accessSync(candidate, constants.X_OK); } catch { continue; }
-    if (!isFile(candidate)) continue;
-    let resolved = candidate;
-    try { resolved = realpathSync(candidate); } catch { /* keep the PATH entry */ }
-    return { onPath: candidate, resolved, prefix: dirname(candidate).endsWith("bin") ? dirname(dirname(candidate)) : null };
-  }
-  return { onPath: null, resolved: null, prefix: null };
-}
+// The global `kairo` on PATH is resolved by `globalCli` in managed-launcher.js, the one definition shared with the install planner.
 
 /** The legacy router plugin as the Claude plugin registry records it (read-only), against the version of the loaded CLI. */
 function legacyPlugin(homeDir, loadedVersion) {
@@ -76,7 +66,7 @@ export async function detectLegacyInstall({ homeDir, projectDir = null, env = pr
   }
   const legacyWrappers = await detectLegacyWrappers({ homeDir });
   const managed = { state: installation.managed.state, installation: installation.kind, ...(installation.managed.reason ? { reason: installation.managed.reason } : {}) };
-  return { schema: LEGACY_DETECT_SCHEMA, cli: globalCli(env), plugin: legacyPlugin(homeDir, packageVersion), agents, managed,
+  return { schema: LEGACY_DETECT_SCHEMA, cli: globalCli(env), pathKairo: inspectPathKairo({ homeDir, env }), plugin: legacyPlugin(homeDir, packageVersion), agents, managed,
     ...(legacyWrappers.length ? { legacyWrappers } : {}), legacyUnmigrated: installation.managed.state === "absent" };
 }
 
