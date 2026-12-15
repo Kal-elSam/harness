@@ -62,7 +62,7 @@ test('L14: a stored approval goes stale when the declared efforts of an authoriz
   assert.deepEqual(events[0].changes, { efforts: { approved: ['high', 'max'], current: ['high'] } });
   assert.match(events[0].detail, new RegExp(`${SONNET_KEY}: declared efforts high, max changed to high`));
   assert.equal(out.authorization.granted, false);
-  const text = (await team(home, drifted, { teamAction: 'default', json: false })).text;
+  const text = (await team(home, drifted, { teamAction: 'default', json: false, details: true })).text;
   assert.match(text, /^approval: stale \(declared_limits_changed\)/m, text);
 });
 

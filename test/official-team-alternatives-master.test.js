@@ -14,6 +14,7 @@ import { join } from 'node:path';
 import { aa, runDefault } from './helpers/official-team-world.js';
 import { buildSynthetic } from './helpers/composition-priority-world.js';
 import { runTeamCli } from '../src/global/team/team-cli.js';
+import { formatDefaultPreset } from '../src/global/team/default-preset.js';
 import { writeProjectStrategy } from '../src/global/team/project-strategy-store.js';
 import { scoreAvailableModels } from '../src/global/intelligence/model-intelligence.js';
 import { standardCandidates } from '../src/global/intelligence/standard-team.js';
@@ -264,7 +265,8 @@ test('T13: the Master uses the final ranking with the generation policy: a super
 });
 
 test('T13: the text of team default shows the Master section with the per-host lines', async (t) => {
-  const text = await runDefault(t, WORLD, { env: { CLAUDECODE: '1' }, json: false });
+  // The Master section belongs to the full report (`--details`): format the same preset result with the full formatter.
+  const text = formatDefaultPreset(await runDefault(t, WORLD, { env: { CLAUDECODE: '1' } }));
   assert.match(text, /Master Orchestrator suggestion \(advisory\): /);
   assert.match(text, /Session model: not accredited/);
   assert.match(text, /Starting criterion: Execution Coordinator capabilities; Master aptitude is not measured/);

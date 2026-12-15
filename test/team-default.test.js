@@ -165,7 +165,7 @@ test('real CLI in a plain directory: no .git, no analyze, no approved team, no s
   assert.equal(out.authorization.granted, false);
   await assert.rejects(stat(marker), 'no provider, git or npm executable was started');
   assert.deepEqual(changedPaths(before, await snapshotTree(home)), [], 'the harness home is byte-identical');
-  const text = spawnSync(process.execPath, ['bin/kairo.js', 'team', 'default', '--cwd', cwd], {
+  const text = spawnSync(process.execPath, ['bin/kairo.js', 'team', 'default', '--details', '--cwd', cwd], {
     encoding: 'utf8', env: { PATH: `${bin}${delimiter}${process.env.PATH}`, HARNESS_HOME: home, HOME: home }
   });
   assert.equal(text.status, 0, text.stderr || text.stdout);

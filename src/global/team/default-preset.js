@@ -1080,6 +1080,150 @@ function headerLines(result) {
   return lines;
 }
 
+// ---------- the short readable view (`kairo team default`); the full report below stays behind `--details` ----------
+
+const SUMMARY_WIDTH = 96;
+const SUMMARY_INDENT = ' '.repeat(13);
+const CELL_ORDER = ['design', 'implementation', 'quality', 'delivery'];
+const PROVIDER_LABEL = Object.freeze({ claude: 'Claude', codex: 'Codex' });
+const providerLabel = (id) => PROVIDER_LABEL[id] ?? (id ? `${id[0].toUpperCase()}${id.slice(1)}` : 'unknown');
+const CLAUDE_MODEL = /^claude-(opus|sonnet|haiku)-(\d+)-(\d+)$/;
+/** A readable model name: a Claude family id reads family and version (Opus 5.5); every other id is shown as it is. */
+const modelLabel = (modelId) => {
+  const match = CLAUDE_MODEL.exec(modelId ?? '');
+  return match ? `${match[1][0].toUpperCase()}${match[1].slice(1)} ${match[2]}.${match[3]}` : modelId;
+};
+const UNSEATED_REASON = Object.freeze({
+  no_candidate: 'no accessible model clears this role', quota_exhausted: 'provider quota is exhausted', access_denied: 'model access was denied',
+  access_expired: 'access information has expired', access_unverified: 'model access is not confirmed', provider_not_operational: 'the provider is not usable',
+  generation_superseded: 'only older-generation models are left', billing_blocked: 'the models are blocked by billing', role_class: 'no model of the right kind',
+  context_minimum: 'no model has enough context', reviewer_independence: 'no independent reviewer is available', unmeasured: 'not enough measurements yet',
+  evidence_insufficient: 'not enough measurements yet', model_cap: 'the available models already hold the maximum roles'
+});
+const STALE_REASON = Object.freeze({
+  composition_policy_changed: 'the team rules changed', safety_constraint_changed: 'the safety limits changed', role_responsibility_changed: 'a role changed',
+  new_provider: 'a provider you did not approve joined the team', model_outside_authorized_set: 'a model you did not approve joined the team',
+  effort_outside_authorized_limits: 'an effort is outside what you approved', declared_limits_changed: 'a model changed its limits'
+});
+
+/**
+ * The short cause of an unseated role. A stored approval filters the candidates before the seats are taken (default-team-bootstrap.js); a
+ * candidate it refuses for the role is listed in `proposals` with its policy gap. The generic reason of the seat counts gates and can name the
+ * generation gate when the approval is the real cause, so a refusal for the role comes first.
+ */
+function unseatedReason(seat, proposals) {
+  const refused = (proposals ?? []).filter((row) => row.policyGaps?.[seat.role]);
+  if (refused.length) {
+    const names = refused.map((row) => row.modelId);
+    const shown = names.length > 3 ? `${names.slice(0, 3).join(', ')} +${names.length - 3} more` : names.join(', ');
+    const evidence = refused.every((row) => /^(evidence_insufficient|withheld_)/.test(row.policyGaps[seat.role]));
+    return `your approval blocks ${shown} (${evidence ? 'not enough evidence' : 'not in the approved team'})`;
+  }
+  return UNSEATED_REASON[seat.reasonCode] ?? UNSEATED_REASON.no_candidate;
+}
+
+/** Word-wraps `text` after `first`, continuing lines after `rest`, within SUMMARY_WIDTH columns. */
+function wrapText(first, rest, text) {
+  const lines = [];
+  let line = first;
+  let empty = true;
+  for (const word of text.split(' ')) {
+    if (!empty && line.length + 1 + word.length > SUMMARY_WIDTH) { lines.push(line); line = rest + word; }
+    else line += (empty ? '' : ' ') + word;
+    empty = false;
+  }
+  lines.push(line);
+  return lines;
+}
+
+function summaryStatus(approval) {
+  if (!approval || approval.state === 'none') return 'Status: not approved · run kairo team default approve';
+  if (approval.state === 'valid') {
+    const date = approval.approvedAt ? new Date(approval.approvedAt) : null;
+    const when = date && !Number.isNaN(date.getTime()) ? `, ${date.toLocaleString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' })}` : '';
+    return `Status: approved (v${approval.version}${when}) · Kairo is using this team`;
+  }
+  if (approval.state === 'stale') {
+    const events = [...new Set((approval.staleEvents ?? []).map((event) => event.event))];
+    const first = STALE_REASON[events[0]] ?? 'the team changed since you approved it';
+    return `Status: approval out of date: ${first}${events.length > 1 ? ` (+${events.length - 1} more)` : ''}`;
+  }
+  return 'Status: approval out of date: the stored approval cannot be trusted';
+}
+
+/** The models Kairo considered (access and generation gate passed) and the ones it left out, grouped by plain reason. */
+function summaryModels(result) {
+  const excluded = result.excluded ?? [];
+  const keyOf = (provider, modelId) => `${provider}::${modelId}`;
+  const older = excluded.filter((entry) => entry.gate === GENERATION_GATE && entry.roles?.length);
+  const billing = excluded.filter((entry) => entry.reason === 'billing_blocked');
+  const taken = new Set([...older, ...billing].map((entry) => keyOf(entry.provider, entry.modelId)));
+  const considered = [];
+  const noAccess = [], expired = [], unconfirmed = [];
+  const olderNames = older.map((entry) => entry.modelId);
+  const DATED = /-\d{8}$/;
+  for (const provider of result.access ?? []) {
+    const names = [];
+    const listed = new Set(provider.models.map((model) => model.modelId));
+    for (const model of provider.models) {
+      if (taken.has(keyOf(provider.providerId, model.modelId))) continue;
+      // A dated snapshot id is an alias of its undated model: it follows the lineage's generation verdict, and is never listed twice.
+      if (DATED.test(model.modelId)) {
+        const base = model.modelId.replace(DATED, '');
+        if (older.some((entry) => keyOf(entry.provider, entry.modelId) === keyOf(provider.providerId, base))) { olderNames.push(model.modelId); continue; }
+        if (listed.has(base)) continue;
+      }
+      if (model.available) names.push(modelLabel(model.modelId));
+      else (model.status === 'denied' ? noAccess : model.validity === VALIDITY.EXPIRED ? expired : unconfirmed).push(model.modelId);
+    }
+    if (names.length) considered.push({ provider: providerLabel(provider.providerId), names });
+  }
+  const unique = (list) => [...new Set(list)];
+  const classes = [['older generation', olderNames], ['blocked by billing', billing.map((entry) => entry.modelId)], ['no access', noAccess],
+    ['access expired', expired], ['access not confirmed', unconfirmed]].map(([label, names]) => [label, unique(names)]).filter(([, names]) => names.length);
+  const lines = ['Models'];
+  const width = Math.max(0, ...considered.map((row) => row.provider.length)) + 2;
+  considered.forEach((row, index) => lines.push(...wrapText(`${index === 0 ? 'Considered   ' : SUMMARY_INDENT}${`${row.provider}:`.padEnd(width)}`, `${SUMMARY_INDENT}${' '.repeat(width)}`, row.names.join(', '))));
+  if (!considered.length) lines.push('Considered   none');
+  classes.forEach(([label, names], index) => lines.push(...wrapText(index === 0 ? 'Left out     ' : SUMMARY_INDENT, SUMMARY_INDENT, `${label} (${names.length}): ${names.join(', ')}`)));
+  return lines;
+}
+
+/**
+ * The short, readable view `kairo team default` prints: the proposed team per cell (role, model, provider, effort), its approval status, a
+ * warning per role without a model, and the models Kairo considered or left out. It reads the same preset result as the full report and shows
+ * no evidence, threshold, TTL, rank or signal. `approval` defaults to `result.approval`; `host` is the active host id when known.
+ */
+export function formatDefaultTeamSummary(result, { approval = result?.approval ?? null, host = null } = {}) {
+  const seats = result.seats ?? [];
+  const providers = (result.access ?? []).filter((row) => row.operational).map((row) => providerLabel(row.providerId));
+  const seated = [...new Set(seats.filter((seat) => seat.available).map((seat) => providerLabel(seat.provider)))];
+  const providerText = (providers.length ? providers : seated).join(', ') || 'none';
+  const builderProvider = seats.find((seat) => seat.available && ROLE_REGISTRY[seat.role]?.builder === true)?.provider ?? null;
+  const rows = seats.map((seat) => ({ seat, cell: ROLE_REGISTRY[seat.role]?.cell ?? 'other', lead: ROLE_REGISTRY[seat.role]?.cellLead === true,
+    model: seat.available ? modelLabel(seat.modelId) : '—', provider: providerLabel(seat.provider), effort: seat.configuration?.effort ?? 'unspecified' }));
+  const cells = [...CELL_ORDER, ...new Set(rows.map((row) => row.cell).filter((cell) => !CELL_ORDER.includes(cell)))];
+  const seated2 = rows.filter((row) => row.seat.available);
+  const widths = { role: Math.max(0, ...rows.map((row) => row.seat.role.length)) + 2, model: Math.max(0, ...rows.map((row) => row.model.length)) + 2,
+    provider: Math.max(0, ...seated2.map((row) => row.provider.length)) + 2, effort: Math.max(0, ...seated2.map((row) => row.effort.length)) + 2 };
+  const lines = [`Kairo team (proposed for ${host ?? 'this machine'} · providers: ${providerText})`];
+  for (const cell of cells) {
+    const members = rows.filter((row) => row.cell === cell).sort((a, b) => Number(b.lead) - Number(a.lead));
+    if (!members.length) continue;
+    lines.push('', `${cell[0].toUpperCase()}${cell.slice(1)}`);
+    for (const row of members) {
+      const { seat } = row;
+      if (!seat.available) { lines.push(`  ${seat.role.padEnd(widths.role)}${'—'.padEnd(widths.model)}no eligible model: ${unseatedReason(seat, result.proposals)}`); continue; }
+      const note = seat.independence?.level === 'preferred' && builderProvider && builderProvider !== seat.provider ? `(reviews ${providerLabel(builderProvider)}'s work)` : '';
+      lines.push(`  ${seat.role.padEnd(widths.role)}${row.model.padEnd(widths.model)}${row.provider.padEnd(widths.provider)}${note ? row.effort.padEnd(widths.effort) + note : row.effort}`);
+    }
+  }
+  lines.push('', summaryStatus(approval));
+  for (const seat of seats.filter((entry) => !entry.available)) lines.push(`Warning: ${seat.role} has no model`);
+  lines.push('', ...summaryModels(result), '', 'Approve:  kairo team default approve', 'Details:  kairo team default --details');
+  return lines.join('\n');
+}
+
 export function formatDefaultPreset(result) {
   const lines = [
     `Kairo official default team ${result.presetVersion} (account scope; persisted evidence only: no process, no network, nothing written)`,

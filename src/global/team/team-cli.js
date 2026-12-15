@@ -488,7 +488,9 @@ async function runPreflightCli(options, deps) {
 }
 
 /**
- * `kairo team default [--json] [--cwd PATH] [--level high|medium|low]`: the official default team, an account-scope recommendation (R1).
+ * `kairo team default [--json] [--details] [--cwd PATH] [--level high|medium|low]`: the official default team, an account-scope recommendation (R1).
+ * Without flags it prints a short readable view (cells, roles, model, provider, effort, approval status, models considered and left out);
+ * `--details` prints the full report (evidence, access, quota, launchability, authorization); `--json` is the machine form and ignores `--details`.
  * `--level` (D2) computes the team for that level of work; without it the output equals `--level medium`. It needs no git repository,
  * no approved team, no analysis and no inference, reads persisted evidence only (no process, no network, no write) and has no refresh option.
  * `--cwd` is accepted and informational. Exit code as `team preflight`: 1 only when an evidence reader reported an error or the command failed.
@@ -499,7 +501,7 @@ async function runDefaultPresetCli(options, deps) {
     const homeDir = deps.homeDir ?? resolveHomeDir();
     const env = deps.env ?? process.env;
     const service = deps.getService ? await deps.getService() : await buildPreflightService(homeDir, env);
-    const { buildDefaultPreset, formatDefaultPreset } = await import('./default-preset.js');
+    const { buildDefaultPreset, formatDefaultPreset, formatDefaultTeamSummary } = await import('./default-preset.js');
     // G3: the Master section is recommended for the active host session (--host, KAIRO_HOST or the runtime markers); unknown is host_unknown.
     // Two runtime markers at once leave the host unknown here (the preset itself never depended on a host); an explicit unsupported
     // --host or KAIRO_HOST still fails as in every other team command.
@@ -520,7 +522,10 @@ async function runDefaultPresetCli(options, deps) {
     if (options.defaultAction === 'approve') return await runDefaultApproveCli({ options, deps, homeDir, preset: result, approvals, log });
     // G4 (T14): the approval state against this composition (read-only): none, valid or stale with the events, or invalid.
     result.approval = approvals.evaluateOfficialApproval(stored, result);
-    log(options.json ? JSON.stringify(result) : [formatDefaultPreset(result), approvals.approvalLine(result.approval)].join('\n'));
+    // Human output: the short readable view; `--details` prints the full report (the previous output). `--json` is the same as before.
+    log(options.json ? JSON.stringify(result)
+      : options.details === true ? [formatDefaultPreset(result), approvals.approvalLine(result.approval)].join('\n')
+        : formatDefaultTeamSummary(result, { approval: result.approval, host: activeHost?.id ?? null }));
     if (!result.ok) process.exitCode = 1;
     return result;
   } catch (error) {

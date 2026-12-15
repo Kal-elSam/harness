@@ -159,7 +159,7 @@ test('T14: team default reports the approval state: none, then valid with the Co
   assert.deepEqual(after.approval.staleEvents, []);
   assert.equal(after.authorization.granted, false, 'approval grants no operational permission');
   assert.equal(after.authorization.governedLaunchPermitted, false);
-  const text = (await team(home, world(), { teamAction: 'default', json: false })).text;
+  const text = (await team(home, world(), { teamAction: 'default', json: false, details: true })).text;
   assert.match(text, /^approval: valid \(version 1/m, text);
 });
 
@@ -214,7 +214,7 @@ test('T14 (D-OD1 b): a model outside the authorized set or a new provider makes 
   assert.ok(outside.approval.staleEvents.some((event) => event.event === 'model_outside_authorized_set' && event.role === 'Builder'
     && event.physicalKey === 'claude::claude-opus-9-0'), JSON.stringify(outside.approval.staleEvents));
   assert.equal(outside.authorization.granted, false);
-  const text = (await team(home, withNewOpus(), { teamAction: 'default', json: false })).text;
+  const text = (await team(home, withNewOpus(), { teamAction: 'default', json: false, details: true })).text;
   assert.match(text, /^approval: stale \(model_outside_authorized_set/m, text);
 
   const solo = await seeded(t, claudeOnly());

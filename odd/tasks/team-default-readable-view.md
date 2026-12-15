@@ -1,0 +1,22 @@
+# Readable `kairo team default` view
+
+Objective: `kairo team default` prints a short readable team view; the full report moves to `--details`. Branch: integration/mvp; delivery: uncommitted per owner. Runner: node --test.
+
+## Specs
+
+S1. Owner: "esot no sirve, se presenta de una manera horrible sin sentido ni nada, no se entiende absolkutamente nada" (approved the layout with "si"; added "hace falta tambien ver modelso dispnibles por que no se modelso quedaron fuera, cual kairo esta tomando en cosndieracion, los esfuerzos tampoco los veo"). `kairo team default` (human output, no flags) prints ONLY a short readable view built from the same `buildDefaultPreset` result: header `Kairo team (proposed for <host or "this machine"> · providers: ...)`; the four cells (Design, Implementation, Quality, Delivery) with each role as `Role  Model  Provider  effort` (effort = seat configuration effort; reviewer line `(reviews Claude's work)` when independent of the Builder's provider; unseated role `—  no eligible model: <short reason>`); `Status:` line (approved (vN, date) · Kairo is using this team | not approved · run kairo team default approve | approval out of date: <short plain reason>); one `Warning:` line per unseated role; a `Models` block with `Considered` (models with access that passed the generation gate, per provider) and `Left out` (grouped by plain reason: older generation, no access, other classes); then `Approve:  kairo team default approve` and `Details:  kairo team default --details`. No evidence rows, thresholds, TTLs, ranks or signals. No `kairo team edit` line.
+S2. `kairo team default --details` prints the current full output unchanged (formatDefaultPreset plus approval line).
+S3. `--json` output unchanged. `--level` works with both views. `kairo team default approve` unchanged.
+S4. Help text in src/cli.js and the team-cli.js docs updated for `--details`.
+
+## Tasks
+
+- T1 (S1-S4) inline/delegated writer: status in progress; RED test/team-default-summary.test.js, then implement formatDefaultTeamSummary + `--details` flag.
+
+## Log
+
+L1 (2026-12-15) owner request, verbatim: "esot no sirve, se presenta de una manera horrible sin sentido ni nada, no se entiende absolkutamente nada" ... "si" ... "hace falta tambien ver modelso dispnibles por que no se modelso quedaron fuera, cual kairo esta tomando en cosndieracion, los esfuerzos tampoco los veo"
+
+L2 (2026-12-15) defects from the live run of `kairo team default`, plus the approved surface extension (three official-team tests read the default human text and now pass `details: true`, or format the preset with the full formatter):
+- D1: `Considered` listed the dated id `claude-haiku-4-5-20251001`. The gate excludes only the undated `claude-haiku-4-5`; the dated snapshot is a catalog alias deduplicated before selection (model-candidate-catalog.js dedupeDatedAliases). The summary now treats a dated id as its undated model: older-generation when that model is, skipped when the undated model is itself listed.
+- D2: `Security Reviewer: no eligible model: only older-generation models are left` named the wrong cause. Real cause: the stored approval refuses the candidates for the role (default-team-bootstrap.js:174-190 records each refusal in `proposals` with its policy gap; the selector's own cause for the role is empty, so the fallback in default-preset.js:108 picks the gate with the most models, here generation, 12). The summary now reads `proposals` first: `your approval blocks <models> (not enough evidence)`.

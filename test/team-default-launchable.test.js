@@ -376,7 +376,7 @@ test('first start in a plain directory: no Git, no analysis, no sync or setup; s
   await assert.rejects(stat(marker), 'no network access was attempted');
   const after = await snapshotTree(home);
   assert.deepEqual([...new Set([...before.keys(), ...after.keys()])].filter((path) => before.get(path) !== after.get(path)), [], 'the harness home and HOME are byte-identical');
-  const text = spawnSync(process.execPath, [join(process.cwd(), 'bin/kairo.js'), 'team', 'default'], { encoding: 'utf8', cwd, env: { PATH: process.env.PATH, HARNESS_HOME: home, HOME: home, TMPDIR: aux } });
+  const text = spawnSync(process.execPath, [join(process.cwd(), 'bin/kairo.js'), 'team', 'default', '--details'], { encoding: 'utf8', cwd, env: { PATH: process.env.PATH, HARNESS_HOME: home, HOME: home, TMPDIR: aux } });
   assert.equal(text.status, 0, text.stderr || text.stdout);
   assert.match(text.stdout, /Launchable seats: \d+ of \d+/);
 });
