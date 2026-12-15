@@ -12,7 +12,7 @@ import { aliasEquivalenceOf, matchArtificialAnalysisScore } from "./model-intell
 import { classifyEffortVariant, describeEffortVariant, effortVariantTag, variantBaseSlug, VARIANT_CLASS_ORDER } from "./benchmark-effort-variant.js";
 import { AA_FIELD_MEASURES } from "../observability/artificial-analysis-models.js";
 import { LMARENA_ATTRIBUTION, LMARENA_MEASURES } from "./lmarena-models.js";
-import { EXTERNAL_NAME_SOURCES, resolveExternalModelName } from "./aa-identity.js";
+import { EXTERNAL_NAME_SOURCES, externalModelNameResolver } from "./aa-identity.js";
 import { EVALUATION_EFFORT_CLASSES, evaluationDateOrNull, evaluationTextOrNull } from "./benchmark-provenance.js";
 
 const AA_SOURCE_ID = "artificial-analysis-free";
@@ -444,7 +444,7 @@ const configurationKeyOf = (adapterId, modelId, effort) => (effort ? `${adapterI
  */
 export function externalNameResolver(source, providerCatalogs) {
   const catalogIds = [...catalogOwners(providerCatalogs).keys()];
-  return name => resolveExternalModelName({ source, name, catalogIds });
+  return externalModelNameResolver({ source, catalogIds });
 }
 
 /**

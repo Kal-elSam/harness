@@ -38,12 +38,23 @@ const EFFORT_WORDS = new Set(["none", "minimal", "low", "medium", "high", "xhigh
 const PROVIDER_PREFIX = /^(?:anthropic|openai)\//;
 const CLAUDE_GENERATION_FIRST = /^claude-(\d+(?:-\d+)?)-(opus|sonnet|fable|haiku)$/;
 
+// nameKey is pure in its input and sits on the hot path of every external-name resolution (each alias key and catalog id is keyed for
+// every row of an external source), so its results are memoized. The memo is bounded: past the limit it is dropped, never grown.
+const NAME_KEY_MEMO_LIMIT = 16384;
+const nameKeyMemo = new Map();
+
 /** Comparable form: lower case, separators as single dashes, Claude generation-first slugs in family-first order. */
 function nameKey(value) {
-  const key = String(value).trim().toLowerCase().replace(PROVIDER_PREFIX, "")
+  const text = String(value);
+  const memoized = nameKeyMemo.get(text);
+  if (memoized !== undefined) return memoized;
+  const key = text.trim().toLowerCase().replace(PROVIDER_PREFIX, "")
     .replace(/[\s._/]+/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "");
   const reordered = key.match(CLAUDE_GENERATION_FIRST);
-  return reordered ? `claude-${reordered[2]}-${reordered[1]}` : key;
+  const result = reordered ? `claude-${reordered[2]}-${reordered[1]}` : key;
+  if (nameKeyMemo.size >= NAME_KEY_MEMO_LIMIT) nameKeyMemo.clear();
+  nameKeyMemo.set(text, result);
+  return result;
 }
 
 /** Splits the effort off a name: "(Max)" or a trailing "-high". Returns {base, effort} or {variant} for a non-effort parenthesis. */
@@ -115,6 +126,55 @@ export function equivalentModelIds(modelId, equivalence) {
 }
 
 /**
+ * The resolver of one source over one set of catalog ids: `name => record` (the record resolveExternalModelName documents). The id
+ * index (normalized id -> ids, in first-seen order) is built once, lazily, on the first name that needs it, so resolving many names
+ * (an external source's rows) keys each catalog id once instead of once per name. Nothing is cached across calls of this function: a
+ * different id set or alias table always gets its own index, and every record is a fresh object.
+ * @param {{source: string, catalogIds?: Iterable<string>}} input
+ * @returns {(name: string) => object}
+ */
+export function externalModelNameResolver({ source, catalogIds = [] } = {}) {
+  let idsByKey = null;
+  const index = () => {
+    if (idsByKey) return idsByKey;
+    idsByKey = new Map();
+    for (const id of new Set([...catalogIds].filter((candidate) => typeof candidate === "string" && candidate))) {
+      const idKey = nameKey(id);
+      const bucket = idsByKey.get(idKey);
+      if (bucket) bucket.push(id); else idsByKey.set(idKey, [id]);
+    }
+    return idsByKey;
+  };
+  return (name) => {
+    const text = typeof name === "string" ? name : null;
+    const reject = (reason) => ({ matched: false, source, name: text, reason });
+    const aliases = externalAliasTable(source);
+    if (!aliases) return reject(EXTERNAL_NAME_REJECTION.UNKNOWN_SOURCE);
+    if (!text || !text.trim()) return reject(EXTERNAL_NAME_REJECTION.EMPTY_NAME);
+    const byKey = index();
+    const idsFor = (key) => byKey.get(key) ?? [];
+    // Whole name first: a catalog id that itself ends in an effort word (for example a "-max" model) is that model, effort unspecified.
+    // Only a name that names no catalog id or alias as a whole has its trailing effort split off.
+    if (!/\)\s*$/.test(text)) {
+      const wholeKey = nameKey(text);
+      const wholeAlias = Object.keys(aliases).find((key) => nameKey(key) === wholeKey);
+      const wholeIds = wholeAlias ? [] : idsFor(wholeKey);
+      if (wholeIds.length > 1) return reject(EXTERNAL_NAME_REJECTION.AMBIGUOUS);
+      if (wholeIds.length === 1) return { matched: true, source, name: text, modelId: wholeIds[0], effort: null };
+    }
+    const split = splitEffort(text);
+    if (split.variant !== undefined) return reject(EXTERNAL_NAME_REJECTION.UNRECOGNIZED_VARIANT);
+    const matched = (modelId) => ({ matched: true, source, name: text, modelId, effort: split.effort });
+    const baseKey = nameKey(split.base);
+    const aliasKey = Object.keys(aliases).find((key) => nameKey(key) === baseKey);
+    if (aliasKey) return idsFor(nameKey(aliases[aliasKey])).includes(aliases[aliasKey]) ? matched(aliases[aliasKey]) : reject(EXTERNAL_NAME_REJECTION.UNMATCHED);
+    const candidates = idsFor(baseKey);
+    if (candidates.length > 1) return reject(EXTERNAL_NAME_REJECTION.AMBIGUOUS);
+    return candidates.length ? matched(candidates[0]) : reject(EXTERNAL_NAME_REJECTION.UNMATCHED);
+  };
+}
+
+/**
  * Resolves one external model name to a catalog configuration.
  * @param {{source: string, name: string, catalogIds?: Iterable<string>}} input
  *   catalogIds: the ids of the provider catalogs in use; without them only the alias table can match
@@ -122,28 +182,5 @@ export function equivalentModelIds(modelId, equivalence) {
  *   | {matched: false, source: string, name: string|null, reason: string}}
  */
 export function resolveExternalModelName({ source, name, catalogIds = [] } = {}) {
-  const text = typeof name === "string" ? name : null;
-  const reject = (reason) => ({ matched: false, source, name: text, reason });
-  const aliases = externalAliasTable(source);
-  if (!aliases) return reject(EXTERNAL_NAME_REJECTION.UNKNOWN_SOURCE);
-  if (!text || !text.trim()) return reject(EXTERNAL_NAME_REJECTION.EMPTY_NAME);
-  const ids = [...new Set([...catalogIds].filter((id) => typeof id === "string" && id))];
-  // Whole name first: a catalog id that itself ends in an effort word (for example a "-max" model) is that model, effort unspecified.
-  // Only a name that names no catalog id or alias as a whole has its trailing effort split off.
-  if (!/\)\s*$/.test(text)) {
-    const wholeKey = nameKey(text);
-    const wholeAlias = Object.keys(aliases).find((key) => nameKey(key) === wholeKey);
-    const wholeIds = wholeAlias ? [] : ids.filter((id) => nameKey(id) === wholeKey);
-    if (wholeIds.length > 1) return reject(EXTERNAL_NAME_REJECTION.AMBIGUOUS);
-    if (wholeIds.length === 1) return { matched: true, source, name: text, modelId: wholeIds[0], effort: null };
-  }
-  const split = splitEffort(text);
-  if (split.variant !== undefined) return reject(EXTERNAL_NAME_REJECTION.UNRECOGNIZED_VARIANT);
-  const matched = (modelId) => ({ matched: true, source, name: text, modelId, effort: split.effort });
-  const baseKey = nameKey(split.base);
-  const aliasKey = Object.keys(aliases).find((key) => nameKey(key) === baseKey);
-  if (aliasKey) return ids.includes(aliases[aliasKey]) ? matched(aliases[aliasKey]) : reject(EXTERNAL_NAME_REJECTION.UNMATCHED);
-  const candidates = ids.filter((id) => nameKey(id) === baseKey);
-  if (candidates.length > 1) return reject(EXTERNAL_NAME_REJECTION.AMBIGUOUS);
-  return candidates.length ? matched(candidates[0]) : reject(EXTERNAL_NAME_REJECTION.UNMATCHED);
+  return externalModelNameResolver({ source, catalogIds })(name);
 }

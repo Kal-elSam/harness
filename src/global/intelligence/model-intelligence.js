@@ -8,7 +8,7 @@ import { isModelCompatibleWithRole, modelRoleCompatibility, currentRegistry, imp
 // A model with no confident match gets no score, never a guessed one —
 // same fail-closed rule as everywhere else in Kairo's routing.
 
-import { AA_CATALOG_IDENTITIES, EXTERNAL_NAME_SOURCES, aliasEquivalenceFromDocumented, equivalentModelIds, resolveExternalModelName } from "./aa-identity.js";
+import { AA_CATALOG_IDENTITIES, EXTERNAL_NAME_SOURCES, aliasEquivalenceFromDocumented, equivalentModelIds, externalModelNameResolver } from "./aa-identity.js";
 import { readClaudeModels } from "../observability/claude-models.js";
 
 import { standardCandidates, standardSeatMarker, standardSeatReason, noStandardCandidateReason, resolveStandardTeamOption, STANDARD_FALLBACK_CAUSES } from "./standard-team.js";
@@ -121,8 +121,9 @@ function matchWithEquivalence(modelId, aaModels, catalogIds = [modelId], aliasEq
   const ids = [...new Set([...same, ...catalogIds])];
   const source = EXTERNAL_NAME_SOURCES.ARTIFICIAL_ANALYSIS;
   const resolvedTo = new Map();
+  const resolveName = externalModelNameResolver({ source, catalogIds: ids });
   const resolving = (aaModels ?? []).filter((model) => {
-    const resolved = resolveExternalModelName({ source, name: model?.rawSlug ?? model?.slug, catalogIds: ids });
+    const resolved = resolveName(model?.rawSlug ?? model?.slug);
     if (!resolved.matched || resolved.effort !== null || !same.has(resolved.modelId)) return false;
     resolvedTo.set(model, resolved.modelId);
     return true;
