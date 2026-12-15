@@ -862,6 +862,50 @@ export class SessionScopes {
   }
   get(id: string | undefined): string | undefined { return id ? this.scopes.get(id) : undefined }
 }
+/**
+ * Claude Code's own auto-memory is host-owned state outside the repository: its system prompt tells the session to keep memories in
+ * `<claude config dir>/projects/<project>/memory/` with the structured edit tools. The main session may edit exactly that directory of ITS
+ * OWN project (the cwd recorded at its main session start): the project directory name is the cwd with every non-alphanumeric character
+ * replaced by "-" (verified against ~/.claude/projects: `/Users/x/.config/rex` is `-Users-x--config-rex`), and the config directory is
+ * CLAUDE_CONFIG_DIR, else HOME/.claude. The spelled path (`..` collapsed) must lie inside that directory, then its physical location is
+ * resolved through symbolic links for the target, the memory directory and the projects directory, so a link or a sibling such as
+ * `memory-evil` never passes. The spelling check runs first and starts no process, so an ordinary repository write costs nothing here.
+ * Bash and shell file writes are NOT covered: only the structured Edit, Write and MultiEdit reach this. Same rule as the core's
+ * claudeMemoryPathPermits (src/global/team/orchestrator-writes.js); both are pinned by the shared memory-write-fixtures.
+ */
+export async function claudeMemoryWritePermits(ports: { home: () => Promise<string | undefined>, configDir: () => Promise<string | undefined>, run: PolicyPorts['run'] }, cwd: string | undefined, file: string | undefined): Promise<boolean> {
+  try {
+    if (!cwd || !cwd.startsWith('/') || typeof file !== 'string' || !file.trim()) return false
+    const target = collapsePath(file, cwd)
+    if (!/\/projects\/[^/]+\/memory\/[^/]/.test(target)) return false
+    const home = ((await ports.home()) ?? '').trim()
+    const config = ((await ports.configDir()) ?? '').trim() || (home ? `${home}/.claude` : '')
+    if (!config.startsWith('/')) return false
+    const projects = `${collapsePath(config)}/projects`
+    const dirName = (path: string) => path.replace(/[^A-Za-z0-9]/g, '-')
+    // Claude Code names the project after the cwd it resolved: the spelled cwd, then its physical spelling.
+    const names = [dirName(collapsePath(cwd))]
+    if (!target.startsWith(`${projects}/${names[0]}/memory/`)) {
+      const here = await physicalPath(ports.run, spelledPath(cwd, '/'))
+      if (here) names.push(dirName(here))
+    }
+    for (const name of names) {
+      const memory = `${projects}/${name}/memory`
+      if (!target.startsWith(`${memory}/`)) continue
+      const projectsReal = await physicalPath(ports.run, projects)
+      const memoryReal = await physicalPath(ports.run, memory)
+      if (!projectsReal || memoryReal !== `${projectsReal}/${name}/memory`) continue
+      const spelled = spelledPath(file, cwd)
+      const real = await physicalPath(ports.run, spelled)
+      if (!real || !real.startsWith(`${memoryReal}/`)) continue
+      // A dangling link at the target resolves as a missing file, yet a write through it creates the file where the link points:
+      // readlink exits 1 for a path that is not a link (and for a missing one); anything else, including a link, refuses.
+      const link = await bounded(() => ports.run(['readlink', '--', spelled], { timeoutMs: 2000 }))
+      if (!link.timedOut && link.exitCode === 1) return true
+    }
+    return false
+  } catch { return false }
+}
 /** The one gate the main-session write guard calls. */
 async function directWritesAllowed($: EngineInterface, cwd: string | undefined, target: { path: string | undefined }): Promise<boolean> {
   if (!DIRECT_WRITES_ENABLED) return false
@@ -1294,6 +1338,8 @@ export const register: Register = (on, options = {}) => {
     const id = await sessionIdOf($, e)
     const scope = mainScopes.get(id)
     if (isRegistryPath(file, scope)) return { deny: orchestratorWriteDeny }
+    // Claude Code's own auto-memory of this project is host-owned: the structured edit tools may write it (never NotebookEdit, never Bash).
+    if (tool !== 'NotebookEdit' && await claudeMemoryWritePermits({ home: async () => { try { return await $.env.get('HOME') } catch { return undefined } }, configDir: async () => { try { return await $.env.get('CLAUDE_CONFIG_DIR') } catch { return undefined } }, run: (argv, init) => $.process.run(argv, init) }, scope, file)) return next(e)
     if (await directWritesAllowed($, scope, { path: file })) return next(e)
     return { deny: orchestratorWriteDeny }
   })

@@ -1141,6 +1141,11 @@ function hookWorld(on: On, handlers: Record<string, (...args: any[]) => unknown 
       realpaths.push(path)
       return Promise.resolve(handlers.realpath ? handlers.realpath(path) : ok(`${path}\n`)).then(value => ({ value: value as never }))
     }
+    // The write guard asks `readlink` whether the target is itself a link: exit 1 (not a link) unless a `readlink` handler says otherwise.
+    if ((e.argv as string[])[0] === 'readlink') {
+      const path = (e.argv as string[]).at(-1) as string
+      return { value: (handlers.readlink ? handlers.readlink(path) : ok('', 1)) as never }
+    }
     if ((e.argv as string[])[2] === 'record-trace') return { value: ok('') }
     if (isNegotiated(e.argv as string[])) return { value: inactiveEnvelope(e.argv as string[]).value }
     processes.push({ ...e })
@@ -4139,6 +4144,135 @@ test('D1 enabled path: a direct answer permits after exactly one Kairo routes re
   const p = policyWorld(() => ok(directAnswer()))
   expect(await p.permits('/tmp/project', '/tmp/project/src/a.js')).toBe(true)
   expect(p.kairo).toEqual([{ args: ['team', 'routes', '--json', '--cwd', '/tmp/project'], init: { timeoutMs: 2000 } }])
+})
+
+// Claude Code's own auto-memory (`<config dir>/projects/<cwd with every non-alphanumeric character as "-">/memory/`) is host-owned state outside the
+// repository: the main session's structured edit tools may write it, and nothing else changes. The Node test test/orchestrator-memory-writes.test.js
+// reads this JSON block too and runs the same rows through the core's claudeMemoryPathPermits, so the hook and the core cannot drift apart.
+const memoryFixtures: Array<{ label: string, cwd: string, configDir?: string, file: string, allowed: boolean }> = /* memory-write-fixtures:start */
+[
+  { "label": "a note in the project memory", "cwd": "/Users/kal-el/Desktop/agentic-harness", "file": "/home/u/.claude/projects/-Users-kal-el-Desktop-agentic-harness/memory/MEMORY.md", "allowed": true },
+  { "label": "a nested file in the project memory", "cwd": "/Users/kal-el/Desktop/agentic-harness", "file": "/home/u/.claude/projects/-Users-kal-el-Desktop-agentic-harness/memory/topics/a.md", "allowed": true },
+  { "label": "a dot in the cwd becomes a dash", "cwd": "/Users/kal-el/.config/rex", "file": "/home/u/.claude/projects/-Users-kal-el--config-rex/memory/a.md", "allowed": true },
+  { "label": "an underscore in the cwd becomes a dash", "cwd": "/private/var/folders/31/6ktd_ddd0/T/x", "file": "/home/u/.claude/projects/-private-var-folders-31-6ktd-ddd0-T-x/memory/a.md", "allowed": true },
+  { "label": "CLAUDE_CONFIG_DIR replaces ~/.claude", "cwd": "/Users/kal-el/Desktop/agentic-harness", "configDir": "/cfg/claude", "file": "/cfg/claude/projects/-Users-kal-el-Desktop-agentic-harness/memory/a.md", "allowed": true },
+  { "label": "with CLAUDE_CONFIG_DIR set the default ~/.claude memory is not the memory", "cwd": "/Users/kal-el/Desktop/agentic-harness", "configDir": "/cfg/claude", "file": "/home/u/.claude/projects/-Users-kal-el-Desktop-agentic-harness/memory/a.md", "allowed": false },
+  { "label": "memory/../settings.json escapes", "cwd": "/Users/kal-el/Desktop/agentic-harness", "file": "/home/u/.claude/projects/-Users-kal-el-Desktop-agentic-harness/memory/../settings.json", "allowed": false },
+  { "label": "memory/../../other/memory lands in another project", "cwd": "/Users/kal-el/Desktop/agentic-harness", "file": "/home/u/.claude/projects/-Users-kal-el-Desktop-agentic-harness/memory/../../-Users-other/memory/a.md", "allowed": false },
+  { "label": "a sibling that only shares the memory prefix", "cwd": "/Users/kal-el/Desktop/agentic-harness", "file": "/home/u/.claude/projects/-Users-kal-el-Desktop-agentic-harness/memory-evil/a.md", "allowed": false },
+  { "label": "the memory directory itself", "cwd": "/Users/kal-el/Desktop/agentic-harness", "file": "/home/u/.claude/projects/-Users-kal-el-Desktop-agentic-harness/memory", "allowed": false },
+  { "label": "the memory directory with a trailing slash", "cwd": "/Users/kal-el/Desktop/agentic-harness", "file": "/home/u/.claude/projects/-Users-kal-el-Desktop-agentic-harness/memory/", "allowed": false },
+  { "label": "another project's memory", "cwd": "/Users/kal-el/Desktop/agentic-harness", "file": "/home/u/.claude/projects/-Users-kal-el-Desktop-other/memory/a.md", "allowed": false },
+  { "label": "a session transcript beside the memory", "cwd": "/Users/kal-el/Desktop/agentic-harness", "file": "/home/u/.claude/projects/-Users-kal-el-Desktop-agentic-harness/0d37fa9f.jsonl", "allowed": false },
+  { "label": "an ordinary repository file", "cwd": "/Users/kal-el/Desktop/agentic-harness", "file": "/Users/kal-el/Desktop/agentic-harness/src/a.js", "allowed": false },
+  { "label": "a relative path", "cwd": "/Users/kal-el/Desktop/agentic-harness", "file": "src/a.js", "allowed": false }
+]
+/* memory-write-fixtures:end */
+const memoryWorld = (on: On, env: Record<string, string>, links: Record<string, string> = {}, dangling: string[] = []) => {
+  // `links` maps a symbolic link to its target; a path is resolved component by component like the kernel does (a `..` after a link climbs from the target).
+  // A `dangling` link is one realpath reports as a missing file, as it does for a link whose target does not exist.
+  const resolve = (path: string) => {
+    if (dangling.includes(path)) return { exitCode: 1, stdout: '', stderr: `realpath: ${path}: No such file or directory\n`, timedOut: false }
+    let out: string[] = []
+    for (const part of path.split('/')) {
+      if (!part || part === '.') continue
+      if (part === '..') { out.pop(); continue }
+      out.push(part)
+      const link = links['/' + out.join('/')]
+      if (link) out = link.split('/').filter(Boolean)
+    }
+    return ok('/' + out.join('/') + '\n')
+  }
+  // readlink exits 0 with the target for a link and 1 for anything else.
+  const readlink = (path: string) => path in links || dangling.includes(path) ? ok(`${links[path] ?? '/nowhere'}\n`) : ok('', 1)
+  const w = hookWorld(on, { realpath: resolve, readlink }, {}, mainSession)
+  on('env.get', (_, e) => ({ value: env[e.name as string] }))
+  return w
+}
+const memoryDir = '/home/u/.claude/projects/-Users-kal-el-Desktop-agentic-harness/memory'
+const memoryCwd = '/Users/kal-el/Desktop/agentic-harness'
+for (const row of memoryFixtures) for (const tool of ['Edit', 'Write', 'MultiEdit'] as const) test(`memory writes: a main ${tool} of ${row.label} is ${row.allowed ? 'allowed' : 'denied'}`, async ($, on) => {
+  const w = memoryWorld(on, { HOME: '/home/u', ...(row.configDir ? { CLAUDE_CONFIG_DIR: row.configDir } : {}) })
+  await $.session.start({ cwd: row.cwd })
+  const result = await $.tool.call(editInput(tool, row.file))
+  expect(result.deny).toBe(row.allowed ? undefined : writeDeny)
+  expect(w.calls).toHaveLength(row.allowed ? 1 : 0)
+})
+test('memory writes: NotebookEdit is denied even inside the memory directory', async ($, on) => {
+  const w = memoryWorld(on, { HOME: '/home/u' })
+  await $.session.start({ cwd: memoryCwd })
+  expect((await $.tool.call(editInput('NotebookEdit', `${memoryDir}/a.ipynb`))).deny).toBe(writeDeny)
+  expect(w.calls).toHaveLength(0)
+})
+test('memory writes: the decision registry stays denied inside the memory directory', async ($, on) => {
+  const w = memoryWorld(on, { HOME: '/home/u' })
+  await $.session.start({ cwd: memoryCwd })
+  expect((await $.tool.call(editInput('Write', `${memoryDir}/docs/decisions/registry.json`))).deny).toBe(writeDeny)
+  expect(w.calls).toHaveLength(0)
+})
+for (const [label, links, file, cwd] of [
+  ['a symbolic link inside memory that points outside', { [`${memoryDir}/escape.md`]: '/home/u/.claude/settings.json' }, `${memoryDir}/escape.md`, memoryCwd],
+  ['a symbolic link directory inside memory that points outside', { [`${memoryDir}/dir`]: '/Users/kal-el/Desktop/agentic-harness/src' }, `${memoryDir}/dir/a.md`, memoryCwd],
+  ['a link followed by .. that climbs from its target', { [`${memoryDir}/dir`]: '/etc/sub' }, `${memoryDir}/dir/../x.md`, memoryCwd],
+  ['a memory directory that is itself a symbolic link', { [memoryDir]: '/Users/kal-el/Desktop/agentic-harness/src' }, `${memoryDir}/a.md`, memoryCwd],
+] as const) test(`memory writes: ${label} stays denied`, async ($, on) => {
+  const w = memoryWorld(on, { HOME: '/home/u' }, links)
+  await $.session.start({ cwd })
+  expect((await $.tool.call(editInput('Edit', file))).deny).toBe(writeDeny)
+  expect(w.calls).toHaveLength(0)
+})
+test('memory writes: a dangling symbolic link at the target stays denied (realpath reports it missing, a write would create its target)', async ($, on) => {
+  const w = memoryWorld(on, { HOME: '/home/u' }, {}, [`${memoryDir}/dangling.md`])
+  await $.session.start({ cwd: memoryCwd })
+  expect((await $.tool.call(editInput('Write', `${memoryDir}/dangling.md`))).deny).toBe(writeDeny)
+  expect(w.calls).toHaveLength(0)
+})
+test('memory writes: a readlink that times out or fails for another reason denies', async ($, on) => {
+  const w = hookWorld(on, { readlink: () => ({ exitCode: 127, stdout: '', stderr: 'not found', timedOut: false }) }, {}, mainSession)
+  on('env.get', (_, e) => ({ value: e.name === 'HOME' ? '/home/u' : undefined }))
+  await $.session.start({ cwd: memoryCwd })
+  expect((await $.tool.call(editInput('Edit', `${memoryDir}/a.md`))).deny).toBe(writeDeny)
+  expect(w.calls).toHaveLength(0)
+})
+test('memory writes: a config directory that is itself a symbolic link is followed', async ($, on) => {
+  const w = memoryWorld(on, { HOME: '/home/u' }, { '/home/u/.claude': '/real/claude' })
+  await $.session.start({ cwd: memoryCwd })
+  expect((await $.tool.call(editInput('Edit', `${memoryDir}/a.md`))).deny).toBeUndefined()
+  expect(w.calls).toHaveLength(1)
+})
+test('memory writes: a symbolic-link cwd uses the project directory of its physical spelling', async ($, on) => {
+  const w = memoryWorld(on, { HOME: '/home/u' }, { '/work/link': '/real/work' })
+  await $.session.start({ cwd: '/work/link' })
+  expect((await $.tool.call(editInput('Edit', '/home/u/.claude/projects/-real-work/memory/a.md'))).deny).toBeUndefined()
+  expect((await $.tool.call(editInput('Edit', '/home/u/.claude/projects/-work-link/memory/a.md'))).deny).toBeUndefined()
+  expect(w.calls).toHaveLength(2)
+})
+test('memory writes: a repository write starts no process', async ($, on) => {
+  const w = memoryWorld(on, { HOME: '/home/u' })
+  await $.session.start({ cwd: memoryCwd })
+  expect((await $.tool.call(editInput('Edit', `${memoryCwd}/src/a.js`))).deny).toBe(writeDeny)
+  expect(w.realpaths).toEqual([])
+  expect(w.processes).toHaveLength(0)
+})
+test('memory writes: a delegated subagent keeps its own path (the exception is the main session only)', async ($, on) => {
+  const w = memoryWorld(on, { HOME: '/home/u' })
+  await $.session.start({ cwd: memoryCwd })
+  expect((await $.tool.call({ ...(editInput('Edit', `${memoryDir}/a.md`) as object), agentId: 'sub' } as never)).deny).toBeUndefined()
+  expect(w.calls).toHaveLength(1)
+})
+for (const command of [
+  `sed -i 's/a/b/' ${memoryDir}/MEMORY.md`,
+  `echo x > ${memoryDir}/a.md`,
+  `echo x >> ${memoryDir}/a.md`,
+  `echo x | tee ${memoryDir}/a.md`,
+  `rm ${memoryDir}/a.md`,
+  `mv ${memoryDir}/a.md ${memoryDir}/b.md`,
+  `cp /tmp/a.md ${memoryDir}/a.md`,
+]) test(`memory writes: Bash stays denied: ${command.replace(memoryDir, '<memory>')}`, async ($, on) => {
+  const w = memoryWorld(on, { HOME: '/home/u' })
+  await $.session.start({ cwd: memoryCwd })
+  expect((await $.tool.call({ tool: 'Bash', command } as never)).deny).toBe(writeDeny)
+  expect(w.calls).toHaveLength(0)
 })
 
 for (const [label, input] of writeInputs) test(`D1 disabled: a main ${label} is denied with a direct core answer and starts no process`, async ($, on) => {

@@ -4,6 +4,8 @@
 // repository share it), and projectRoot is the physical root where writes are authorized (the Git checkout of the session itself, so a
 // linked worktree answers its own directory with the key of its main checkout). A consumer compares paths against projectRoot, never
 // against the key alone. Outside a Git repository there is no verifiable project scope, so there is no direct mode and no identity.
+import { lstat, realpath } from 'node:fs/promises';
+import { posix } from 'node:path';
 import { resolveHomeDir } from '../paths.js';
 import { resolveProjectRoot } from '../architect/architect-store.js';
 import { projectKeyForPath } from '../next/project-key.js';
@@ -65,5 +67,70 @@ export async function resolveOrchestratorWrites(options, deps) {
     return delegate(DIRECT_MODE_DISABLED_REASON, identity);
   } catch {
     return delegate('policy could not be read', identity);
+  }
+}
+
+// Claude Code's own auto-memory is host-owned state outside the repository: the host tells the session to keep its memories in
+// `<claude config dir>/projects/<project>/memory/` with the structured edit tools. The write guard lets the main session edit exactly
+// that directory of ITS OWN project, nothing else. The hook (hooks/register.ts) cannot import this module, so it carries the same
+// rule; both are pinned by the shared fixtures in hooks/register.test.ts (memory-write-fixtures).
+
+/** Claude Code's project directory name: every character that is not a letter or a digit becomes "-" (`/a/.b_c` is `-a--b-c`). */
+export const claudeProjectDirName = (cwd) => String(cwd).replace(/[^A-Za-z0-9]/g, '-');
+
+/** The auto-memory directory of the project that `cwd` names, or null when the config directory or the cwd is not absolute. */
+export function claudeMemoryDir({ cwd, configDir, home }) {
+  const config = (configDir ?? '').trim() || (home ? `${home}/.claude` : '');
+  if (!posix.isAbsolute(config) || !posix.isAbsolute(String(cwd ?? ''))) return null;
+  return posix.join(posix.resolve(config), 'projects', claudeProjectDirName(posix.resolve(cwd)), 'memory');
+}
+
+/** `realpath` of the nearest existing ancestor with the missing tail appended: a missing component is not a link. */
+async function physical(path, real) {
+  // The path is handed over as spelled, `..` included, so a link followed by `..` resolves as the kernel resolves it.
+  let head = path.replace(/\/+$/, '') || '/';
+  const tail = [];
+  for (let depth = 0; depth < 64; depth++) {
+    try {
+      return posix.join(await real(head), ...tail);
+    } catch (error) {
+      if (error?.code !== 'ENOENT' || head === '/') return null;
+      tail.unshift(posix.basename(head));
+      head = posix.dirname(head);
+    }
+  }
+  return null;
+}
+
+/**
+ * True only when `file` (resolved against `cwd`) is a file inside the auto-memory directory of the project `cwd` names, by its spelling and
+ * by its physical location: `..` is collapsed first, and the target, the memory directory and the projects directory are resolved through
+ * symbolic links, so a link inside memory (or a memory directory that is itself a link) never reaches outside it. Never throws.
+ * Writes that name another project, a sibling such as `memory-evil`, or the directory itself are refused.
+ */
+export async function claudeMemoryPathPermits({ cwd, file, configDir, home }, deps = {}) {
+  try {
+    if (typeof file !== 'string' || !file.trim() || !posix.isAbsolute(String(cwd ?? ''))) return false;
+    const real = deps.realpath ?? realpath;
+    const target = posix.resolve(cwd, file);
+    // Claude Code names the project after the cwd it resolved; accept the spelled cwd and its physical spelling.
+    const bases = [cwd, await real(posix.resolve(cwd)).catch(() => null)].filter(Boolean);
+    for (const base of bases) {
+      const memory = claudeMemoryDir({ cwd: base, configDir, home });
+      if (!memory || !target.startsWith(`${memory}/`)) continue;
+      const projects = posix.dirname(posix.dirname(memory));
+      const projectsReal = await physical(projects, real);
+      const memoryReal = await physical(memory, real);
+      if (!projectsReal || memoryReal !== posix.join(projectsReal, posix.basename(posix.dirname(memory)), 'memory')) continue;
+      const spelled = posix.isAbsolute(file) ? file : `${cwd}/${file}`;
+      const targetReal = await physical(spelled, real);
+      if (!targetReal || !targetReal.startsWith(`${memoryReal}/`)) continue;
+      // A dangling link at the target resolves as a missing file, yet a write through it creates the file where the link points.
+      const link = await (deps.lstat ?? lstat)(spelled).then((stat) => stat.isSymbolicLink(), (error) => (error?.code === 'ENOENT' ? false : true));
+      if (!link) return true;
+    }
+    return false;
+  } catch {
+    return false;
   }
 }
