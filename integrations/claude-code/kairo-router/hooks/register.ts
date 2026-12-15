@@ -863,21 +863,41 @@ export class SessionScopes {
   get(id: string | undefined): string | undefined { return id ? this.scopes.get(id) : undefined }
 }
 /**
+ * What `ls -ld` says about the last component of a path, never following a link: its kind and link count, or `missing`. undefined when
+ * the answer cannot be read (timeout, any other failure, an unrecognized line), which every caller treats as a refusal.
+ */
+async function lsNode(run: PolicyPorts['run'], path: string): Promise<{ kind: 'missing' } | { kind: 'file' | 'dir' | 'link', links: number } | undefined> {
+  const ran = await bounded(() => run(['ls', '-ld', '--', path], { timeoutMs: 2000 }))
+  if (ran.timedOut) return undefined
+  if (ran.exitCode !== 0) return /No such file or directory/.test(String(ran.stderr ?? '')) ? { kind: 'missing' } : undefined
+  const line = /^([-dl])[rwxsStT-]{9}[@+.]?\s+(\d+)\s/.exec(String(ran.stdout ?? ''))
+  return line ? { kind: line[1] === '-' ? 'file' : line[1] === 'd' ? 'dir' : 'link', links: Number(line[2]) } : undefined
+}
+/**
  * Claude Code's own auto-memory is host-owned state outside the repository: its system prompt tells the session to keep memories in
  * `<claude config dir>/projects/<project>/memory/` with the structured edit tools. The main session may edit exactly that directory of ITS
  * OWN project (the cwd recorded at its main session start): the project directory name is the cwd with every non-alphanumeric character
  * replaced by "-" (verified against ~/.claude/projects: `/Users/x/.config/rex` is `-Users-x--config-rex`), and the config directory is
- * CLAUDE_CONFIG_DIR, else HOME/.claude. The spelled path (`..` collapsed) must lie inside that directory, then its physical location is
- * resolved through symbolic links for the target, the memory directory and the projects directory, so a link or a sibling such as
- * `memory-evil` never passes. The spelling check runs first and starts no process, so an ordinary repository write costs nothing here.
- * Bash and shell file writes are NOT covered: only the structured Edit, Write and MultiEdit reach this. Same rule as the core's
- * claudeMemoryPathPermits (src/global/team/orchestrator-writes.js); both are pinned by the shared memory-write-fixtures.
+ * CLAUDE_CONFIG_DIR, else HOME/.claude. Only a FLAT file passes (memory/<name>, no subdirectory: the auto-memory is flat) and the path is
+ * never normalized: a backslash, NUL or control character denies, because the write tool receives the path as spelled and on POSIX a
+ * backslash is an ordinary name character (`memory\escape` is a sibling of memory/, not inside it). The spelled path (`..` collapsed)
+ * must be that direct child, then its physical location is resolved through symbolic links for the target, the memory directory and
+ * the projects directory, and `ls -ld` (never following a link) must show projects/<project> and memory as real directories (or missing)
+ * and the target as missing or a regular file with link count 1: a link, a hard-linked file or a special file denies.
+ * RESIDUAL RACE: the check and the write are separate steps (this hook, then the host's write), and a PreToolUse hook cannot close the
+ * gap; an actor that can write inside the memory directory could replace the checked target with a symbolic link in between. The flat,
+ * link-count-1 rule only narrows what an attacker can prepare in advance; it does not make the check atomic.
+ * The spelling check runs first and starts no process, so an ordinary repository write costs nothing here. Bash and shell file writes
+ * are NOT covered: only the structured Edit, Write and MultiEdit reach this. Same rule as the core's claudeMemoryPathPermits
+ * (src/global/team/orchestrator-writes.js); both are pinned by the shared memory-write-fixtures.
  */
 export async function claudeMemoryWritePermits(ports: { home: () => Promise<string | undefined>, configDir: () => Promise<string | undefined>, run: PolicyPorts['run'] }, cwd: string | undefined, file: string | undefined): Promise<boolean> {
   try {
     if (!cwd || !cwd.startsWith('/') || typeof file !== 'string' || !file.trim()) return false
+    // The path reaches the write tool as spelled: collapsePath turns backslashes into slashes, so none may pass.
+    if (/[\\\u0000-\u001f\u007f]/.test(file)) return false
     const target = collapsePath(file, cwd)
-    if (!/\/projects\/[^/]+\/memory\/[^/]/.test(target)) return false
+    if (!/\/projects\/[^/]+\/memory\/[^/]+$/.test(target)) return false
     const home = ((await ports.home()) ?? '').trim()
     const config = ((await ports.configDir()) ?? '').trim() || (home ? `${home}/.claude` : '')
     if (!config.startsWith('/')) return false
@@ -891,17 +911,18 @@ export async function claudeMemoryWritePermits(ports: { home: () => Promise<stri
     }
     for (const name of names) {
       const memory = `${projects}/${name}/memory`
-      if (!target.startsWith(`${memory}/`)) continue
+      if (!target.startsWith(`${memory}/`) || target.slice(memory.length + 1).includes('/')) continue
       const projectsReal = await physicalPath(ports.run, projects)
       const memoryReal = await physicalPath(ports.run, memory)
       if (!projectsReal || memoryReal !== `${projectsReal}/${name}/memory`) continue
       const spelled = spelledPath(file, cwd)
       const real = await physicalPath(ports.run, spelled)
-      if (!real || !real.startsWith(`${memoryReal}/`)) continue
-      // A dangling link at the target resolves as a missing file, yet a write through it creates the file where the link points:
-      // readlink exits 1 for a path that is not a link (and for a missing one); anything else, including a link, refuses.
-      const link = await bounded(() => ports.run(['readlink', '--', spelled], { timeoutMs: 2000 }))
-      if (!link.timedOut && link.exitCode === 1) return true
+      if (!real || !real.startsWith(`${memoryReal}/`) || real.slice(memoryReal.length + 1).includes('/')) continue
+      // `ls -ld` never follows a link, so a dangling link (which realpath reports as missing) shows as a link and denies.
+      const [project, dir, node] = [await lsNode(ports.run, `${projects}/${name}`), await lsNode(ports.run, memory), await lsNode(ports.run, spelled)]
+      if (!project || !dir || !node) continue
+      if (!['dir', 'missing'].includes(project.kind) || !['dir', 'missing'].includes(dir.kind)) continue
+      if (node.kind === 'missing' || (node.kind === 'file' && node.links === 1)) return true
     }
     return false
   } catch { return false }

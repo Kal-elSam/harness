@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, realpath, rm, symlink } from 'node:fs/promises';
+import { link, mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { claudeMemoryDir, claudeMemoryPathPermits, claudeProjectDirName } from '../src/global/team/orchestrator-writes.js';
@@ -47,7 +47,8 @@ test('real symbolic links never carry a write out of the memory directory', asyn
   const permits = (file) => claudeMemoryPathPermits({ cwd, file, configDir: config });
 
   assert.equal(await permits(join(memory, 'MEMORY.md')), true);
-  assert.equal(await permits(join(memory, 'sub', 'new.md')), true);
+  // B2: the memory is flat; a subdirectory is never writable.
+  assert.equal(await permits(join(memory, 'sub', 'new.md')), false);
   assert.equal(await permits(join(memory, 'escape.md')), false);
   assert.equal(await permits(join(memory, 'dir', 'a.md')), false);
   // Spelled by hand: path.join would collapse the `..` before the guard sees it.
@@ -55,6 +56,53 @@ test('real symbolic links never carry a write out of the memory directory', asyn
   assert.equal(await permits(`${memory}/../settings.json`), false);
   assert.equal(await permits(`${memory}-evil/a.md`), false);
   assert.equal(await permits(memory), false);
+});
+
+test('only a regular, singly linked file directly in memory passes; links, hard links and special files are refused (B2)', async (t) => {
+  const base = await realpath(await mkdtemp(join(tmpdir(), 'kairo-memory-')));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const cwd = join(base, 'proj');
+  const config = join(base, 'claude');
+  const memory = claudeMemoryDir({ cwd, configDir: config });
+  await mkdir(cwd, { recursive: true });
+  await mkdir(join(memory, 'sub'), { recursive: true });
+  await writeFile(join(memory, 'x.md'), 'x');
+  await writeFile(join(base, 'outside.md'), 'o');
+  await link(join(base, 'outside.md'), join(memory, 'hard.md'));
+  await symlink(join(memory, 'x.md'), join(memory, 'soft.md'));
+  const permits = (file) => claudeMemoryPathPermits({ cwd, file, configDir: config });
+
+  assert.equal(await permits(join(memory, 'x.md')), true);
+  assert.equal(await permits(join(memory, 'new.md')), true);
+  assert.equal(await permits(join(memory, 'sub', 'x.md')), false);
+  assert.equal(await permits(join(memory, 'sub')), false);
+  assert.equal(await permits(join(memory, 'soft.md')), false);
+  assert.equal(await permits(join(memory, 'hard.md')), false);
+
+  // The memory directory and the project directory must be real directories.
+  const other = join(base, 'proj2');
+  const otherMemory = claudeMemoryDir({ cwd: other, configDir: config });
+  await mkdir(other, { recursive: true });
+  await mkdir(join(base, 'real-memory'), { recursive: true });
+  await mkdir(join(otherMemory, '..'), { recursive: true });
+  await symlink(join(base, 'real-memory'), otherMemory);
+  assert.equal(await claudeMemoryPathPermits({ cwd: other, file: join(otherMemory, 'x.md'), configDir: config }), false);
+  const third = join(base, 'proj3');
+  const thirdProject = join(config, 'projects', claudeProjectDirName(third));
+  await mkdir(third, { recursive: true });
+  await mkdir(join(base, 'real-project', 'memory'), { recursive: true });
+  await symlink(join(base, 'real-project'), thirdProject);
+  assert.equal(await claudeMemoryPathPermits({ cwd: third, file: join(thirdProject, 'memory', 'x.md'), configDir: config }), false);
+});
+
+test('a backslash, NUL or control character in the path is refused whatever it resolves to (B1)', async () => {
+  const cwd = '/Users/kal-el/Desktop/agentic-harness';
+  const memory = claudeMemoryDir({ cwd, home: HOME });
+  const deps = { realpath: async (path) => path, lstat: async () => { throw Object.assign(new Error('missing'), { code: 'ENOENT' }); } };
+  assert.equal(await claudeMemoryPathPermits({ cwd, file: `${memory}/ok.md`, home: HOME }, deps), true);
+  for (const name of ['\\escape', 'a\\b.md', 'a\u0000.md', 'a\u0001.md', 'a\nb.md']) {
+    assert.equal(await claudeMemoryPathPermits({ cwd, file: `${memory}${name.startsWith('\\') ? '' : '/'}${name}`, home: HOME }, deps), false, JSON.stringify(name));
+  }
 });
 
 test('a memory directory that is itself a symbolic link is refused, and a symbolic config directory is followed', async (t) => {

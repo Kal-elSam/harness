@@ -107,27 +107,40 @@ async function physical(path, real) {
  * by its physical location: `..` is collapsed first, and the target, the memory directory and the projects directory are resolved through
  * symbolic links, so a link inside memory (or a memory directory that is itself a link) never reaches outside it. Never throws.
  * Writes that name another project, a sibling such as `memory-evil`, or the directory itself are refused.
+ * The memory is flat: only a direct child `memory/<name>` passes, never a subdirectory. The path is never normalized for the write tool
+ * receives it as spelled: a backslash, NUL or control character denies (on POSIX `memory\escape` is a sibling of memory/, not inside it).
+ * `lstat` must show projects/<project> and memory as real directories (or missing) and the target as missing or a regular file with link
+ * count 1: a link, a hard-linked file or a special file denies.
+ * RESIDUAL RACE: the check and the write are separate steps and no check can make them atomic; an actor that can write inside the memory
+ * directory could replace the checked target with a symbolic link in between. The flat, link-count-1 rule only narrows what can be prepared.
  */
 export async function claudeMemoryPathPermits({ cwd, file, configDir, home }, deps = {}) {
   try {
     if (typeof file !== 'string' || !file.trim() || !posix.isAbsolute(String(cwd ?? ''))) return false;
+    // eslint-disable-next-line no-control-regex
+    if (/[\\\u0000-\u001f\u007f]/.test(file)) return false;
     const real = deps.realpath ?? realpath;
+    const stat = deps.lstat ?? lstat;
+    // What the last component is, never following a link: a Stats, null when missing; any other failure refuses (undefined).
+    const look = (path) => stat(path).catch((error) => (error?.code === 'ENOENT' ? null : undefined));
     const target = posix.resolve(cwd, file);
     // Claude Code names the project after the cwd it resolved; accept the spelled cwd and its physical spelling.
     const bases = [cwd, await real(posix.resolve(cwd)).catch(() => null)].filter(Boolean);
     for (const base of bases) {
       const memory = claudeMemoryDir({ cwd: base, configDir, home });
-      if (!memory || !target.startsWith(`${memory}/`)) continue;
+      if (!memory || !target.startsWith(`${memory}/`) || target.slice(memory.length + 1).includes('/')) continue;
       const projects = posix.dirname(posix.dirname(memory));
       const projectsReal = await physical(projects, real);
       const memoryReal = await physical(memory, real);
       if (!projectsReal || memoryReal !== posix.join(projectsReal, posix.basename(posix.dirname(memory)), 'memory')) continue;
       const spelled = posix.isAbsolute(file) ? file : `${cwd}/${file}`;
       const targetReal = await physical(spelled, real);
-      if (!targetReal || !targetReal.startsWith(`${memoryReal}/`)) continue;
-      // A dangling link at the target resolves as a missing file, yet a write through it creates the file where the link points.
-      const link = await (deps.lstat ?? lstat)(spelled).then((stat) => stat.isSymbolicLink(), (error) => (error?.code === 'ENOENT' ? false : true));
-      if (!link) return true;
+      if (!targetReal || !targetReal.startsWith(`${memoryReal}/`) || targetReal.slice(memoryReal.length + 1).includes('/')) continue;
+      // lstat never follows a link, so a dangling link (which realpath reports as missing) shows as a link and denies.
+      const [project, dir, node] = [await look(posix.dirname(memory)), await look(memory), await look(spelled)];
+      if (project === undefined || dir === undefined || node === undefined) continue;
+      if ((project && !project.isDirectory()) || (dir && !dir.isDirectory())) continue;
+      if (node === null || (node.isFile() && node.nlink === 1)) return true;
     }
     return false;
   } catch {

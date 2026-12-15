@@ -1141,10 +1141,11 @@ function hookWorld(on: On, handlers: Record<string, (...args: any[]) => unknown 
       realpaths.push(path)
       return Promise.resolve(handlers.realpath ? handlers.realpath(path) : ok(`${path}\n`)).then(value => ({ value: value as never }))
     }
-    // The write guard asks `readlink` whether the target is itself a link: exit 1 (not a link) unless a `readlink` handler says otherwise.
-    if ((e.argv as string[])[0] === 'readlink') {
+    // The write guard asks `ls -ld` what the target, the memory directory and the project directory are (never following a link): a path
+    // is missing unless an `ls` handler says otherwise.
+    if ((e.argv as string[])[0] === 'ls') {
       const path = (e.argv as string[]).at(-1) as string
-      return { value: (handlers.readlink ? handlers.readlink(path) : ok('', 1)) as never }
+      return { value: (handlers.ls ? handlers.ls(path) : { exitCode: 1, stdout: '', stderr: `ls: ${path}: No such file or directory\n`, timedOut: false }) as never }
     }
     if ((e.argv as string[])[2] === 'record-trace') return { value: ok('') }
     if (isNegotiated(e.argv as string[])) return { value: inactiveEnvelope(e.argv as string[]).value }
@@ -4152,7 +4153,13 @@ test('D1 enabled path: a direct answer permits after exactly one Kairo routes re
 const memoryFixtures: Array<{ label: string, cwd: string, configDir?: string, file: string, allowed: boolean }> = /* memory-write-fixtures:start */
 [
   { "label": "a note in the project memory", "cwd": "/Users/kal-el/Desktop/agentic-harness", "file": "/home/u/.claude/projects/-Users-kal-el-Desktop-agentic-harness/memory/MEMORY.md", "allowed": true },
-  { "label": "a nested file in the project memory", "cwd": "/Users/kal-el/Desktop/agentic-harness", "file": "/home/u/.claude/projects/-Users-kal-el-Desktop-agentic-harness/memory/topics/a.md", "allowed": true },
+  { "label": "a file in a subdirectory of the memory (the auto-memory is flat)", "cwd": "/Users/kal-el/Desktop/agentic-harness", "file": "/home/u/.claude/projects/-Users-kal-el-Desktop-agentic-harness/memory/topics/a.md", "allowed": false },
+  { "label": "a backslash that is a name character on POSIX (memory\\escape is a sibling of memory/)", "cwd": "/Users/kal-el/Desktop/agentic-harness", "file": "/home/u/.claude/projects/-Users-kal-el-Desktop-agentic-harness/memory\\escape", "allowed": false },
+  { "label": "a backslash inside the memory name", "cwd": "/Users/kal-el/Desktop/agentic-harness", "file": "/home/u/.claude/projects/-Users-kal-el-Desktop-agentic-harness/memory/a\\b.md", "allowed": false },
+  { "label": "a backslash used as a separator below the memory", "cwd": "/Users/kal-el/Desktop/agentic-harness", "file": "/home/u/.claude/projects/-Users-kal-el-Desktop-agentic-harness/memory/sub\\a.md", "allowed": false },
+  { "label": "a control character in the name", "cwd": "/Users/kal-el/Desktop/agentic-harness", "file": "/home/u/.claude/projects/-Users-kal-el-Desktop-agentic-harness/memory/a\u0001.md", "allowed": false },
+  { "label": "a newline in the name", "cwd": "/Users/kal-el/Desktop/agentic-harness", "file": "/home/u/.claude/projects/-Users-kal-el-Desktop-agentic-harness/memory/a\nb.md", "allowed": false },
+  { "label": "a NUL in the name", "cwd": "/Users/kal-el/Desktop/agentic-harness", "file": "/home/u/.claude/projects/-Users-kal-el-Desktop-agentic-harness/memory/a\u0000.md", "allowed": false },
   { "label": "a dot in the cwd becomes a dash", "cwd": "/Users/kal-el/.config/rex", "file": "/home/u/.claude/projects/-Users-kal-el--config-rex/memory/a.md", "allowed": true },
   { "label": "an underscore in the cwd becomes a dash", "cwd": "/private/var/folders/31/6ktd_ddd0/T/x", "file": "/home/u/.claude/projects/-private-var-folders-31-6ktd-ddd0-T-x/memory/a.md", "allowed": true },
   { "label": "CLAUDE_CONFIG_DIR replaces ~/.claude", "cwd": "/Users/kal-el/Desktop/agentic-harness", "configDir": "/cfg/claude", "file": "/cfg/claude/projects/-Users-kal-el-Desktop-agentic-harness/memory/a.md", "allowed": true },
@@ -4168,7 +4175,11 @@ const memoryFixtures: Array<{ label: string, cwd: string, configDir?: string, fi
   { "label": "a relative path", "cwd": "/Users/kal-el/Desktop/agentic-harness", "file": "src/a.js", "allowed": false }
 ]
 /* memory-write-fixtures:end */
-const memoryWorld = (on: On, env: Record<string, string>, links: Record<string, string> = {}, dangling: string[] = []) => {
+// `nodes` says what `ls -ld` shows for a path (never following a link): a real directory, a regular file, a hard-linked regular file, or a link.
+// A path in `links` or `dangling` shows as a link; every other path is missing.
+type MemoryNode = 'dir' | 'file' | 'hardlink' | 'link'
+const lsLine = (kind: MemoryNode, path: string) => `${kind === 'dir' ? 'd' : kind === 'link' ? 'l' : '-'}rw-r--r--  ${kind === 'hardlink' ? 2 : 1} u  g  10 Jan  1 00:00 ${path}\n`
+const memoryWorld = (on: On, env: Record<string, string>, links: Record<string, string> = {}, dangling: string[] = [], nodes: Record<string, MemoryNode> = {}) => {
   // `links` maps a symbolic link to its target; a path is resolved component by component like the kernel does (a `..` after a link climbs from the target).
   // A `dangling` link is one realpath reports as a missing file, as it does for a link whose target does not exist.
   const resolve = (path: string) => {
@@ -4183,9 +4194,11 @@ const memoryWorld = (on: On, env: Record<string, string>, links: Record<string, 
     }
     return ok('/' + out.join('/') + '\n')
   }
-  // readlink exits 0 with the target for a link and 1 for anything else.
-  const readlink = (path: string) => path in links || dangling.includes(path) ? ok(`${links[path] ?? '/nowhere'}\n`) : ok('', 1)
-  const w = hookWorld(on, { realpath: resolve, readlink }, {}, mainSession)
+  const ls = (path: string) => {
+    const kind = path in links || dangling.includes(path) ? 'link' : nodes[path]
+    return kind ? ok(lsLine(kind, path)) : { exitCode: 1, stdout: '', stderr: `ls: ${path}: No such file or directory\n`, timedOut: false }
+  }
+  const w = hookWorld(on, { realpath: resolve, ls }, {}, mainSession)
   on('env.get', (_, e) => ({ value: env[e.name as string] }))
   return w
 }
@@ -4227,12 +4240,40 @@ test('memory writes: a dangling symbolic link at the target stays denied (realpa
   expect((await $.tool.call(editInput('Write', `${memoryDir}/dangling.md`))).deny).toBe(writeDeny)
   expect(w.calls).toHaveLength(0)
 })
-test('memory writes: a readlink that times out or fails for another reason denies', async ($, on) => {
-  const w = hookWorld(on, { readlink: () => ({ exitCode: 127, stdout: '', stderr: 'not found', timedOut: false }) }, {}, mainSession)
+for (const [label, answer] of [
+  ['fails for another reason', { exitCode: 127, stdout: '', stderr: 'not found', timedOut: false }],
+  ['times out', { exitCode: null, stdout: '', stderr: '', timedOut: true }],
+  ['prints a line nobody recognizes', ok('something else\n')],
+] as const) test(`memory writes: an ls that ${label} denies`, async ($, on) => {
+  const w = hookWorld(on, { ls: () => answer }, {}, mainSession)
   on('env.get', (_, e) => ({ value: e.name === 'HOME' ? '/home/u' : undefined }))
   await $.session.start({ cwd: memoryCwd })
   expect((await $.tool.call(editInput('Edit', `${memoryDir}/a.md`))).deny).toBe(writeDeny)
   expect(w.calls).toHaveLength(0)
+})
+// B2: the memory is flat and its directories and target are real: a regular, singly linked file (or a missing one) under real directories.
+const projectDir = '/home/u/.claude/projects/-Users-kal-el-Desktop-agentic-harness'
+for (const [label, nodes, file, allowed] of [
+  ['a new file directly in memory', { [projectDir]: 'dir', [memoryDir]: 'dir' }, `${memoryDir}/x.md`, true],
+  ['an existing regular file directly in memory', { [projectDir]: 'dir', [memoryDir]: 'dir', [`${memoryDir}/x.md`]: 'file' }, `${memoryDir}/x.md`, true],
+  ['a file in a subdirectory of memory', { [projectDir]: 'dir', [memoryDir]: 'dir', [`${memoryDir}/sub`]: 'dir' }, `${memoryDir}/sub/x.md`, false],
+  ['a target that is a symbolic link (ls shows it, realpath does not)', { [projectDir]: 'dir', [memoryDir]: 'dir', [`${memoryDir}/x.md`]: 'link' }, `${memoryDir}/x.md`, false],
+  ['a memory directory that ls shows as a link', { [projectDir]: 'dir', [memoryDir]: 'link' }, `${memoryDir}/x.md`, false],
+  ['a project directory that ls shows as a link', { [projectDir]: 'link', [memoryDir]: 'dir' }, `${memoryDir}/x.md`, false],
+  ['a hard-linked target (link count 2)', { [projectDir]: 'dir', [memoryDir]: 'dir', [`${memoryDir}/x.md`]: 'hardlink' }, `${memoryDir}/x.md`, false],
+  ['a target that is a directory', { [projectDir]: 'dir', [memoryDir]: 'dir', [`${memoryDir}/x.md`]: 'dir' }, `${memoryDir}/x.md`, false],
+] as const) for (const tool of ['Edit', 'Write', 'MultiEdit'] as const) test(`memory writes (B2): a main ${tool} of ${label} is ${allowed ? 'allowed' : 'denied'}`, async ($, on) => {
+  const w = memoryWorld(on, { HOME: '/home/u' }, {}, [], nodes as Record<string, MemoryNode>)
+  await $.session.start({ cwd: memoryCwd })
+  expect((await $.tool.call(editInput(tool, file))).deny).toBe(allowed ? undefined : writeDeny)
+  expect(w.calls).toHaveLength(allowed ? 1 : 0)
+})
+test('memory writes (B1): a backslash path is denied before any process starts', async ($, on) => {
+  const w = memoryWorld(on, { HOME: '/home/u' })
+  await $.session.start({ cwd: memoryCwd })
+  expect((await $.tool.call(editInput('Write', `${projectDir}/memory\\escape`))).deny).toBe(writeDeny)
+  expect(w.calls).toHaveLength(0)
+  expect(w.realpaths).toEqual([])
 })
 test('memory writes: a config directory that is itself a symbolic link is followed', async ($, on) => {
   const w = memoryWorld(on, { HOME: '/home/u' }, { '/home/u/.claude': '/real/claude' })
